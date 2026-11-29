@@ -8,6 +8,7 @@ import pytest
 
 from satsumaestro.security import deletion_guard, self_invocation_guard, state_write_guard
 from satsumaestro.security.command_words import Command, commands, tokenize
+from satsumaestro.security.deletion_guard import _env_split
 
 
 @pytest.fixture
@@ -157,3 +158,41 @@ def test_every_input_given_to_a_shell_is_read_for_deletions_and_state_writes(ws:
     assert deletion_guard.check_bash("bash <<'EOF' <<<'rm -rf ..'\necho ok\nEOF", ws) is not None
     command = "sh <<<'echo x > .satsuma/policy.md' <<<'echo ok'"
     assert state_write_guard.check_bash(command, ws) is not None
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("a;b {x,y} (z)", ["a;b", "{x,y}", "(z)"]),
+        ("a\\_b", ["a", "b"]),
+        ('"a\\_b"', ["a b"]),
+        ("'a\\_b'", ["a\\_b"]),
+        ("a\\tb", ["a\tb"]),
+        ("'a\\'b' 'c\\\\d' 'e\\nf'", ["a'b", "c\\d", "e\\nf"]),
+        ('"a\\"b" "e\\nf"', ['a"b', "e\nf"]),
+        ("a\\cb c", ["a"]),
+        ("a #b c", ["a"]),
+        ("a#b c", ["a#b", "c"]),
+        ("a \\#b", ["a", "#b"]),
+        ("a\\ b", ["a b"]),
+        ('a"b c"d', ["ab cd"]),
+        ("'' x", ["", "x"]),
+    ],
+)
+def test_env_split_string_is_split_by_the_env_rules(text: str, expected: list[str]) -> None:
+    assert _env_split(text) == expected
+
+
+@pytest.mark.parametrize("command", ["env -S 'stro\\_repl'", "env -S 'stro repl'"])
+def test_self_invocation_in_an_env_split_string_is_found(command: str) -> None:
+    assert self_invocation_guard.check_bash(command) is not None
+
+
+@pytest.mark.parametrize("command", ["env -S '{stro,} repl'", "env -S 'echo a;stro'"])
+def test_env_split_strings_are_not_read_as_shell_words(command: str) -> None:
+    assert self_invocation_guard.check_bash(command) is None
+
+
+def test_deletions_in_an_env_split_string_follow_the_env_rules(ws: Path) -> None:
+    assert deletion_guard.check_bash("env -S 'rm\\_-rf\\_..'", ws) is not None
+    assert deletion_guard.check_bash("env -S 'rm -rf ;..'", ws) is None

@@ -293,11 +293,6 @@ def _digits(text: str, i: int, allowed: frozenset[str], limit: int) -> str:
     return text[i:end]
 
 
-def words(text: str) -> list[str]:
-    """``text`` の語だけ（記号は捨てる）。読めなければ空。"""
-    return [t.text for t in tokenize(text) or [] if t.kind == "word"]
-
-
 class _Commands:
     """語と記号の並びを、予約語と for・case の作りを見分けて単純コマンドに分ける。"""
 

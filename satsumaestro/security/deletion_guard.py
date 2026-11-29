@@ -33,6 +33,7 @@ _DELETE_COMMANDS = frozenset({"rm", "rmdir", "unlink"})
 _PRIVILEGE_COMMANDS = frozenset({"sudo", "doas"})
 _WRAPPERS = frozenset({"command", "builtin", "exec", "nice", "nohup", "time"})
 # 削除の判定で剥がす包みと、値を次の語で取るオプション（短い形の字・長い形）
+_ENV_ESCAPES = {"f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v", "_": " "}
 _WRAPPER_OPTIONS: dict[str, tuple[str, frozenset[str]]] = {
     "builtin": ("", frozenset()),
     "caffeinate": ("tw", frozenset()),
@@ -513,7 +514,7 @@ def _skip_wrapper(name: str, words: list[str], i: int, moves: list[str]) -> tupl
             # -S は値を語に分けて env の引数として読み直す。-C は作業場所を移す
             split = _option_value(word, words, i, "S", "--split-string", (short, long))
             if split is not None:
-                words = [*words[:i], *command_words.words(split[0]), *words[split[1] :]]
+                words = [*words[:i], *_env_split(split[0]), *words[split[1] :]]
                 continue
             move = _option_value(word, words, i, "C", "--chdir", (short, long))
             if move is not None:
@@ -522,6 +523,56 @@ def _skip_wrapper(name: str, words: list[str], i: int, moves: list[str]) -> tupl
     if name == "timeout" and i < len(words):
         i += 1
     return words, i
+
+
+def _env_split(text: str) -> list[str]:
+    """``env -S`` の値を env と同じに語へ分ける（``;``・括弧・ブレースは語のまま）。"""
+    found: list[str] = []
+    word: list[str] = []
+    started = False
+    quote = ""
+
+    def end_word() -> None:
+        nonlocal started
+        if started:
+            found.append("".join(word))
+        word.clear()
+        started = False
+
+    i = 0
+    while i < len(text):
+        c, nxt = text[i], text[i + 1 : i + 2]
+        i += 1
+        if quote == "'":
+            # 一重引用の中で解くのは \' と \\ だけ
+            if c == "\\" and nxt in ("'", "\\"):
+                word.append(nxt)
+                i += 1
+            elif c == "'":
+                quote = ""
+            else:
+                word.append(c)
+        elif c == "\\" and nxt == "c":
+            break
+        elif c == "\\" and nxt == "_" and not quote:
+            end_word()
+            i += 1
+        elif c == "\\" and nxt:
+            word.append(_ENV_ESCAPES.get(nxt, nxt))
+            started = True
+            i += 1
+        elif c == '"' or (c == "'" and not quote):
+            quote = "" if quote else c
+            started = True
+        elif c in " \t\n" and not quote:
+            end_word()
+        elif c == "#" and not quote and not started:
+            break
+        else:
+            word.append(c)
+            started = True
+    end_word()
+    return found
 
 
 def _option_value(
