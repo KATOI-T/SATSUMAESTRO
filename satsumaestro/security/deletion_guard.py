@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from satsumaestro.security import command_words
-from satsumaestro.security.find_expr import FindExpression, action_end
+from satsumaestro.security.find_expr import FindExpression, exec_actions
 from satsumaestro.util.paths import (
     AGENT_DIRNAME,
     default_config_home,
@@ -88,7 +88,6 @@ _GLOB_CHARS = frozenset("*?[")
 _ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=")
 # 起点の前に置ける find のオプション（GNU と BSD）と、-f で始まる式の語
 _FIND_FLAGS = frozenset("EHLPXdsx")
-_FIND_EXEC = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
 _FIND_F_PRIMARIES = frozenset(
     {
         "-false",
@@ -395,16 +394,9 @@ def _exec_commands(args: list[str]) -> list[list[str]]:
     return [words for _, words in _find_actions(args)]
 
 
-def _find_actions(args: list[str]) -> Iterator[tuple[str, list[str]]]:
+def _find_actions(args: list[str]) -> list[tuple[str, list[str]]]:
     """find の -exec などの動作と、それが動かすコマンドの語。"""
-    # 動作の引数の中の -exec は、次の動作として読まない
-    i = 0
-    while i < len(args):
-        if args[i] in _FIND_EXEC:
-            end = action_end(args, i + 1)
-            yield args[i], args[i + 1 : end]
-            i = end
-        i += 1
+    return exec_actions(_find_parts(args).expression)
 
 
 def _find_reaches_state(
@@ -750,7 +742,7 @@ def _deletion_targets(name: str, args: list[str]) -> list[str] | None:
 
 def _exec_deletes(args: list[str]) -> bool:
     """``find … -exec rm …`` か（``-execdir``・``-ok``・``-okdir`` と、包みの語を挟んでも）。"""
-    return any(tok in _FIND_EXEC and _runs_deleter(args[i + 1 :]) for i, tok in enumerate(args))
+    return any(_runs_deleter(words) for _, words in _find_actions(args))
 
 
 def _runs_deleter(words: list[str]) -> bool:

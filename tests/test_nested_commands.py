@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import random
+import time
 from pathlib import Path
 
 import pytest
 
 from satsumaestro.security import deletion_guard, self_invocation_guard, state_write_guard
-from satsumaestro.security.command_words import Command, commands, tokenize
+from satsumaestro.security.command_words import Command, CommandTooComplex, commands, tokenize
 from satsumaestro.security.deletion_guard import _env_split
+from satsumaestro.security.find_expr import _action_ends, action_end, exec_actions
 
 
 @pytest.fixture
@@ -259,6 +262,52 @@ def test_arguments_of_a_find_action_are_not_read_as_another_action(command: str)
 )
 def test_later_find_actions_are_still_read(command: str) -> None:
     assert self_invocation_guard.check_bash(command) is not None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "find src -name -exec -o -exec stro repl ';'",
+        "find src -path -ok -o -exec stro ';'",
+        "find src -newer -exec -exec stro ';'",
+        "find src -fprintf out -exec -o -exec stro ';'",
+        "find src \\( -name x -o -name -execdir \\) -o -exec stro ';'",
+        "find src -nosuch -exec stro ';'",
+        "find -f src -exec stro ';'",
+    ],
+)
+def test_find_actions_after_an_argument_named_like_an_action_are_read(command: str) -> None:
+    assert self_invocation_guard.check_bash(command) is not None
+
+
+def test_find_actions_after_an_argument_named_like_an_action_are_checked(ws: Path) -> None:
+    command = "find src -name -exec -o -exec rm -rf .satsuma ';'"
+    assert deletion_guard.check_bash(command, ws) is not None
+    command = "find src -name -exec -o -exec sh -c 'echo x > .satsuma/policy.md' ';'"
+    assert state_write_guard.check_bash(command, ws) is not None
+
+
+def test_words_that_are_not_at_an_expression_position_are_not_actions(ws: Path) -> None:
+    command = "find /tmp -maxdepth 0 -exec printf '%s\\n' -exec rm ';'"
+    assert deletion_guard.check_bash(command, ws) is None
+    assert self_invocation_guard.check_bash("find -f -exec stro ';'") is None
+
+
+def test_exec_actions_follow_both_readings_of_an_argument_named_like_a_word() -> None:
+    tokens = ["-name", "-exec", "-o", "-exec", "stro", ";"]
+    assert exec_actions(tokens) == [("-exec", ["-o", "-exec", "stro"]), ("-exec", ["stro"])]
+    assert len(exec_actions(["-name", "-exec", "x", ";"] * 5_000)) == 5_000
+    started = time.monotonic()
+    with pytest.raises(CommandTooComplex):
+        exec_actions(["-name", "-exec"] * 20_000 + [";"])
+    assert time.monotonic() - started < 2
+
+
+def test_action_ends_match_action_end_at_every_position() -> None:
+    rng = random.Random(19)
+    for _ in range(3_000):
+        tokens = [rng.choice(["-exec", "{}", "+", ";", "x"]) for _ in range(rng.randint(0, 12))]
+        assert _action_ends(tokens) == [action_end(tokens, s) for s in range(len(tokens) + 1)]
 
 
 def test_find_action_arguments_follow_the_find_rules_for_deletions(ws: Path) -> None:
