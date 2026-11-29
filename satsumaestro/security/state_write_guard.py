@@ -18,8 +18,10 @@ from satsumaestro.security.deletion_guard import (
     _expand,
     _find_reaches_state,
     _in_agent_state,
+    _in_shell,
     _located_commands,
     _moved,
+    _place,
     _runs_deleter,
     _scripts,
     _unwrap,
@@ -163,31 +165,45 @@ def _mentioned_paths(
     command: str, workspace: Path, *, find_patterns: bool = True, depth: int = 0
 ) -> list[Path]:
     """コマンドに出てくるパスらしい語（引数・リダイレクト先・``of=`` の右辺）を絶対パスにする。"""
+    return _paths_and_place(command, workspace, find_patterns, depth)[0]
+
+
+def _paths_and_place(
+    command: str, workspace: Path, find_patterns: bool, depth: int
+) -> tuple[list[Path], Path]:
+    """コマンドに出てくるパスらしい語と、読み終えた場所（cd と eval の中の cd をたどる）。"""
     tokens = command_words.tokenize(command, complete_lines=True)
     if tokens is None:
-        return []
+        return [], workspace
     paths: list[Path] = []
+    places: dict[command_words.Scope | None, Path] = {None: workspace}
+    scope: command_words.Scope | None = None
     here = workspace
     words: list[str] = []
     here_strings: list[str] = []
     heredocs = 0
-    # ヒアドキュメントの本文は改行の後に来るので、渡す先のコマンドを順に控えておく
-    owners: list[tuple[str, list[str], Path]] = []
+    # ヒアドキュメントの本文は改行の後に来るので、渡す先のコマンドとその場所を順に控えておく
+    owners: list[tuple[str, list[str], Path, Path]] = []
 
-    def read(script: str, base: Path) -> None:
+    def read(script: str, base: Path) -> Path:
         if depth >= command_words.MAX_DEPTH:
             limit = command_words.MAX_DEPTH
             raise command_words.CommandTooComplex(f"commands are nested more than {limit} deep")
-        paths.extend(_mentioned_paths(script, base, find_patterns=find_patterns, depth=depth + 1))
+        found, end = _paths_and_place(script, base, find_patterns, depth + 1)
+        paths.extend(found)
+        return end
 
     def flush() -> None:
         nonlocal here, here_strings, heredocs
         moves: list[str] = []
         _, inner, inner_args = _unwrap(command_words.command_start(words), moves=moves)
+        own, own_args = _in_shell(command_words.command_start(words))
         base = _moved(here, moves)
+        moved_to = None
         for script in _scripts(inner, inner_args, here_strings):
-            read(script, base)
-        owners.extend([(inner, inner_args, base)] * heredocs)
+            end = read(script, base)
+            moved_to = end if own == "eval" else None
+        owners.extend([(inner, inner_args, base, here)] * heredocs)
         here_strings, heredocs = [], 0
         if not words:
             return
@@ -198,18 +214,23 @@ def _mentioned_paths(
             raw = arg.split("=", 1)[1] if "=" in arg and not arg.startswith("/") else arg
             if raw and not raw.startswith("-"):
                 paths.extend(_expand(raw, here))
-        if name == "cd":
-            here = _cd(args, here)
+        if own == "cd":
+            moved_to = _cd(own_args, here)
+        if moved_to is not None:
+            places[scope] = here = moved_to
         words.clear()
 
     redirect: str | None = None
-    for tok in tokens:
+    for tok, tok_scope in zip(tokens, command_words.scopes(tokens), strict=True):
         if tok.kind == "redirect":
             redirect = tok.text
             heredocs += tok.text in ("<<", "<<-")
         elif tok.kind == "op":
             redirect = None
             flush()
+            # ( … ) の中の cd は外へ効かせない
+            scope = tok_scope
+            here = _place(places, scope)
         elif tok.kind == "word" and redirect is not None:
             if redirect == "<<<":
                 here_strings.append(tok.text)
@@ -224,12 +245,13 @@ def _mentioned_paths(
                 for script in _scripts(owner[0], owner[1], [tok.text]):
                     read(script, owner[2])
             if tok.kind == "heredoc":
+                # 本文の置き換えは、渡す先のコマンドが動く前に、その場所で動く
                 for inner in command_words.substitutions(tok.text):
-                    read(inner, here)
+                    read(inner, here if owner is None else owner[3])
         elif tok.kind == "substitution":
             read(tok.text, here)
     flush()
-    return paths
+    return paths, places[None]
 
 
 def _read_only(command: str, workspace: Path) -> bool:

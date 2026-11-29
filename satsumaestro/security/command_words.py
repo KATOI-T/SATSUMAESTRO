@@ -54,17 +54,33 @@ def tokenize(command: str, *, complete_lines: bool = False) -> list[Token] | Non
     return _Lexer(command, complete_lines=complete_lines).run()
 
 
+@dataclass(eq=False)
+class Scope:
+    """``( … )`` や置き換えのように、外と分けた環境（cd などが外へ効かない）。"""
+
+    outer: Scope | None = None
+
+
 @dataclass
 class Command:
-    """単純コマンドの語と、ヒアドキュメントと ``<<<`` で渡す入力（すべて）。"""
+    """単純コマンドの語と、ヒアドキュメントと ``<<<`` で渡す入力（すべて）と、動く環境。"""
 
     words: list[str] = field(default_factory=list)
     inputs: list[str] = field(default_factory=list)
+    # None は読んだ文そのものが動く環境
+    scope: Scope | None = field(default=None, compare=False, repr=False)
 
 
-def commands(tokens: list[Token], depth: int = 0) -> list[Command]:
+def commands(tokens: list[Token], depth: int = 0, scope: Scope | None = None) -> list[Command]:
     """単純コマンドごとの語と入力（予約語・リダイレクトとその行き先・for と case の語は除く）。"""
-    return _Commands(tokens, depth).run()
+    return _Commands(tokens, depth, scope=scope).run()
+
+
+def scopes(tokens: list[Token]) -> list[Scope | None]:
+    """トークンごとの動く環境（``(`` は中の、``)`` は外の環境）。"""
+    reader = _Commands(tokens, 0, shape_only=True)
+    reader.run()
+    return reader.scopes
 
 
 def segments(tokens: list[Token], depth: int = 0) -> list[list[str]]:
@@ -296,11 +312,21 @@ def _digits(text: str, i: int, allowed: frozenset[str], limit: int) -> str:
 class _Commands:
     """語と記号の並びを、予約語と for・case の作りを見分けて単純コマンドに分ける。"""
 
-    def __init__(self, tokens: list[Token], depth: int, *, shape_only: bool = False) -> None:
+    def __init__(
+        self,
+        tokens: list[Token],
+        depth: int,
+        *,
+        shape_only: bool = False,
+        scope: Scope | None = None,
+    ) -> None:
         self.tokens = tokens
         self.depth = depth
         self.shape_only = shape_only
-        self.found: list[Command] = [Command()]
+        self.scope = scope
+        self.outer: list[Scope | None] = []
+        self.scopes: list[Scope | None] = []
+        self.found: list[Command] = [Command(scope=scope)]
         self.awaiting: list[Command] = []
         self.start = True
         self.cases = 0
@@ -318,6 +344,7 @@ class _Commands:
                 redirect = text
             elif kind == "op":
                 redirect = None
+                self.enter(text)
                 self.separate(text)
             elif kind == "word" and redirect is not None:
                 if redirect == "<<<":
@@ -330,23 +357,40 @@ class _Commands:
             elif kind == "word":
                 self.found[-1].words.append(text)
             elif kind in ("heredoc", "heredoc-literal"):
-                if self.awaiting:
-                    self.awaiting.pop(0).inputs.append(text)
+                owner = self.awaiting.pop(0) if self.awaiting else None
+                if owner is not None:
+                    owner.inputs.append(text)
                 if kind == "heredoc" and not self.shape_only:
-                    # 区切りを引用しないヒアドキュメントは、本文の $(…) と `…` を実行する
-                    for inner in substitutions(text):
-                        self.found.extend(self.inner(inner))
-                    self.found.append(Command())
+                    # 区切りを引用しないヒアドキュメントは、渡す先のコマンドが動く前に
+                    # 本文の $(…) と `…` を、そのコマンドの環境で実行する
+                    at = next((n for n, c in enumerate(self.found) if c is owner), -1)
+                    outer = self.scope if owner is None else owner.scope
+                    self.found[at:at] = [
+                        command
+                        for inner in substitutions(text)
+                        for command in self.inner(inner, outer)
+                    ]
             elif kind == "substitution" and not self.shape_only:
                 # 語の中の置き換えは、そのコマンドより先に動く
-                self.found[-1:-1] = self.inner(text)
+                self.found[-1:-1] = self.inner(text, self.scope)
+            self.scopes.extend([self.scope] * (i + 1 - len(self.scopes)))
             i += 1
         return [command for command in self.found if command.words]
 
-    def inner(self, text: str) -> list[Command]:
+    def inner(self, text: str, outer: Scope | None) -> list[Command]:
+        """置き換えの中のコマンド（外と分けた環境で動く）。"""
         if self.depth >= MAX_DEPTH:
             raise CommandTooComplex(f"commands are nested more than {MAX_DEPTH} deep")
-        return commands(tokenize(text, complete_lines=True) or [], self.depth + 1)
+        tokens = tokenize(text, complete_lines=True) or []
+        return commands(tokens, self.depth + 1, Scope(outer))
+
+    def enter(self, op: str) -> None:
+        """``(`` から対の ``)`` までを、外と分けた環境（サブシェル）にする。"""
+        if op == "(":
+            self.outer.append(self.scope)
+            self.scope = Scope(self.scope)
+        elif op == ")" and self.outer:
+            self.scope = self.outer.pop()
 
     def closes_case_pattern(self) -> bool:
         """ここまでの並びが case の型を読み終えたところで、次の ``)`` が型を閉じるか。"""
@@ -357,7 +401,7 @@ class _Commands:
         if op in _CASE_ENDS and self.cases:
             self.pattern = self.pattern_begins = True
         self.start = True
-        self.found.append(Command())
+        self.found.append(Command(scope=self.scope))
 
     def in_pattern(self, text: str, kind: str) -> bool:
         """case の型の語と記号なら読み飛ばす。型でない物が来たらコマンドとして読み直す。"""

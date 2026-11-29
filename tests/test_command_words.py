@@ -81,7 +81,7 @@ def test_tabs_before_the_heredoc_end_are_stripped_with_a_dash() -> None:
 
 def test_substitutions_in_an_unquoted_heredoc_are_read() -> None:
     command = "cat <<EOF\n$(satsumaestro repl)\n`rm -rf ..`\nEOF"
-    assert _segments(command) == [["cat"], ["satsumaestro", "repl"], ["rm", "-rf", ".."]]
+    assert _segments(command) == [["satsumaestro", "repl"], ["rm", "-rf", ".."], ["cat"]]
     assert _segments("cat <<'EOF'\n$(satsumaestro repl)\nEOF") == [["cat"]]
 
 

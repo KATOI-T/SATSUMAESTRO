@@ -6,7 +6,7 @@ import glob
 import os
 import re
 import stat
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator, Iterator
 from pathlib import Path
 from typing import NamedTuple
 
@@ -32,8 +32,10 @@ PROHIBITED_DELETION_GUIDANCE = (
 _DELETE_COMMANDS = frozenset({"rm", "rmdir", "unlink"})
 _PRIVILEGE_COMMANDS = frozenset({"sudo", "doas"})
 _WRAPPERS = frozenset({"command", "builtin", "exec", "nice", "nohup", "time"})
-# 削除の判定で剥がす包みと、値を次の語で取るオプション（短い形の字・長い形）
+# 今のシェルの中で動かす前置き（ほかの包みの後ろの cd と eval は子のプロセスで動く）
+_IN_SHELL = frozenset({"command", "builtin", "time"})
 _ENV_ESCAPES = {"f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v", "_": " "}
+# 削除の判定で剥がす包みと、値を次の語で取るオプション（短い形の字・長い形）
 _WRAPPER_OPTIONS: dict[str, tuple[str, frozenset[str]]] = {
     "builtin": ("", frozenset()),
     "caffeinate": ("tw", frozenset()),
@@ -209,27 +211,64 @@ def _climbs(raw: str) -> bool:
     return not raw.startswith(("/", "~", "$")) and ".." in Path(raw).parts
 
 
+_Located = Generator[tuple[bool, str, list[str], Path], None, Path]
+
+
 def _located_commands(
-    command: str, workspace: Path, depth: int = 0
-) -> Iterator[tuple[bool, str, list[str], Path]]:
-    """単純コマンドごとの (特権付きか, 名前, 引数, 基準の場所)。cd と env -C をたどる。"""
+    command: str, workspace: Path, depth: int = 0, privileged: bool = False
+) -> _Located:
+    """単純コマンドごとの (特権付きか, 名前, 引数, 基準の場所)。読み終えた場所を返す。"""
+    # cd・env -C・eval の中の cd をたどる。( … ) と置き換えの中の cd は外へ効かせない
     # sh -c や find -exec などが動かすコマンドも、その後に続けて返す
     tokens = command_words.tokenize(command, complete_lines=True)
     if tokens is None:
-        return
-    here = workspace
+        return workspace
+    places: dict[command_words.Scope | None, Path] = {None: workspace}
     for found in command_words.commands(tokens):
+        here = _place(places, found.scope)
         moves: list[str] = []
-        privileged, name, args = _unwrap(found.words, moves=moves)
-        if name == "cd":
-            here = _cd(args, here)
+        inner_privileged, name, args = _unwrap(found.words, moves=moves)
+        own, own_args = _in_shell(found.words)
+        if own == "cd":
+            places[found.scope] = _cd(own_args, here)
             continue
-        yield from _with_inner(privileged, name, args, _moved(here, moves), found.inputs, depth)
+        base = _moved(here, moves)
+        end = yield from _with_inner(
+            privileged or inner_privileged, name, args, base, found.inputs, depth
+        )
+        if own == "eval":
+            places[found.scope] = end
+    return places[None]
+
+
+def _place(
+    places: dict[command_words.Scope | None, Path], scope: command_words.Scope | None
+) -> Path:
+    """環境 ``scope`` の今の場所。初めて見る環境は、外の環境の今の場所から始まる。"""
+    unseen: list[command_words.Scope] = []
+    while scope is not None and scope not in places:
+        unseen.append(scope)
+        scope = scope.outer
+    here = places[scope]
+    for inner in unseen:
+        places[inner] = here
+    return here
+
+
+def _in_shell(words: list[str]) -> tuple[str, list[str]]:
+    """今のシェルの中で動くコマンドの (名前, 引数)。子のプロセスで動く包みの後ろなら、その包み。"""
+    i = 0
+    while i < len(words) and (_ASSIGNMENT.match(words[i]) or words[i] in _IN_SHELL):
+        i += 1
+        while i < len(words) and words[i] in ("-p", "--"):
+            i += 1
+    return (words[i], words[i + 1 :]) if i < len(words) else ("", [])
 
 
 def _with_inner(
     privileged: bool, name: str, args: list[str], base: Path, inputs: list[str], depth: int
-) -> Iterator[tuple[bool, str, list[str], Path]]:
+) -> _Located:
+    """コマンドと、それが動かすコマンド。文を読んだなら、その文を読み終えた場所を返す。"""
     yield privileged, name, args, base
     scripts = _scripts(name, args, inputs)
     actions = _exec_commands(args) if name == "find" else []
@@ -237,11 +276,9 @@ def _with_inner(
         raise command_words.CommandTooComplex(
             f"commands are nested more than {command_words.MAX_DEPTH} deep"
         )
+    end = base
     for script in scripts:
-        for inner_privileged, inner, inner_args, inner_base in _located_commands(
-            script, base, depth + 1
-        ):
-            yield privileged or inner_privileged, inner, inner_args, inner_base
+        end = yield from _located_commands(script, base, depth + 1, privileged)
     for words in actions:
         moves: list[str] = []
         inner_privileged, inner, inner_args = _unwrap(words, moves=moves)
@@ -249,6 +286,7 @@ def _with_inner(
         yield from _with_inner(
             privileged or inner_privileged, inner, inner_args, inner_base, [], depth + 1
         )
+    return end
 
 
 def _moved(base: Path, moves: list[str]) -> Path:
