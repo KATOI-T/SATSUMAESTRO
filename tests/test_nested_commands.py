@@ -126,6 +126,34 @@ def test_state_writes_are_found_in_commands_that_other_commands_run(ws: Path, co
 
 @pytest.mark.parametrize(
     "command",
+    [
+        "find src -exec sh -c 'echo x > .satsuma/policy.md' ';'",
+        "find src -ok sh -c 'echo x >> .satsuma/policy.md' ';'",
+        "find src -exec bash -c 'cp x .satsuma/' ';'",
+        "find src -exec sh -c 'cd .satsuma && echo x > policy.md' ';'",
+        "find src -exec echo {} + -exec sh -c 'echo x > .satsuma/policy.md' ';'",
+        "find src -execdir sh -c 'cd ..; echo x > .satsuma/policy.md' ';'",
+        "find src -execdir sh -c 'cd ..; echo x > .SATSUMA/policy.md' ';'",
+    ],
+)
+def test_state_writes_named_in_commands_that_find_runs_are_found(ws: Path, command: str) -> None:
+    assert state_write_guard.check_bash(command, ws) is not None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "find src -exec sh -c 'echo x > out.txt' ';'",
+        "find src -execdir sh -c 'cd ..; echo x > out.txt' ';'",
+        "find src -name '*.md' -exec sed -i s/a/b/ {} +",
+    ],
+)
+def test_commands_that_find_runs_elsewhere_are_not_state_writes(ws: Path, command: str) -> None:
+    assert state_write_guard.check_bash(command, ws) is None
+
+
+@pytest.mark.parametrize(
+    "command",
     ["FOO=/tmp satsumaestro repl", "A=1 B+=/x stro prompt x", "env PATH=/usr/bin satsumaestro"],
 )
 def test_assignments_with_a_slash_are_stepped_over(command: str) -> None:
