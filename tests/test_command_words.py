@@ -411,3 +411,52 @@ def test_deeply_nested_substitutions_are_read_quickly(ws: Path) -> None:
     deletion_guard.check_bash(command, ws)
     state_write_guard.check_bash(command, ws)
     assert time.monotonic() - started < 2
+
+
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        ("echo $'a\\x2fb'", "a/b"),
+        ("echo $'\\163tro'", "stro"),
+        ("echo $'\\u0073tro'", "stro"),
+        ("echo $'\\xe3\\x81\\x82'", "あ"),
+        ("echo $'\\x414'", "A4"),
+        ("echo $'\\1234'", "S4"),
+        ("echo $'ab\\x00cd'ef", "abef"),
+        ("echo $'\\cA\\c@x'", "\x01"),
+        ("echo $'\\e\\t\\\\\\'\\\"\\?'", "\x1b\t\\'\"?"),
+        ("echo $'\\q\\x\\xg'", "\\q\\x\\xg"),
+        ("echo $'\\cé'", "\x03\udca9"),
+        ("echo $'a\\c'", "a\\"),
+        ('echo $"st"ro', "stro"),
+    ],
+)
+def test_ansi_c_and_locale_quotes_are_decoded_as_bash_does(command: str, expected: str) -> None:
+    assert _segments(command)[0][1] == expected
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "$'\\x73tro' repl",
+        "$'\\163atsumaestro' repl",
+        "$'stro\\x00junk' repl",
+        '$"stro" repl',
+        "bash -c $'\\x73tro repl'",
+    ],
+)
+def test_self_invocation_spelled_with_escapes_is_found(command: str) -> None:
+    assert self_invocation_guard.check_bash(command) is not None
+
+
+def test_an_escaped_name_given_as_an_argument_is_not_self_invocation() -> None:
+    assert self_invocation_guard.check_bash("echo $'\\x73tro'") is None
+
+
+@pytest.mark.parametrize("command", ["rm -rf $'\\x2e\\x2e'", "rm -rf $'.\\x73atsuma'"])
+def test_deletions_spelled_with_escapes_are_found(ws: Path, command: str) -> None:
+    assert deletion_guard.check_bash(command, ws) is not None
+
+
+def test_a_state_write_spelled_with_escapes_is_found(ws: Path) -> None:
+    assert state_write_guard.check_bash("cp x $'\\x2esatsuma/policy.md'", ws) is not None

@@ -29,6 +29,12 @@ _SEQUENCE = re.compile(
 # ブレース展開で作る語の数と入れ子の上限（超えたら展開せずにそのまま読む）
 _MAX_BRACE_WORDS = 1024
 _MAX_BRACE_NESTING = 64
+_ANSI_ESCAPES = {
+    **dict(zip("abeEfnrtv", (7, 8, 27, 27, 12, 10, 13, 9, 11), strict=True)),
+    **{c: ord(c) for c in "\\'\"?"},
+}
+_OCTAL = frozenset("01234567")
+_HEX = frozenset("0123456789abcdefABCDEF")
 
 
 class Token(NamedTuple):
@@ -243,6 +249,50 @@ def _sequence(text: str) -> list[str] | None:
     return [str(v).zfill(width) for v in values]
 
 
+def _ansi_c(body: str) -> str:
+    """``$'…'`` の中身を bash と同じに解いた文字列（NUL があればそこで切れる）。"""
+    out = bytearray()
+    i = 0
+    while i < len(body):
+        c, nxt = body[i], body[i + 1 : i + 2]
+        if c != "\\" or not nxt:
+            out += c.encode("utf-8", "surrogatepass")
+            i += 1
+            continue
+        i += 2
+        if nxt in _ANSI_ESCAPES:
+            out.append(_ANSI_ESCAPES[nxt])
+        elif nxt in _OCTAL:
+            digits = _digits(body, i - 1, _OCTAL, 3)
+            out.append(int(digits, 8) & 0xFF)
+            i += len(digits) - 1
+        # \u と \U を解かない古い bash でも、解いた名前で見ておけば取りこぼさない
+        elif nxt in "xuU" and (digits := _digits(body, i, _HEX, {"x": 2, "u": 4, "U": 8}[nxt])):
+            value = int(digits, 16)
+            if nxt == "x":
+                out.append(value)
+            else:
+                out += chr(min(value, 0x10FFFF)).encode("utf-8", "surrogatepass")
+            i += len(digits)
+        elif nxt == "c":
+            # バイトで読む（多バイトの字は最初のバイトだけ）。末尾の \c は \ だけが残る
+            ch = body[i : i + 1]
+            raw = (ch.upper() if ch.isascii() else ch).encode("utf-8", "surrogatepass")
+            out += bytes([raw[0] & 0x1F]) + raw[1:] if raw else b"\\"
+            i += 1
+        else:
+            out += (c + nxt).encode("utf-8", "surrogatepass")
+    return bytes(out).split(b"\0", 1)[0].decode("utf-8", "surrogateescape")
+
+
+def _digits(text: str, i: int, allowed: frozenset[str], limit: int) -> str:
+    """``i`` から続く ``allowed`` の文字（``limit`` 字まで）。"""
+    end = i
+    while end < len(text) and end - i < limit and text[end] in allowed:
+        end += 1
+    return text[i:end]
+
+
 def words(text: str) -> list[str]:
     """``text`` の語だけ（記号は捨てる）。読めなければ空。"""
     return [t.text for t in tokenize(text) or [] if t.kind == "word"]
@@ -424,6 +474,11 @@ class _Lexer:
             elif c == "$" and text.startswith("$'", self.i):
                 if not self.ansi_quote():
                     return self.unclosed()
+            elif c == "$" and text.startswith('$"', self.i):
+                # 訳の無い $"…" は二重引用と同じ
+                self.i += 1
+                if not self.double_quote():
+                    return self.unclosed()
             elif c == '"':
                 if not self.double_quote():
                     return self.unclosed()
@@ -502,17 +557,11 @@ class _Lexer:
 
     def ansi_quote(self) -> bool:
         i = self.i + 2
-        buf: list[str] = []
         while i < len(self.text) and self.text[i] != "'":
-            if self.text[i] == "\\" and i + 1 < len(self.text):
-                buf.append(self.text[i + 1])
-                i += 2
-                continue
-            buf.append(self.text[i])
-            i += 1
+            i += 2 if self.text[i] == "\\" else 1
         if i >= len(self.text):
             return False
-        self.word.append(("".join(buf), True))
+        self.word.append((_ansi_c(self.text[self.i + 2 : i]), True))
         self.in_word = self.quoted = True
         self.i = i + 1
         return True
