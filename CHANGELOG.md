@@ -115,20 +115,32 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   ([#76](https://github.com/KATOI-T/SATSUMAESTRO/issues/76))
 - The guards that refuse deleting protected paths, changing the state directory and starting
   SATSUMAESTRO from inside itself read a bash command the way the shell does. A quoted or escaped
-  `;`, `(` or `|` stays part of its word, a newline separates commands, and the commands inside
-  `if`, `while`, `until`, `for`, `case`, `{ … }`, `!` and function bodies are read. So are command
+  `;`, `(` or `|` stays part of its word, a `$'…'` string is decoded as bash decodes it and `$"…"`
+  is read as a double-quoted string, a newline separates commands, and the commands inside `if`,
+  `while`, `until`, `for`, `case`, `{ … }`, `!` and function bodies are read. So are command
   substitutions in backquotes or inside double quotes, the commands that `sh -c`, `bash -c` and the
-  other shells, `eval`, `xargs` and `find -exec` run, a heredoc or here-string given to a shell, and
-  words built by unquoted braces such as `{a,b}` or `{1..3}`. When a later line has an unclosed
-  quote, the lines before it are read, as the shell runs them before it stops. An assignment whose
-  value contains `/`, as in `PATH=/usr/bin cmd`, is stepped over, and the check against starting
-  SATSUMAESTRO looks behind `timeout`, `env`, `nice` and the other wrappers that the deletion guard
-  skips. The words after `for x in`, `case` patterns, quoted text and the text of a heredoc given to
-  a command other than a shell are not taken for commands. Read-only mode and the check on what `a`
-  can remember use the same reading, so they also see the commands inside `if`, `{ … }` and the like.
+  other shells, `eval`, `xargs` and `find -exec` run, every heredoc and here-string given to a
+  shell, the words that `env -S` splits by env's own rules, and words built by unquoted braces such
+  as `{a,b}` or `{1..3}`. A `cd` moves the commands after it only in the shell that runs it: not
+  after the `( … )` or the command substitution it is in, and not when a wrapper such as `env` or
+  `nice` runs it as another process, while a `cd` run by `eval` does move them. The command
+  substitutions in a heredoc are read as running before the command that reads the heredoc. When a
+  later line has an unclosed quote, the lines before it are read, as the shell runs them before it
+  stops. A command whose braces expand to more than 1024 words, or whose commands nest more than
+  eight levels deep, is refused as input the guards cannot read. An assignment whose value contains
+  `/`, as in `PATH=/usr/bin cmd`, is stepped over, and the check against starting SATSUMAESTRO looks
+  behind `timeout`, `env`, `nice` and the other wrappers that the deletion guard skips, but not
+  behind `command -v` or `command -V`, which only look a name up. The arguments of a `find` action
+  are read up to the `;`, or the `+` after `{}`, that ends it. The words after `for x in`, `case`
+  patterns, quoted text and the text of a heredoc given to a command other than a shell are not
+  taken for commands. Read-only mode and the check on what `a` can remember use the same reading,
+  so they also see the commands inside `if`, `{ … }` and the like.
 - The guard that keeps the state directory from being changed checks the paths inside command
-  substitutions and inside the scripts that shells run, and no longer takes the text of a
-  here-string or a heredoc delimiter for a path, so `grep x <<< .satsuma/policy.md` can run.
+  substitutions, inside the scripts that shells run and inside the commands that `find -exec`,
+  `-execdir`, `-ok` and `-okdir` run. Under `-execdir` and `-okdir` a relative path is read from
+  each found file's directory, so one that names the state directory is refused. The guard no longer
+  takes the text of a here-string or a heredoc delimiter for a path, so
+  `grep x <<< .satsuma/policy.md` can run.
 
 ## [0.5.3] - 2026-11-22
 
