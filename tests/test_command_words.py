@@ -10,7 +10,13 @@ import pytest
 import satsumaestro.engine  # noqa: F401
 from satsumaestro.security import deletion_guard, self_invocation_guard, state_write_guard
 from satsumaestro.security.bash_pipeline import review_read_only
-from satsumaestro.security.command_words import segments, substitutions, tokenize
+from satsumaestro.security.command_words import (
+    MAX_DEPTH,
+    CommandTooComplex,
+    segments,
+    substitutions,
+    tokenize,
+)
 from satsumaestro.security.enforcer import PermissionMode
 from satsumaestro.security.remember_guard import remember_blocker
 
@@ -404,12 +410,15 @@ def test_read_only_and_remember_checks_still_find_an_unclosed_quote_unreadable()
     assert remember_blocker("bash", {"command": "cat a\necho 'x"}) is not None
 
 
-def test_deeply_nested_substitutions_are_read_quickly(ws: Path) -> None:
+def test_deeply_nested_substitutions_are_refused_quickly(ws: Path) -> None:
     command = "echo " + '"$(' * 400 + "satsumaestro repl" + ')"' * 400
     started = time.monotonic()
-    self_invocation_guard.check_bash(command)
-    deletion_guard.check_bash(command, ws)
-    state_write_guard.check_bash(command, ws)
+    with pytest.raises(CommandTooComplex):
+        self_invocation_guard.check_bash(command)
+    with pytest.raises(CommandTooComplex):
+        deletion_guard.check_bash(command, ws)
+    with pytest.raises(CommandTooComplex):
+        state_write_guard.check_bash(command, ws)
     assert time.monotonic() - started < 2
 
 
@@ -460,3 +469,31 @@ def test_deletions_spelled_with_escapes_are_found(ws: Path, command: str) -> Non
 
 def test_a_state_write_spelled_with_escapes_is_found(ws: Path) -> None:
     assert state_write_guard.check_bash("cp x $'\\x2esatsuma/policy.md'", ws) is not None
+
+
+def _nested(depth: int) -> str:
+    command = "satsumaestro repl"
+    for _ in range(depth):
+        command = f'echo "$({command})"'
+    return command
+
+
+def test_nesting_up_to_the_limit_is_read_and_deeper_nesting_is_refused(ws: Path) -> None:
+    deepest = [_nested(MAX_DEPTH), "eval " * MAX_DEPTH + "satsumaestro repl"]
+    for command in deepest:
+        assert self_invocation_guard.check_bash(command) is not None
+    deeper = [_nested(MAX_DEPTH + 1), "eval " * (MAX_DEPTH + 1) + "satsumaestro repl"]
+    for command in deeper:
+        with pytest.raises(CommandTooComplex):
+            self_invocation_guard.check_bash(command)
+        with pytest.raises(CommandTooComplex):
+            deletion_guard.check_bash(command, ws)
+        with pytest.raises(CommandTooComplex):
+            state_write_guard.check_bash(command, ws)
+
+
+def test_read_only_and_remember_checks_find_a_too_complex_command_unreadable() -> None:
+    command = _nested(MAX_DEPTH + 1).replace("satsumaestro repl", "cat a")
+    assert deletion_guard.simple_commands(command) is None
+    assert review_read_only(command, PermissionMode.READ_ONLY).kind != "allow"
+    assert remember_blocker("bash", {"command": command}) is not None

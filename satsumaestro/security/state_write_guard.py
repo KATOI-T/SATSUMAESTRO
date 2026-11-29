@@ -173,9 +173,11 @@ def _mentioned_paths(
     heredocs = 0
     # ヒアドキュメントの本文は改行の後に来るので、渡す先のコマンドを順に控えておく
     owners: list[tuple[str, list[str], Path]] = []
-    nested = depth < command_words.MAX_DEPTH
 
     def read(script: str, base: Path) -> None:
+        if depth >= command_words.MAX_DEPTH:
+            limit = command_words.MAX_DEPTH
+            raise command_words.CommandTooComplex(f"commands are nested more than {limit} deep")
         paths.extend(_mentioned_paths(script, base, find_patterns=find_patterns, depth=depth + 1))
 
     def flush() -> None:
@@ -183,9 +185,8 @@ def _mentioned_paths(
         moves: list[str] = []
         _, inner, inner_args = _unwrap(command_words.command_start(words), moves=moves)
         base = _moved(here, moves)
-        if nested:
-            for script in _scripts(inner, inner_args, here_strings):
-                read(script, base)
+        for script in _scripts(inner, inner_args, here_strings):
+            read(script, base)
         owners.extend([(inner, inner_args, base)] * heredocs)
         here_strings, heredocs = [], 0
         if not words:
@@ -219,13 +220,13 @@ def _mentioned_paths(
             words.append(tok.text)
         elif tok.kind in ("heredoc", "heredoc-literal"):
             owner = owners.pop(0) if owners else None
-            if owner is not None and nested:
+            if owner is not None:
                 for script in _scripts(owner[0], owner[1], [tok.text]):
                     read(script, owner[2])
-            if tok.kind == "heredoc" and nested:
+            if tok.kind == "heredoc":
                 for inner in command_words.substitutions(tok.text):
                     read(inner, here)
-        elif tok.kind == "substitution" and nested:
+        elif tok.kind == "substitution":
             read(tok.text, here)
     flush()
     return paths

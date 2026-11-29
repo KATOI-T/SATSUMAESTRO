@@ -26,7 +26,7 @@ _CASE_ENDS = frozenset({";;", ";&", ";;&"})
 _SEQUENCE = re.compile(
     r"(-?\d+)\.\.(-?\d+)(?:\.\.(-?\d+))?|([A-Za-z])\.\.([A-Za-z])(?:\.\.(-?\d+))?"
 )
-# ブレース展開で作る語の数と入れ子の上限（超えたら展開せずにそのまま読む）
+# ブレース展開で作る語の数と入れ子の上限（超えたら読み切れないとして断る）
 _MAX_BRACE_WORDS = 1024
 _MAX_BRACE_NESTING = 64
 _ANSI_ESCAPES = {
@@ -35,6 +35,10 @@ _ANSI_ESCAPES = {
 }
 _OCTAL = frozenset("01234567")
 _HEX = frozenset("0123456789abcdefABCDEF")
+
+
+class CommandTooComplex(ValueError):
+    """展開や入れ子が上限を超え、守りが読み切れないコマンド。"""
 
 
 class Token(NamedTuple):
@@ -138,10 +142,6 @@ def _closing_paren(text: str, i: int) -> int:
     return len(text)
 
 
-class _TooManyWords(Exception):
-    pass
-
-
 _Chars = list[tuple[str, bool]]
 
 
@@ -150,10 +150,7 @@ def _brace_words(pieces: list[tuple[str, bool]]) -> list[str] | None:
     chars = [(c, quoted) for piece, quoted in pieces for c in piece]
     if not any(c == "{" and not quoted for c, quoted in chars):
         return None
-    try:
-        expanded = _expand_braces(chars, [_MAX_BRACE_WORDS], 0)
-    except _TooManyWords:
-        return None
+    expanded = _expand_braces(chars, [_MAX_BRACE_WORDS], 0)
     if expanded == [chars]:
         return None
     # 展開で空になった語は消える（引用した空の文字列を含む語は残る）
@@ -167,10 +164,10 @@ def _expand_braces(chars: _Chars, budget: list[int], nesting: int) -> list[_Char
     if found is None:
         budget[0] -= 1
         if budget[0] < 0:
-            raise _TooManyWords
+            raise CommandTooComplex(f"braces expand to more than {_MAX_BRACE_WORDS} words")
         return [chars]
     if nesting >= _MAX_BRACE_NESTING:
-        raise _TooManyWords
+        raise CommandTooComplex(f"braces are nested more than {_MAX_BRACE_NESTING} deep")
     start, end, alternatives = found
     expanded: list[_Chars] = []
     for alternative in alternatives:
@@ -237,10 +234,13 @@ def _sequence(text: str) -> list[str] | None:
         return None
     first, last, step = match[1] or match[4], match[2] or match[5], match[3] or match[6]
     letters = match[4] is not None
-    low, high = (ord(first), ord(last)) if letters else (int(first), int(last))
-    stride = abs(int(step or 1)) or 1
+    try:
+        low, high = (ord(first), ord(last)) if letters else (int(first), int(last))
+        stride = abs(int(step or 1)) or 1
+    except ValueError:
+        raise CommandTooComplex("a brace sequence has numbers too long to read") from None
     if abs(high - low) // stride >= _MAX_BRACE_WORDS:
-        raise _TooManyWords
+        raise CommandTooComplex(f"braces expand to more than {_MAX_BRACE_WORDS} words")
     values = range(low, high + 1, stride) if low <= high else range(low, high - 1, -stride)
     if letters:
         return [chr(v) for v in values]
@@ -301,9 +301,10 @@ def words(text: str) -> list[str]:
 class _Commands:
     """語と記号の並びを、予約語と for・case の作りを見分けて単純コマンドに分ける。"""
 
-    def __init__(self, tokens: list[Token], depth: int) -> None:
+    def __init__(self, tokens: list[Token], depth: int, *, shape_only: bool = False) -> None:
         self.tokens = tokens
         self.depth = depth
+        self.shape_only = shape_only
         self.found: list[Command] = [Command()]
         self.awaiting: list[Command] = []
         self.start = True
@@ -336,23 +337,24 @@ class _Commands:
             elif kind in ("heredoc", "heredoc-literal"):
                 if self.awaiting:
                     self.awaiting.pop(0).inputs.append(text)
-                if kind == "heredoc" and self.depth < MAX_DEPTH:
+                if kind == "heredoc" and not self.shape_only:
                     # 区切りを引用しないヒアドキュメントは、本文の $(…) と `…` を実行する
                     for inner in substitutions(text):
                         self.found.extend(self.inner(inner))
                     self.found.append(Command())
-            elif kind == "substitution" and self.depth < MAX_DEPTH:
+            elif kind == "substitution" and not self.shape_only:
                 # 語の中の置き換えは、そのコマンドより先に動く
                 self.found[-1:-1] = self.inner(text)
             i += 1
         return [command for command in self.found if command.words]
 
     def inner(self, text: str) -> list[Command]:
+        if self.depth >= MAX_DEPTH:
+            raise CommandTooComplex(f"commands are nested more than {MAX_DEPTH} deep")
         return commands(tokenize(text, complete_lines=True) or [], self.depth + 1)
 
     def closes_case_pattern(self) -> bool:
         """ここまでの並びが case の型を読み終えたところで、次の ``)`` が型を閉じるか。"""
-        # 深さを上限にして作ると、置き換えとヒアドキュメントの中は読まない（形だけを見る）
         self.run()
         return self.pattern and not self.pattern_begins
 
@@ -530,7 +532,7 @@ class _Lexer:
         elif self.level and op == ")":
             if self.parens:
                 self.parens -= 1
-            elif not _Commands(self.out, MAX_DEPTH).closes_case_pattern():
+            elif not _Commands(self.out, 0, shape_only=True).closes_case_pattern():
                 self.end = self.i
                 return
         kind = "redirect" if op in _REDIRECTS else "op"

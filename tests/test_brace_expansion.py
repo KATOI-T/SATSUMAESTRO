@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from satsumaestro.security import deletion_guard, self_invocation_guard, state_write_guard
-from satsumaestro.security.command_words import tokenize
+from satsumaestro.security.command_words import CommandTooComplex, tokenize
 
 
 def _words(command: str) -> list[str]:
@@ -62,15 +62,36 @@ def test_a_heredoc_delimiter_is_not_expanded() -> None:
     assert [t.text for t in tokens if t.kind == "word"] == ["cat", "{a,b}", "echo", "done"]
 
 
-def test_too_many_words_are_left_unexpanded_and_read_quickly() -> None:
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo " + "{a,b}" * 30,
+        "echo " + "{a," * 300 + "b" + "}" * 300,
+        "echo {1.." + "9" * 5000 + "}",
+        "echo {1..2000}",
+    ],
+    ids=["2^30 words", "nested 300 deep", "5000 digits", "2000 numbers"],
+)
+def test_braces_past_the_limits_are_refused_quickly(command: str) -> None:
     started = time.monotonic()
-    assert _words("echo " + "{a,b}" * 30) == ["echo", "{a,b}" * 30]
+    with pytest.raises(CommandTooComplex):
+        tokenize(command)
+    assert time.monotonic() - started < 2
+
+
+def test_deep_braces_with_one_choice_are_still_read() -> None:
     assert _words("echo " + "{" * 500 + "a,b" + "}" * 500)[1:] == [
         "{" * 499 + "a" + "}" * 499,
         "{" * 499 + "b" + "}" * 499,
     ]
-    assert len(_words("echo " + "{a," * 300 + "b" + "}" * 300)) == 2
-    assert time.monotonic() - started < 2
+
+
+def test_self_invocation_hidden_in_too_many_words_is_refused(ws: Path) -> None:
+    command = "{s,s}{t,t}{r,r}{o,o}" + "{,}" * 7 + " repl"
+    with pytest.raises(CommandTooComplex):
+        self_invocation_guard.check_bash(command)
+    with pytest.raises(CommandTooComplex):
+        deletion_guard.check_bash("rm -rf {..,..}" + "{,}" * 10, ws)
 
 
 @pytest.mark.parametrize("command", ["{stro,} repl", "s{a,}tsumaestro repl", "{satsumaestro,repl}"])

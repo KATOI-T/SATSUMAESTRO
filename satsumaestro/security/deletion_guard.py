@@ -157,11 +157,13 @@ def bash_targets(command: str, cwd: Path) -> list[Path]:
 
 
 def simple_commands(command: str) -> list[tuple[bool, str, list[str]]] | None:
-    """区切り記号で分けた単純コマンドごとの (特権付きか, コマンド名, 引数)。"""
-    tokens = command_words.tokenize(command)
-    if tokens is None:
+    """単純コマンドごとの (特権付きか, コマンド名, 引数)。読めなければ ``None``。"""
+    try:
+        tokens = command_words.tokenize(command)
+        segments = None if tokens is None else command_words.segments(tokens)
+    except command_words.CommandTooComplex:
         return None
-    return [_unwrap(words) for words in command_words.segments(tokens)]
+    return None if segments is None else [_unwrap(words) for words in segments]
 
 
 def deletes(name: str, args: list[str]) -> bool:
@@ -231,21 +233,24 @@ def _with_inner(
     privileged: bool, name: str, args: list[str], base: Path, inputs: list[str], depth: int
 ) -> Iterator[tuple[bool, str, list[str], Path]]:
     yield privileged, name, args, base
-    if depth >= command_words.MAX_DEPTH:
-        return
-    for script in _scripts(name, args, inputs):
+    scripts = _scripts(name, args, inputs)
+    actions = _exec_commands(args) if name == "find" else []
+    if (scripts or actions) and depth >= command_words.MAX_DEPTH:
+        raise command_words.CommandTooComplex(
+            f"commands are nested more than {command_words.MAX_DEPTH} deep"
+        )
+    for script in scripts:
         for inner_privileged, inner, inner_args, inner_base in _located_commands(
             script, base, depth + 1
         ):
             yield privileged or inner_privileged, inner, inner_args, inner_base
-    if name == "find":
-        for words in _exec_commands(args):
-            moves: list[str] = []
-            inner_privileged, inner, inner_args = _unwrap(words, moves=moves)
-            inner_base = _moved(base, moves)
-            yield from _with_inner(
-                privileged or inner_privileged, inner, inner_args, inner_base, [], depth + 1
-            )
+    for words in actions:
+        moves: list[str] = []
+        inner_privileged, inner, inner_args = _unwrap(words, moves=moves)
+        inner_base = _moved(base, moves)
+        yield from _with_inner(
+            privileged or inner_privileged, inner, inner_args, inner_base, [], depth + 1
+        )
 
 
 def _moved(base: Path, moves: list[str]) -> Path:
