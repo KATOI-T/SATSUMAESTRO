@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from satsumaestro.security import command_words
-from satsumaestro.security.find_expr import FindExpression
+from satsumaestro.security.find_expr import FindExpression, action_end
 from satsumaestro.util.paths import (
     AGENT_DIRNAME,
     default_config_home,
@@ -185,12 +185,9 @@ def _deletions(command: str, workspace: Path) -> Iterator[_Deletion]:
 
 def _exec_deletions(args: list[str], base: Path, privileged: bool) -> Iterator[_Deletion]:
     """find の -exec などが動かす rm の、``{}`` を含まずに書いた対象。"""
-    for i, action in enumerate(args):
-        if action not in _FIND_EXEC:
-            continue
-        end = next((j for j in range(i + 1, len(args)) if args[j] in (";", "+")), len(args))
+    for action, words in _find_actions(args):
         moves: list[str] = []
-        inner_privileged, name, inner = _unwrap(args[i + 1 : end], moves=moves)
+        inner_privileged, name, inner = _unwrap(words, moves=moves)
         paths = _deletion_targets(name, inner) if name in _DELETE_COMMANDS else None
         if paths is None:
             continue
@@ -300,12 +297,19 @@ def _scripts(name: str, args: list[str], inputs: list[str]) -> list[str]:
 
 def _exec_commands(args: list[str]) -> list[list[str]]:
     """find の -exec・-execdir・-ok・-okdir が動かすコマンドの語。"""
-    found: list[list[str]] = []
-    for i, action in enumerate(args):
-        if action in _FIND_EXEC:
-            end = next((j for j in range(i + 1, len(args)) if args[j] in (";", "+")), len(args))
-            found.append(args[i + 1 : end])
-    return found
+    return [words for _, words in _find_actions(args)]
+
+
+def _find_actions(args: list[str]) -> Iterator[tuple[str, list[str]]]:
+    """find の -exec などの動作と、それが動かすコマンドの語。"""
+    # 動作の引数の中の -exec は、次の動作として読まない
+    i = 0
+    while i < len(args):
+        if args[i] in _FIND_EXEC:
+            end = action_end(args, i + 1)
+            yield args[i], args[i + 1 : end]
+            i = end
+        i += 1
 
 
 def _find_reaches_state(
@@ -510,6 +514,9 @@ def _skip_wrapper(name: str, words: list[str], i: int, moves: list[str]) -> tupl
         if word == "--":
             i += 1
             break
+        if name == "command" and not word.startswith("--") and {"v", "V"} & set(word[1:]):
+            # command -v と -V は名前を調べるだけで、何も動かさない
+            return words, len(words)
         if name == "env":
             # -S は値を語に分けて env の引数として読み直す。-C は作業場所を移す
             split = _option_value(word, words, i, "S", "--split-string", (short, long))

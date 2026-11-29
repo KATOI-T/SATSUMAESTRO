@@ -196,3 +196,44 @@ def test_env_split_strings_are_not_read_as_shell_words(command: str) -> None:
 def test_deletions_in_an_env_split_string_follow_the_env_rules(ws: Path) -> None:
     assert deletion_guard.check_bash("env -S 'rm\\_-rf\\_..'", ws) is not None
     assert deletion_guard.check_bash("env -S 'rm -rf ;..'", ws) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["command -v stro", "command -V satsumaestro", "command -pv stro", "builtin command -v stro"],
+)
+def test_command_lookups_are_not_self_invocation(command: str) -> None:
+    assert self_invocation_guard.check_bash(command) is None
+
+
+@pytest.mark.parametrize("command", ["command stro repl", "command -p stro", "command -- stro"])
+def test_commands_run_through_command_are_still_found(command: str) -> None:
+    assert self_invocation_guard.check_bash(command) is not None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "find . -exec printf '%s\\n' -exec stro ';'",
+        "find . -exec printf '<%s>' + -exec stro {} +",
+    ],
+)
+def test_arguments_of_a_find_action_are_not_read_as_another_action(command: str) -> None:
+    assert self_invocation_guard.check_bash(command) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "find . -exec printf x ';' -exec stro ';'",
+        "find . -exec echo {} + -exec stro ';'",
+    ],
+)
+def test_later_find_actions_are_still_read(command: str) -> None:
+    assert self_invocation_guard.check_bash(command) is not None
+
+
+def test_find_action_arguments_follow_the_find_rules_for_deletions(ws: Path) -> None:
+    assert deletion_guard.check_bash("find . -exec echo -exec rm -rf .. ';'", ws) is None
+    assert deletion_guard.check_bash("find . -exec rm -rf {} + -exec rm -rf .. ';'", ws) is not None
+    assert deletion_guard.check_bash("find . -maxdepth 0 -exec rm + -rf .. ';'", ws) is not None

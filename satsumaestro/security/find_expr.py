@@ -298,11 +298,7 @@ class FindExpression:
                 raise _Unreadable
             return inner, i + 1
         if token in _EXEC:
-            # 区切りの ; は単純コマンドに分けたときに落ちるので、無ければ最後までを引数にする
-            end = next(
-                (j for j in range(i + 1, len(self._tokens)) if self._tokens[j] in (";", "+")),
-                len(self._tokens),
-            )
+            end = action_end(self._tokens, i + 1)
             return ("test", token, self._tokens[i + 1 : end]), min(end + 1, len(self._tokens))
         if not token.startswith("-"):
             raise _Unreadable
@@ -311,6 +307,14 @@ class FindExpression:
         if len(args) < width or any(a in _KNOWN_WORDS for a in args):
             raise _Unreadable
         return ("test", token, args), i + 1 + width
+
+
+def action_end(tokens: list[str], start: int) -> int:
+    """``start`` から始まる -exec などの引数の終わり（``;`` か ``{}`` の直後の ``+``）。"""
+    for j in range(start, len(tokens)):
+        if tokens[j] == ";" or (tokens[j] == "+" and j > start and tokens[j - 1] == "{}"):
+            return j
+    return len(tokens)
 
 
 def _child(node: _Node, at: int) -> _Node:
