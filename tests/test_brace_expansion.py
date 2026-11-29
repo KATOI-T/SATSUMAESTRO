@@ -42,6 +42,9 @@ def ws(tmp_path: Path) -> Path:
         ("{a{b,c}", ["{ab", "{ac"]),
         ("''{a,}", ["a", ""]),
         ("{a,'b,c'}", ["a", "b,c"]),
+        ("{{{a,b}}}", ["{{a}}", "{{b}}"]),
+        ('x{a,"b,c"}y', ["xay", "xb,cy"]),
+        ("{{1..2}}", ["{1}", "{2}"]),
     ],
 )
 def test_unquoted_braces_are_expanded(command: str, expected: list[str]) -> None:
@@ -50,7 +53,18 @@ def test_unquoted_braces_are_expanded(command: str, expected: list[str]) -> None
 
 @pytest.mark.parametrize(
     "command",
-    ["'{a,b}'", "\\{a,b}", '"{a,b}"', "{}", "{a}", "{a,b", "@{u}..HEAD", "${x:-{a,b}}"],
+    [
+        "'{a,b}'",
+        "\\{a,b}",
+        '"{a,b}"',
+        "{}",
+        "{a}",
+        "{a,b",
+        "{x,{y}",
+        '{"1"..3}',
+        "@{u}..HEAD",
+        "${x:-{a,b}}",
+    ],
 )
 def test_braces_the_shell_leaves_alone_are_kept(command: str) -> None:
     assert len(_words(command)) == 1
@@ -69,8 +83,9 @@ def test_a_heredoc_delimiter_is_not_expanded() -> None:
         "echo " + "{a," * 300 + "b" + "}" * 300,
         "echo {1.." + "9" * 5000 + "}",
         "echo {1..2000}",
+        "echo " + "{a,b}" * 10 + "{" * 20000 + "x" + "}" * 20000,
     ],
-    ids=["2^30 words", "nested 300 deep", "5000 digits", "2000 numbers"],
+    ids=["2^30 words", "nested 300 deep", "5000 digits", "2000 numbers", "long scan"],
 )
 def test_braces_past_the_limits_are_refused_quickly(command: str) -> None:
     started = time.monotonic()
@@ -84,6 +99,13 @@ def test_deep_braces_with_one_choice_are_still_read() -> None:
         "{" * 499 + "a" + "}" * 499,
         "{" * 499 + "b" + "}" * 499,
     ]
+
+
+def test_many_literal_braces_are_read_quickly() -> None:
+    started = time.monotonic()
+    words = _words("echo " + "{" * 20000 + "a,b" + "}" * 20000)
+    assert time.monotonic() - started < 2
+    assert words[1:] == ["{" * 19999 + "a" + "}" * 19999, "{" * 19999 + "b" + "}" * 19999]
 
 
 def test_self_invocation_hidden_in_too_many_words_is_refused(ws: Path) -> None:

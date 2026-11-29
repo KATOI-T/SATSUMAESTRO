@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from itertools import pairwise
 from typing import NamedTuple
 
 # 長い物から当てる。引用やエスケープの中の記号は語の一部になる
@@ -26,9 +27,10 @@ _CASE_ENDS = frozenset({";;", ";&", ";;&"})
 _SEQUENCE = re.compile(
     r"(-?\d+)\.\.(-?\d+)(?:\.\.(-?\d+))?|([A-Za-z])\.\.([A-Za-z])(?:\.\.(-?\d+))?"
 )
-# ブレース展開で作る語の数と入れ子の上限（超えたら読み切れないとして断る）
+# ブレース展開で作る語の数・入れ子・読む文字の数の上限（超えたら読み切れないとして断る）
 _MAX_BRACE_WORDS = 1024
 _MAX_BRACE_NESTING = 64
+_MAX_BRACE_SCAN = 2_000_000
 _ANSI_ESCAPES = {
     **dict(zip("abeEfnrtv", (7, 8, 27, 27, 12, 10, 13, 9, 11), strict=True)),
     **{c: ord(c) for c in "\\'\"?"},
@@ -161,12 +163,34 @@ def _closing_paren(text: str, i: int) -> int:
 _Chars = list[tuple[str, bool]]
 
 
+class _Budget:
+    """ブレース展開で、まだ作れる語の数と、まだ読める文字の数。"""
+
+    def __init__(self) -> None:
+        self.words = _MAX_BRACE_WORDS
+        self.chars = _MAX_BRACE_SCAN
+
+    def scan(self, chars: _Chars) -> None:
+        self.chars -= len(chars)
+        if self.chars < 0:
+            raise CommandTooComplex(f"braces take more than {_MAX_BRACE_SCAN} characters to expand")
+
+
+class _Braces(NamedTuple):
+    """引用していない括弧の対応と直下の ``,``、``{`` と引用した文字の数（先頭からの累計）。"""
+
+    ends: dict[int, int]
+    commas: dict[int, list[int]]
+    opens: list[int]
+    quoted: list[int]
+
+
 def _brace_words(pieces: list[tuple[str, bool]]) -> list[str] | None:
     """引用していない ``{a,b}``・``{1..3}`` を展開した語。展開する物が無ければ ``None``。"""
     chars = [(c, quoted) for piece, quoted in pieces for c in piece]
     if not any(c == "{" and not quoted for c, quoted in chars):
         return None
-    expanded = _expand_braces(chars, [_MAX_BRACE_WORDS], 0)
+    expanded = _expand_braces(chars, _Budget(), 0)
     if expanded == [chars]:
         return None
     # 展開で空になった語は消える（引用した空の文字列を含む語は残る）
@@ -175,11 +199,11 @@ def _brace_words(pieces: list[tuple[str, bool]]) -> list[str] | None:
     return [word for word in words if word or keep_empty]
 
 
-def _expand_braces(chars: _Chars, budget: list[int], nesting: int) -> list[_Chars]:
-    found = _brace_at(chars)
+def _expand_braces(chars: _Chars, budget: _Budget, nesting: int) -> list[_Chars]:
+    found = _brace_at(chars, budget)
     if found is None:
-        budget[0] -= 1
-        if budget[0] < 0:
+        budget.words -= 1
+        if budget.words < 0:
             raise CommandTooComplex(f"braces expand to more than {_MAX_BRACE_WORDS} words")
         return [chars]
     if nesting >= _MAX_BRACE_NESTING:
@@ -192,54 +216,53 @@ def _expand_braces(chars: _Chars, budget: list[int], nesting: int) -> list[_Char
     return expanded
 
 
-def _brace_at(chars: _Chars) -> tuple[int, int, list[_Chars]] | None:
+def _brace_at(chars: _Chars, budget: _Budget) -> tuple[int, int, list[_Chars]] | None:
     """最初に展開する括弧の位置と、中の選択肢。``${…}`` と選択肢の無い括弧は飛ばす。"""
+    budget.scan(chars)
+    braces = _braces(chars)
     i = 0
     while i < len(chars):
-        if chars[i] != ("{", False):
+        end = braces.ends.get(i)
+        if end is None:
             i += 1
-            continue
-        end = _matching_brace(chars, i)
-        if end is not None and i and chars[i - 1] == ("$", False):
+        elif i and chars[i - 1] == ("$", False):
             i = end + 1
-            continue
-        alternatives = None if end is None else _alternatives(chars[i + 1 : end])
-        if end is not None and alternatives is not None:
+        elif (alternatives := _alternatives(chars, i, end, braces)) is not None:
             return i, end, alternatives
-        i += 1
+        else:
+            i += 1
     return None
 
 
-def _matching_brace(chars: _Chars, i: int) -> int | None:
-    depth = 0
-    for j in range(i, len(chars)):
-        if chars[j] == ("{", False):
-            depth += 1
-        elif chars[j] == ("}", False):
-            depth -= 1
-            if depth == 0:
-                return j
-    return None
+def _braces(chars: _Chars) -> _Braces:
+    """語を 1 回読んで、括弧の対応と、それぞれの括弧の直下にある ``,`` の位置を集める。"""
+    ends: dict[int, int] = {}
+    commas: dict[int, list[int]] = {}
+    opens = [0]
+    quoted = [0]
+    stack: list[int] = []
+    for j, (c, was_quoted) in enumerate(chars):
+        if not was_quoted and c == "{":
+            stack.append(j)
+        elif not was_quoted and c == "}" and stack:
+            ends[stack.pop()] = j
+        elif not was_quoted and c == "," and stack:
+            commas.setdefault(stack[-1], []).append(j)
+        opens.append(opens[-1] + (not was_quoted and c == "{"))
+        quoted.append(quoted[-1] + was_quoted)
+    return _Braces(ends, commas, opens, quoted)
 
 
-def _alternatives(inner: _Chars) -> list[_Chars] | None:
+def _alternatives(chars: _Chars, start: int, end: int, braces: _Braces) -> list[_Chars] | None:
     """括弧の中の、引用していない ``,`` で分けた選択肢か ``x..y`` の並び。"""
-    parts: list[_Chars] = [[]]
-    depth = 0
-    for c, quoted in inner:
-        if not quoted and c == "{":
-            depth += 1
-        elif not quoted and c == "}":
-            depth -= 1
-        elif not quoted and c == "," and depth == 0:
-            parts.append([])
-            continue
-        parts[-1].append((c, quoted))
-    if len(parts) > 1:
-        return parts
-    if any(quoted for _, quoted in inner):
+    cuts = braces.commas.get(start)
+    if cuts:
+        return [chars[a + 1 : b] for a, b in pairwise([start, *cuts, end])]
+    # 並びは括弧も引用も含まない
+    inner = start + 1
+    if braces.opens[end] != braces.opens[inner] or braces.quoted[end] != braces.quoted[inner]:
         return None
-    values = _sequence("".join(c for c, _ in inner))
+    values = _sequence("".join(c for c, _ in chars[inner:end]))
     return None if values is None else [[(c, False) for c in value] for value in values]
 
 
