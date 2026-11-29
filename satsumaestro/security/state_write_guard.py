@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import shlex
 from collections.abc import Iterable
-from pathlib import Path, PurePath
+from pathlib import Path
 
 from satsumaestro.security import command_words
 from satsumaestro.security.auto_allow import (
@@ -14,8 +14,9 @@ from satsumaestro.security.auto_allow import (
     split_command_segments,
 )
 from satsumaestro.security.deletion_guard import (
-    _cd_places,
-    _config_home,
+    _DIR_ACTIONS,
+    _absolute,
+    _directory_change,
     _expand,
     _find_actions,
     _find_reaches_state,
@@ -23,14 +24,17 @@ from satsumaestro.security.deletion_guard import (
     _in_shell,
     _located_commands,
     _moved,
+    _named_state_dirs,
+    _Place,
     _place,
     _runs_deleter,
     _scripts,
+    _sets_cdpath,
     _settled,
     _unwrap,
 )
 from satsumaestro.tools.mkdir_hint import pure_mkdir_targets
-from satsumaestro.util.paths import AGENT_DIRNAME, names_component
+from satsumaestro.util.paths import AGENT_DIRNAME
 
 PROHIBITED_STATE_WRITE_PREFIX = "write prohibited:"
 
@@ -66,8 +70,6 @@ _FIND_PATTERNS = frozenset(
     }
 )
 
-# 見つけたファイルのディレクトリで動く find の動作
-_FIND_DIR_ACTIONS = frozenset({"-execdir", "-okdir"})
 
 _WRITE_TOOL_PATH_FIELDS = {
     "write_file": "path",
@@ -173,37 +175,26 @@ def _mentioned_paths(command: str, workspace: Path, *, find_patterns: bool = Tru
     tokens = command_words.tokenize(command, complete_lines=True)
     if tokens is None:
         return []
-    paths = _paths_and_place(tokens, [workspace], find_patterns, 0, unplaced, in_dir=False)[0]
+    paths = _paths_and_place(tokens, [workspace], find_patterns, 0, unplaced)[0]
     return paths + _named_state_dirs(unplaced, workspace)
-
-
-def _named_state_dirs(raws: list[str], workspace: Path) -> list[Path]:
-    """場所の決まらない相対パスのうち、状態ディレクトリの名前を通るものが届き得る状態ディレクトリ。"""
-    home = _config_home()
-    places = {AGENT_DIRNAME: workspace / AGENT_DIRNAME, home.name: home}
-    return [
-        place
-        for raw in raws
-        for name, place in places.items()
-        if name and names_component(PurePath(raw), name)
-    ]
 
 
 def _paths_and_place(
     tokens: list[command_words.Token],
-    starts: list[Path],
+    starts: list[_Place],
     find_patterns: bool,
     depth: int,
     unplaced: list[str],
     *,
-    in_dir: bool,
     functions: command_words.Functions | None = None,
-) -> tuple[list[Path], list[Path]]:
+    cdpath: bool = False,
+) -> tuple[list[Path], list[_Place]]:
     """コマンドに出てくるパスらしい語と、読み終えた場所の候補（cd と eval の中の cd をたどる）。"""
-    # in_dir なら find -execdir の中。相対のパスは見つけたファイルの場所から読まれ、
-    # どこに届くかが決まらないので unplaced にも足す
+    # 場所の分からない所（find -execdir の中・cd - の後など）の相対のパスは、どこに届くかが
+    # 決まらないので unplaced に足す（状態ディレクトリの名前を通るかを後で見る）
+    cdpath = cdpath or _sets_cdpath(tokens)
     paths: list[Path] = []
-    places: dict[command_words.Scope | None, list[Path]] = {None: starts}
+    places: dict[command_words.Scope | None, list[_Place]] = {None: starts}
     scope: command_words.Scope | None = None
     heres = starts
     words: list[str] = []
@@ -211,11 +202,9 @@ def _paths_and_place(
     here_strings: list[str] = []
     heredocs = 0
     # ヒアドキュメントの本文は改行の後に来るので、渡す先のコマンドとその場所を順に控えておく
-    owners: list[tuple[str, list[str], list[Path], list[Path]]] = []
+    owners: list[tuple[str, list[str], list[_Place], list[_Place]]] = []
 
-    def read(
-        script: str | list[command_words.Token], bases: list[Path], *, dir_action: bool = False
-    ) -> list[Path]:
+    def read(script: str | list[command_words.Token], bases: list[_Place]) -> list[_Place]:
         if depth >= command_words.MAX_DEPTH:
             limit = command_words.MAX_DEPTH
             raise command_words.CommandTooComplex(f"commands are nested more than {limit} deep")
@@ -230,17 +219,20 @@ def _paths_and_place(
             find_patterns,
             depth + 1,
             unplaced,
-            in_dir=in_dir or dir_action,
             functions=known,
+            cdpath=cdpath,
         )
         paths.extend(found)
         return ends
 
     def mention(raw: str) -> None:
         for here in heres:
-            paths.extend(_expand(raw, here))
-        if in_dir and not raw.startswith(("/", "~", "$")):
-            unplaced.append(raw)
+            if here is not None:
+                paths.extend(_expand(raw, here))
+            elif _absolute(raw) or raw.startswith("$"):
+                paths.extend(_expand(raw, Path("/")))
+            else:
+                unplaced.append(raw)
 
     def flush() -> None:
         nonlocal heres, here_strings, heredocs
@@ -257,7 +249,7 @@ def _paths_and_place(
             moved_to = end if own == "eval" else None
         # find の -exec などが動かすコマンドも読む（{} で渡す物は _find_writes_state が見る）
         for action, action_words in _find_actions(inner_args) if inner == "find" else []:
-            read(shlex.join(action_words), bases, dir_action=action in _FIND_DIR_ACTIONS)
+            read(shlex.join(action_words), [None] if action in _DIR_ACTIONS else bases)
         owners.extend([(inner, inner_args, bases, heres)] * heredocs)
         here_strings, heredocs = [], 0
         if not words:
@@ -270,8 +262,9 @@ def _paths_and_place(
             if raw and not raw.startswith("-"):
                 mention(raw)
         # 動かないかもしれない移動の後は、前の場所も候補に残す
-        if own == "cd":
-            places[scope] = heres = _cd_places(own_args, heres, conditional)
+        change = _directory_change(own, own_args, heres, conditional, cdpath)
+        if change is not None:
+            places[scope] = heres = change
         elif moved_to is not None:
             places[scope] = heres = _settled(heres, moved_to, conditional)
         elif body is not None:

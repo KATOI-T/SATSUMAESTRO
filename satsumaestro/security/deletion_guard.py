@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import fnmatch
 import glob
 import os
 import re
 import stat
 from collections.abc import Callable, Generator, Iterator
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import NamedTuple
 
 from satsumaestro.security import command_words
@@ -36,6 +37,8 @@ _WRAPPERS = frozenset({"command", "builtin", "exec", "nice", "nohup", "time"})
 _IN_SHELL = frozenset({"command", "builtin", "time"})
 # 動かないかもしれない cd などの後に、シェルがいるかもしれない場所の数の上限
 _MAX_PLACES = 16
+# 見つけたファイルのディレクトリで動かす find の動作
+_DIR_ACTIONS = frozenset({"-execdir", "-okdir"})
 _ENV_ESCAPES = {"f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v", "_": " "}
 # 削除の判定で剥がす包みと、値を次の語で取るオプション（短い形の字・長い形）
 _WRAPPER_OPTIONS: dict[str, tuple[str, frozenset[str]]] = {
@@ -103,11 +106,15 @@ _FIND_F_PRIMARIES = frozenset(
 )
 
 
+# シェルがいる場所の候補。None はコマンドから決められない場所（find -execdir の中・cd - の後など）
+_Place = Path | None
+
+
 class _Deletion(NamedTuple):
     privileged: bool
     name: str
     args: list[str]
-    base: Path
+    base: _Place
     targets: list[Path]
     unplaced: str = ""
 
@@ -132,7 +139,8 @@ def check_bash(command: str, cwd: Path) -> str | None:
         if found.unplaced:
             return (
                 f"{PROHIBITED_DELETION_PREFIX} cannot tell which path {found.unplaced!r} names: "
-                "-execdir and -okdir run the command in the directory of each file found"
+                "it is read from a directory the command does not name (find -execdir or "
+                "-okdir, or a cd, pushd or popd whose destination is not written out)"
             )
         for target in found.targets:
             reason = _forbidden(target, workspace, allow_workspace=found.name == "find")
@@ -177,75 +185,103 @@ def deletes(name: str, args: list[str]) -> bool:
 
 def _deletions(command: str, workspace: Path) -> Iterator[_Deletion]:
     """削除コマンドごとに、特権付きか・名前・引数・基準の場所・対象の絶対パスを返す。"""
+    # find の -exec などが動かすコマンドも、_located_commands がその場所で返す
     for privileged, name, args, base in _located_commands(command, workspace):
         paths = _deletion_targets(name, args)
         if paths is not None:
-            targets = [t for raw in paths for t in _expand(raw, base)]
-            yield _Deletion(privileged, name, args, base, targets)
-        if name == "find":
-            yield from _exec_deletions(args, base, privileged)
+            targets, unplaced = _placed(paths, base, workspace, roots=name == "find")
+            yield _Deletion(privileged, name, args, base, targets, unplaced)
 
 
-def _exec_deletions(args: list[str], base: Path, privileged: bool) -> Iterator[_Deletion]:
-    """find の -exec などが動かす rm の、``{}`` を含まずに書いた対象。"""
-    for action, words in _find_actions(args):
-        moves: list[str] = []
-        inner_privileged, name, inner = _unwrap(words, moves=moves)
-        paths = _deletion_targets(name, inner) if name in _DELETE_COMMANDS else None
-        if paths is None:
-            continue
-        written = [raw for raw in paths if "{}" not in raw]
-        here = base
-        for move in moves:
-            here = _cd([move], here)
-        if action in ("-execdir", "-okdir"):
-            # 相対のパスは見つけたファイルのディレクトリから読まれる。上へ辿るものは行き先を決めない
-            climbing = next((raw for raw in written if _climbs(raw)), "")
-            if climbing:
-                yield _Deletion(privileged, name, inner, here, [], unplaced=climbing)
-                continue
-        targets = [t for raw in written for t in _expand(raw, here)]
-        yield _Deletion(privileged or inner_privileged, name, inner, here, targets)
+def _placed(
+    raws: list[str], base: _Place, workspace: Path, *, roots: bool = False
+) -> tuple[list[Path], str]:
+    """削除の対象の絶対パスと、どこを指すか決められない書き方（あれば）。"""
+    if base is not None:
+        return [t for raw in raws for t in _expand(raw, base)], ""
+    # 場所の分からない相対パスは、上へ辿るか . なら決められない。状態ディレクトリの名前を
+    # 通るなら、その状態ディレクトリとみなす。find の起点は _find_reaches_state が見る
+    targets: list[Path] = []
+    for raw in raws:
+        if _absolute(raw) or "$" in raw:
+            targets += _expand(raw, workspace)
+        elif not roots and (_climbs(raw) or os.path.normpath(raw) == "."):
+            return [], raw
+        else:
+            targets += _named_state_dirs([raw], workspace)
+    return targets, ""
+
+
+def _named_state_dirs(raws: list[str], workspace: Path) -> list[Path]:
+    """場所の決まらない相対パスのうち、状態ディレクトリの名前を通るものが届き得る状態ディレクトリ。"""
+    home = _config_home()
+    places = {AGENT_DIRNAME: workspace / AGENT_DIRNAME, home.name: home}
+    return [
+        place
+        for raw in raws
+        for name, place in places.items()
+        if name and any(_may_name(part, name) for part in PurePath(raw).parts)
+    ]
+
+
+def _may_name(part: str, name: str) -> bool:
+    """パスの成分 ``part``（グロブでもよい）が ``name`` を指し得るか（大小は区別しない）。"""
+    folded, wanted = part.casefold(), name.casefold()
+    if folded == wanted:
+        return True
+    if not any(c in part for c in _GLOB_CHARS):
+        return False
+    # シェルのグロブは、. で始まる名前に . で始まらない型を当てない
+    if wanted.startswith(".") and not folded.startswith("."):
+        return False
+    return fnmatch.fnmatchcase(wanted, folded)
+
+
+def _absolute(raw: str) -> bool:
+    return os.path.isabs(os.path.expanduser(raw.replace("${HOME}", "~").replace("$HOME", "~")))
 
 
 def _climbs(raw: str) -> bool:
     return not raw.startswith(("/", "~", "$")) and ".." in Path(raw).parts
 
 
-_Located = Generator[tuple[bool, str, list[str], Path], None, list[Path]]
+_Located = Generator[tuple[bool, str, list[str], _Place], None, list[_Place]]
 
 
 def _located_commands(command: str, workspace: Path) -> _Located:
     """単純コマンドごとの (特権付きか, 名前, 引数, 基準の場所)。"""
-    return (yield from _located_script(command, [workspace], 0, False, None))
+    return (yield from _located_script(command, [workspace], 0, False, None, False))
 
 
 def _located_script(
     script: str,
-    starts: list[Path],
+    starts: list[_Place],
     depth: int,
     privileged: bool,
     functions: command_words.Functions | None,
+    cdpath: bool,
 ) -> _Located:
     """文の中の単純コマンド。読み終えた場所の候補を返す。"""
     tokens = command_words.tokenize(script, complete_lines=True)
     if tokens is None:
         return starts
-    return (yield from _located_tokens(tokens, starts, depth, privileged, functions))
+    return (yield from _located_tokens(tokens, starts, depth, privileged, functions, cdpath))
 
 
 def _located_tokens(
     tokens: list[command_words.Token],
-    starts: list[Path],
+    starts: list[_Place],
     depth: int,
     privileged: bool,
     functions: command_words.Functions | None,
+    cdpath: bool,
 ) -> _Located:
     """字句の並びの :func:`_located_script`。"""
-    # cd・env -C・eval の中の cd・呼んだ関数の中の cd をたどる。( … ) と置き換えの中の cd は
-    # 外へ効かせない。動かないかもしれない移動の後は、前の場所も候補に残し、どの候補でも調べる
+    # cd・pushd・popd・env -C・eval の中の cd・呼んだ関数の中の cd をたどる。( … ) と置き換えの
+    # 中の cd は外へ効かせない。動かないかもしれない移動の後は、前の場所も候補に残す
     # sh -c や find -exec・呼んだ関数の本体が動かすコマンドも、その後に続けて返す
-    places: dict[command_words.Scope | None, list[Path]] = {None: starts}
+    cdpath = cdpath or _sets_cdpath(tokens)
+    places: dict[command_words.Scope | None, list[_Place]] = {None: starts}
     for found in command_words.commands(tokens, functions=functions):
         heres = _place(places, found.scope)
         moves: list[str] = []
@@ -253,23 +289,33 @@ def _located_tokens(
         # 呼んだ関数の本体は、呼んだ所のシェルで動く（同じ名前の組み込みは動かない）
         body = found.functions.called(found.words)
         own, own_args = _in_shell(found.words) if body is None else ("", [])
-        if own == "cd":
-            places[found.scope] = _cd_places(own_args, heres, found.conditional)
+        moved = _directory_change(own, own_args, heres, found.conditional, cdpath)
+        if moved is not None:
+            places[found.scope] = moved
             continue
         bases = list(dict.fromkeys(_moved(here, moves) for here in heres))
         ends = yield from _with_inner(
-            privileged or inner_privileged, name, args, bases, found.inputs, depth, found.functions
+            privileged or inner_privileged,
+            name,
+            args,
+            bases,
+            found.inputs,
+            depth,
+            found.functions,
+            cdpath,
         )
         if body is not None:
             _deeper(depth)
-            ends = yield from _located_tokens(body, heres, depth + 1, privileged, found.functions)
+            ends = yield from _located_tokens(
+                body, heres, depth + 1, privileged, found.functions, cdpath
+            )
         # 関数は定義が動いていないかもしれないので、呼ぶ前の場所も残す
         if own == "eval" or body is not None:
             places[found.scope] = _settled(heres, ends, found.conditional or body is not None)
     return places[None]
 
 
-def _settled(before: list[Path], after: list[Path], conditional: bool) -> list[Path]:
+def _settled(before: list[_Place], after: list[_Place], conditional: bool) -> list[_Place]:
     """動いた後の場所の候補。動かないかもしれなければ、前の場所も残す。"""
     places = list(dict.fromkeys([*before, *after] if conditional else after))
     if len(places) > _MAX_PLACES:
@@ -277,13 +323,48 @@ def _settled(before: list[Path], after: list[Path], conditional: bool) -> list[P
     return places
 
 
-def _cd_places(args: list[str], heres: list[Path], conditional: bool) -> list[Path]:
+def _directory_change(
+    name: str, args: list[str], heres: list[_Place], conditional: bool, cdpath: bool
+) -> list[_Place] | None:
+    """cd・pushd・popd なら、その後の場所の候補。ほかのコマンドなら None。"""
+    if name == "cd":
+        return _cd_places(args, heres, conditional, cdpath)
+    if name not in ("pushd", "popd"):
+        return None
+    if "-n" in args:
+        return heres
+    if name == "pushd" and args and not re.fullmatch(r"[+-][0-9]+", args[-1]):
+        return _cd_places(args[-1:], heres, conditional, cdpath)
+    # 引数なしの pushd・+N・-N・popd は、積んだ場所のどれかへ移る（積んでいなければ失敗する）
+    return _settled(heres, [None], True)
+
+
+def _cd_places(
+    args: list[str], heres: list[_Place], conditional: bool, cdpath: bool
+) -> list[_Place]:
     """cd の後の場所の候補。行き先が今ディレクトリでなければ、失敗して残る場所も含める。"""
-    after: list[Path] = []
+    operands = _cd_operands(args)
+    after: list[_Place] = []
     for here in heres:
-        to = _cd(args, here)
-        after += [to] if to.is_dir() else [here, to]
+        to = _cd(operands, here, cdpath)
+        sure = to is not None and len(operands) <= 1 and to.is_dir()
+        after += [to] if sure else [here, to]
     return _settled(heres, after, conditional)
+
+
+def _cd_operands(args: list[str]) -> list[str]:
+    """cd のオプション（-L・-P など。-- まで）を除いた引数。"""
+    for i, arg in enumerate(args):
+        if arg == "--":
+            return args[i + 1 :]
+        if arg == "-" or not arg.startswith("-"):
+            return args[i:]
+    return []
+
+
+def _sets_cdpath(tokens: list[command_words.Token]) -> bool:
+    """cd の相対の行き先を CDPATH から探すかもしれないか（環境にあるか、コマンドに書いてある）。"""
+    return "CDPATH" in os.environ or any("CDPATH" in token.text for token in tokens)
 
 
 def _deeper(depth: int) -> None:
@@ -293,8 +374,8 @@ def _deeper(depth: int) -> None:
 
 
 def _place(
-    places: dict[command_words.Scope | None, list[Path]], scope: command_words.Scope | None
-) -> list[Path]:
+    places: dict[command_words.Scope | None, list[_Place]], scope: command_words.Scope | None
+) -> list[_Place]:
     """環境 ``scope`` の今の場所の候補。初めて見る環境は、外の環境の今の場所から始まる。"""
     unseen: list[command_words.Scope] = []
     while scope is not None and scope not in places:
@@ -320,34 +401,43 @@ def _with_inner(
     privileged: bool,
     name: str,
     args: list[str],
-    bases: list[Path],
+    bases: list[_Place],
     inputs: list[str],
     depth: int,
     functions: command_words.Functions | None = None,
+    cdpath: bool = False,
 ) -> _Located:
     """コマンドと、それが動かすコマンド。文を読んだなら、その文を読み終えた場所の候補を返す。"""
     for base in bases:
         yield privileged, name, args, base
     scripts = _scripts(name, args, inputs)
-    actions = _exec_commands(args) if name == "find" else []
+    actions = _find_actions(args) if name == "find" else []
     if scripts or actions:
         _deeper(depth)
     end = bases
     for script in scripts:
-        end = yield from _located_script(script, bases, depth + 1, privileged, functions)
-    for words in actions:
+        end = yield from _located_script(script, bases, depth + 1, privileged, functions, cdpath)
+    for action, words in actions:
         moves: list[str] = []
         inner_privileged, inner, inner_args = _unwrap(words, moves=moves)
-        inner_bases = list(dict.fromkeys(_moved(base, moves) for base in bases))
+        # -execdir と -okdir は、見つけたファイルのディレクトリで動く
+        starts: list[_Place] = [None] if action in _DIR_ACTIONS else bases
+        inner_bases = list(dict.fromkeys(_moved(base, moves) for base in starts))
         yield from _with_inner(
-            privileged or inner_privileged, inner, inner_args, inner_bases, [], depth + 1
+            privileged or inner_privileged,
+            inner,
+            inner_args,
+            inner_bases,
+            [],
+            depth + 1,
+            cdpath=cdpath,
         )
     return end
 
 
-def _moved(base: Path, moves: list[str]) -> Path:
+def _moved(base: _Place, moves: list[str]) -> _Place:
     for move in moves:
-        base = _cd([move], base)
+        base = _destination(move, base)
     return base
 
 
@@ -389,11 +479,6 @@ def _scripts(name: str, args: list[str], inputs: list[str]) -> list[str]:
     return scripts
 
 
-def _exec_commands(args: list[str]) -> list[list[str]]:
-    """find の -exec・-execdir・-ok・-okdir が動かすコマンドの語。"""
-    return [words for _, words in _find_actions(args)]
-
-
 def _find_actions(args: list[str]) -> list[tuple[str, list[str]]]:
     """find の -exec などの動作と、それが動かすコマンドの語。"""
     return exec_actions(_find_parts(args).expression)
@@ -401,7 +486,7 @@ def _find_actions(args: list[str]) -> list[tuple[str, list[str]]]:
 
 def _find_reaches_state(
     args: list[str],
-    base: Path,
+    base: _Place,
     workspace: Path,
     exec_changes: Callable[[list[str]], bool] | None = None,
 ) -> Path | None:
@@ -419,17 +504,33 @@ def _find_reaches_state(
         return None
     states = _state_dirs(workspace)
     for raw in parts.roots or ["."]:
-        for written in _written_roots(raw, base):
-            target = _target(written, base)
-            if target is None:
-                continue
-            root = target.resolve()
-            for state in states:
+        for state in states:
+            for written, root in _find_roots(raw, base, state):
                 if state != root and state.is_relative_to(root):
                     hit = expression.first_changed(written, root, state)
                     if hit is not None:
                         return hit
     return None
+
+
+def _find_roots(raw: str, base: _Place, state: Path) -> list[tuple[str, Path]]:
+    """find の起点の書き方と絶対パス。場所の分からない相対なら、``state`` に届く最も近い置き方。"""
+    if base is None and not _absolute(raw):
+        parts = PurePath(os.path.normpath(raw)).parts
+        if ".." in parts:
+            return [(raw, state.parent)]
+        for above in state.parents:
+            tail = above.parts[len(above.parts) - len(parts) :] if parts else ()
+            if len(tail) == len(parts) and all(map(_may_name, parts, tail)):
+                return [(raw, above)]
+        return []
+    here = Path("/") if base is None else base
+    roots: list[tuple[str, Path]] = []
+    for written in _written_roots(raw, here):
+        target = _target(written, here)
+        if target is not None:
+            roots.append((written, target.resolve()))
+    return roots
 
 
 def _state_dirs(workspace: Path) -> list[Path]:
@@ -781,14 +882,35 @@ def _find_parts(args: list[str]) -> _FindParts:
     return _FindParts(follow, depth, roots, args[i:])
 
 
-def _cd(args: list[str], here: Path) -> Path:
-    targets = [a for a in args if not a.startswith("-")]
-    if len(targets) != 1:
-        return Path(os.path.expanduser("~")).resolve() if not targets else here
-    target = _target(targets[0], here)
-    if target is None:
+def _cd(operands: list[str], here: _Place, cdpath: bool) -> _Place:
+    """cd の行き先（bash 3.2 は最初の引数へ移る）。決められなければ None。"""
+    if not operands:
+        return Path(os.path.expanduser("~")).resolve()
+    raw = operands[0]
+    if not raw:
         return here
+    # cd - は前の場所へ戻る。CDPATH は / ./ ../ で始まらない相対の行き先を先に探す
+    beside = raw.startswith(("/", "./", "../", "~")) or raw in (".", "..")
+    if raw == "-" or (cdpath and not beside):
+        return None
+    return _destination(raw, here)
+
+
+def _destination(raw: str, here: _Place) -> _Place:
+    """移り先の絶対パス。分からない場所からの相対・変数・決まらないグロブなら None。"""
+    if here is None and not _absolute(raw):
+        return None
+    base = Path("/") if here is None else here
+    if any(c in raw for c in _GLOB_CHARS):
+        found = _expand(raw, base)
+        if len(found) > 1:
+            return None
+        if found:
+            raw = str(found[0])
+    target = _target(raw, base)
+    if target is None:
+        return None
     try:
         return target.resolve()
     except ValueError:
-        return here
+        return None
