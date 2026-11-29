@@ -169,7 +169,10 @@ def _find_writes_state(command: str, workspace: Path) -> Path | None:
 def _mentioned_paths(command: str, workspace: Path, *, find_patterns: bool = True) -> list[Path]:
     """コマンドに出てくるパスらしい語（引数・リダイレクト先・``of=`` の右辺）を絶対パスにする。"""
     unplaced: list[str] = []
-    paths = _paths_and_place(command, workspace, find_patterns, 0, unplaced, in_dir=False)[0]
+    tokens = command_words.tokenize(command, complete_lines=True)
+    if tokens is None:
+        return []
+    paths = _paths_and_place(tokens, workspace, find_patterns, 0, unplaced, in_dir=False)[0]
     return paths + _named_state_dirs(unplaced, workspace)
 
 
@@ -186,20 +189,18 @@ def _named_state_dirs(raws: list[str], workspace: Path) -> list[Path]:
 
 
 def _paths_and_place(
-    command: str,
+    tokens: list[command_words.Token],
     workspace: Path,
     find_patterns: bool,
     depth: int,
     unplaced: list[str],
     *,
     in_dir: bool,
+    functions: command_words.Functions | None = None,
 ) -> tuple[list[Path], Path]:
     """コマンドに出てくるパスらしい語と、読み終えた場所（cd と eval の中の cd をたどる）。"""
     # in_dir なら find -execdir の中。相対のパスは見つけたファイルの場所から読まれ、
     # どこに届くかが決まらないので unplaced にも足す
-    tokens = command_words.tokenize(command, complete_lines=True)
-    if tokens is None:
-        return [], workspace
     paths: list[Path] = []
     places: dict[command_words.Scope | None, Path] = {None: workspace}
     scope: command_words.Scope | None = None
@@ -210,13 +211,25 @@ def _paths_and_place(
     # ヒアドキュメントの本文は改行の後に来るので、渡す先のコマンドとその場所を順に控えておく
     owners: list[tuple[str, list[str], Path, Path]] = []
 
-    def read(script: str, base: Path, *, dir_action: bool = False) -> Path:
+    def read(
+        script: str | list[command_words.Token], base: Path, *, dir_action: bool = False
+    ) -> Path:
         if depth >= command_words.MAX_DEPTH:
             limit = command_words.MAX_DEPTH
             raise command_words.CommandTooComplex(f"commands are nested more than {limit} deep")
-        inner_dir = in_dir or dir_action
+        inner = (
+            command_words.tokenize(script, complete_lines=True)
+            if isinstance(script, str)
+            else script
+        )
         found, end = _paths_and_place(
-            script, base, find_patterns, depth + 1, unplaced, in_dir=inner_dir
+            inner or [],
+            base,
+            find_patterns,
+            depth + 1,
+            unplaced,
+            in_dir=in_dir or dir_action,
+            functions=known,
         )
         paths.extend(found)
         return end
@@ -254,10 +267,17 @@ def _paths_and_place(
             moved_to = _cd(own_args, here)
         if moved_to is not None:
             places[scope] = here = moved_to
+        # 呼んだ関数の本体は、呼んだ所のシェルで動く
+        body = known.called(command_words.command_start(words))
+        if body is not None:
+            read(body, here)
         words.clear()
 
     redirect: str | None = None
-    for tok, tok_scope in zip(tokens, command_words.scopes(tokens), strict=True):
+    marks, known_at = command_words.shape(tokens, functions)
+    known = command_words.Functions() if functions is None else functions
+    for tok, tok_scope, tok_known in zip(tokens, marks, known_at, strict=True):
+        known = tok_known
         if tok.kind == "word" and redirect is None and tok_scope is not scope:
             # 関数の本体の始めと終わり（{ や } などの語）で環境が替わる
             flush()

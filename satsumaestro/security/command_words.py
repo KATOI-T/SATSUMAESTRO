@@ -41,6 +41,9 @@ _SEQUENCE = re.compile(
 _MAX_BRACE_WORDS = 1024
 _MAX_BRACE_NESTING = 64
 _MAX_BRACE_SCAN = 2_000_000
+# 関数を呼んで本体を読み直す字句の数の上限（1 つの読みの中の合計）
+_MAX_CALLED_TOKENS = 20_000
+_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=")
 _ANSI_ESCAPES = {
     **dict(zip("abeEfnrtv", (7, 8, 27, 27, 12, 10, 13, 9, 11), strict=True)),
     **{c: ord(c) for c in "\\'\"?"},
@@ -73,6 +76,33 @@ class Scope:
     outer: Scope | None = None
 
 
+class Functions:
+    """定義を読み終えた関数の本体の字句と、呼んで読み直した字句の数（入れ子の読みと分け合う）。"""
+
+    def __init__(
+        self, bodies: dict[str, list[Token]] | None = None, spent: list[int] | None = None
+    ) -> None:
+        self.bodies = bodies or {}
+        self.spent = [0] if spent is None else spent
+
+    def defined(self, name: str, body: list[Token]) -> Functions:
+        """関数 ``name`` を定義した後の表（前の表は変えない）。"""
+        return Functions({**self.bodies, name: body}, self.spent)
+
+    def called(self, words: list[str]) -> list[Token] | None:
+        """関数を呼ぶ単純コマンド（代入と time の後ろの名前）なら、その本体の字句。"""
+        i = 0
+        while i < len(words) and (_ASSIGNMENT.match(words[i]) or words[i] in ("time", "-p", "--")):
+            i += 1
+        body = self.bodies.get(words[i]) if i < len(words) else None
+        if body is not None:
+            self.spent[0] += len(body)
+            if self.spent[0] > _MAX_CALLED_TOKENS:
+                limit = _MAX_CALLED_TOKENS
+                raise CommandTooComplex(f"called functions take more than {limit} tokens to read")
+        return body
+
+
 @dataclass
 class Command:
     """単純コマンドの語と、ヒアドキュメントと ``<<<`` で渡す入力（すべて）と、動く環境。"""
@@ -81,18 +111,32 @@ class Command:
     inputs: list[str] = field(default_factory=list)
     # None は読んだ文そのものが動く環境
     scope: Scope | None = field(default=None, compare=False, repr=False)
+    # このコマンドが動くときに定義を読み終えている関数
+    functions: Functions = field(default_factory=Functions, compare=False, repr=False)
 
 
-def commands(tokens: list[Token], depth: int = 0, scope: Scope | None = None) -> list[Command]:
+def commands(
+    tokens: list[Token],
+    depth: int = 0,
+    scope: Scope | None = None,
+    functions: Functions | None = None,
+) -> list[Command]:
     """単純コマンドごとの語と入力（予約語・リダイレクトとその行き先・for と case の語は除く）。"""
-    return _Commands(tokens, depth, scope=scope).run()
+    return _Commands(tokens, depth, scope=scope, functions=functions).run()
 
 
 def scopes(tokens: list[Token]) -> list[Scope | None]:
     """トークンごとの動く環境（``(`` は中の、``)`` は外の環境）。"""
-    reader = _Commands(tokens, 0, shape_only=True)
+    return shape(tokens)[0]
+
+
+def shape(
+    tokens: list[Token], functions: Functions | None = None
+) -> tuple[list[Scope | None], list[Functions]]:
+    """トークンごとの動く環境と、そこで定義を読み終えている関数。"""
+    reader = _Commands(tokens, 0, shape_only=True, functions=functions)
     reader.run()
-    return reader.scopes
+    return reader.scopes, reader.known_at
 
 
 def segments(tokens: list[Token], depth: int = 0) -> list[list[str]]:
@@ -389,18 +433,23 @@ class _Commands:
         *,
         shape_only: bool = False,
         scope: Scope | None = None,
+        functions: Functions | None = None,
     ) -> None:
         self.tokens = tokens
         self.depth = depth
         self.shape_only = shape_only
         self.scope = scope
+        self.known = Functions() if functions is None else functions
         self.outer: list[Scope | None] = []
         self.scopes: list[Scope | None] = []
-        self.found: list[Command] = [Command(scope=scope)]
+        self.known_at: list[Functions] = []
+        self.found: list[Command] = [Command(scope=scope, functions=self.known)]
         self.awaiting: list[Command] = []
-        # 開いている複合コマンドの (閉じる語, 外の環境, 関数の本体か)
-        self.blocks: list[tuple[str, Scope | None, bool]] = []
-        self.body_next = False
+        # 開いている複合コマンドの (閉じる語, 外の環境, 本体なら関数の名前, 始めの位置)
+        self.blocks: list[tuple[str, Scope | None, str | None, int]] = []
+        # 本体が ( … ) の関数の (名前, 括弧の深さ, 始めの位置)
+        self.paren_bodies: list[tuple[str, int, int]] = []
+        self.body_next: str | None = None
         self.start = True
         self.cases = 0
         self.pattern = False
@@ -411,14 +460,15 @@ class _Commands:
         i = 0
         while i < len(self.tokens):
             text, kind = self.tokens[i]
-            if self.pattern and self.in_pattern(text, kind):
+            if self.pattern and self.in_pattern(text, kind, i):
                 pass
             elif kind == "redirect":
                 redirect = text
             elif kind == "op":
                 redirect = None
-                self.body_next = self.body_next and text == "\n"
-                self.enter(text)
+                body = self.body_next
+                self.body_next = body if text == "\n" else None
+                self.enter(text, i, body)
                 self.separate(text)
             elif kind == "word" and redirect is not None:
                 if redirect == "<<<":
@@ -448,6 +498,7 @@ class _Commands:
                 # 語の中の置き換えは、そのコマンドより先に動く
                 self.found[-1:-1] = self.inner(text, self.scope)
             self.scopes.extend([self.scope] * (i + 1 - len(self.scopes)))
+            self.known_at.extend([self.known] * (i + 1 - len(self.known_at)))
             i += 1
         return [command for command in self.found if command.words]
 
@@ -456,14 +507,19 @@ class _Commands:
         if self.depth >= MAX_DEPTH:
             raise CommandTooComplex(f"commands are nested more than {MAX_DEPTH} deep")
         tokens = tokenize(text, complete_lines=True) or []
-        return commands(tokens, self.depth + 1, Scope(outer))
+        return commands(tokens, self.depth + 1, Scope(outer), self.known)
 
-    def enter(self, op: str) -> None:
+    def enter(self, op: str, i: int, body: str | None) -> None:
         """``(`` から対の ``)`` までを、外と分けた環境（サブシェル）にする。"""
         if op == "(":
             self.outer.append(self.scope)
             self.scope = Scope(self.scope)
+            if body is not None:
+                self.paren_bodies.append((body, len(self.outer), i))
         elif op == ")" and self.outer:
+            if self.paren_bodies and self.paren_bodies[-1][1] == len(self.outer):
+                name, _, start = self.paren_bodies.pop()
+                self.known = self.known.defined(name, self.tokens[start : i + 1])
             self.scope = self.outer.pop()
 
     def closes_case_pattern(self) -> bool:
@@ -475,14 +531,14 @@ class _Commands:
         if op in _CASE_ENDS and self.cases:
             self.pattern = self.pattern_begins = True
         self.start = True
-        self.found.append(Command(scope=self.scope))
+        self.found.append(Command(scope=self.scope, functions=self.known))
 
-    def in_pattern(self, text: str, kind: str) -> bool:
+    def in_pattern(self, text: str, kind: str, i: int) -> bool:
         """case の型の語と記号なら読み飛ばす。型でない物が来たらコマンドとして読み直す。"""
         if kind == "word" and text == "esac" and self.pattern_begins:
             self.cases -= 1
             self.pattern = False
-            self.close(text)
+            self.close(text, i)
             self.separate(text)
         elif kind == "word":
             self.pattern_begins = False
@@ -503,22 +559,22 @@ class _Commands:
     def command_word(self, i: int) -> int:
         """コマンドの位置の語を読み、読み終えた最後の位置を返す。"""
         text = self.tokens[i].text
-        body, self.body_next = self.body_next, False
+        body, self.body_next = self.body_next, None
         if text in _BLOCKS:
             # 関数の本体は定義では動かず、呼んだときに動く。中の cd は定義の後ろへ効かせない
-            self.blocks.append((_BLOCKS[text], self.scope, body))
-            if body:
+            self.blocks.append((_BLOCKS[text], self.scope, body, i))
+            if body is not None:
                 self.rescope(Scope(self.scope))
         if text in _KEYWORDS:
             if text == "esac" and self.cases:
                 self.cases -= 1
-            self.close(text)
+            self.close(text, i)
             return i
         if text == "function" and self.word_at(i + 1):
-            self.body_next = True
+            self.body_next = self.tokens[i + 1].text
             return i + 3 if self.op_at(i + 2, "(") and self.op_at(i + 3, ")") else i + 1
         if "=" not in text and self.op_at(i + 1, "(") and self.op_at(i + 2, ")"):
-            self.body_next = True
+            self.body_next = text
             return i + 2
         if text == "coproc":
             return i + 1 if self.word_at(i + 1) and self.word_at(i + 2, "{") else i
@@ -548,11 +604,12 @@ class _Commands:
         self.start = False
         return i
 
-    def close(self, text: str) -> None:
-        """複合コマンドを閉じる語なら閉じ、関数の本体なら外の環境に戻る。"""
+    def close(self, text: str, i: int) -> None:
+        """複合コマンドを閉じる語なら閉じ、関数の本体なら外の環境に戻って定義を控える。"""
         if self.blocks and self.blocks[-1][0] == text:
-            _, outer, body = self.blocks.pop()
-            if body:
+            _, outer, body, start = self.blocks.pop()
+            if body is not None:
+                self.known = self.known.defined(body, self.tokens[start : i + 1])
                 self.rescope(outer)
 
     def rescope(self, scope: Scope | None) -> None:
@@ -560,8 +617,9 @@ class _Commands:
         self.scope = scope
         if not self.found[-1].words:
             self.found[-1].scope = scope
+            self.found[-1].functions = self.known
         else:
-            self.found.append(Command(scope=scope))
+            self.found.append(Command(scope=scope, functions=self.known))
 
     def word_at(self, i: int, text: str | None = None) -> bool:
         if i >= len(self.tokens) or self.tokens[i].kind != "word":

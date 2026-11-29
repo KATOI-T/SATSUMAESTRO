@@ -215,16 +215,31 @@ _Located = Generator[tuple[bool, str, list[str], Path], None, Path]
 
 
 def _located_commands(
-    command: str, workspace: Path, depth: int = 0, privileged: bool = False
+    command: str,
+    workspace: Path,
+    depth: int = 0,
+    privileged: bool = False,
+    functions: command_words.Functions | None = None,
 ) -> _Located:
     """単純コマンドごとの (特権付きか, 名前, 引数, 基準の場所)。読み終えた場所を返す。"""
-    # cd・env -C・eval の中の cd をたどる。( … ) と置き換えの中の cd は外へ効かせない
-    # sh -c や find -exec などが動かすコマンドも、その後に続けて返す
     tokens = command_words.tokenize(command, complete_lines=True)
     if tokens is None:
         return workspace
+    return (yield from _located_tokens(tokens, workspace, depth, privileged, functions))
+
+
+def _located_tokens(
+    tokens: list[command_words.Token],
+    workspace: Path,
+    depth: int,
+    privileged: bool,
+    functions: command_words.Functions | None,
+) -> _Located:
+    """字句の並びの :func:`_located_commands`。"""
+    # cd・env -C・eval の中の cd をたどる。( … ) と置き換えの中の cd は外へ効かせない
+    # sh -c や find -exec・呼んだ関数の本体が動かすコマンドも、その後に続けて返す
     places: dict[command_words.Scope | None, Path] = {None: workspace}
-    for found in command_words.commands(tokens):
+    for found in command_words.commands(tokens, functions=functions):
         here = _place(places, found.scope)
         moves: list[str] = []
         inner_privileged, name, args = _unwrap(found.words, moves=moves)
@@ -234,11 +249,21 @@ def _located_commands(
             continue
         base = _moved(here, moves)
         end = yield from _with_inner(
-            privileged or inner_privileged, name, args, base, found.inputs, depth
+            privileged or inner_privileged, name, args, base, found.inputs, depth, found.functions
         )
         if own == "eval":
             places[found.scope] = end
+        body = found.functions.called(found.words)
+        if body is not None:
+            _deeper(depth)
+            yield from _located_tokens(body, here, depth + 1, privileged, found.functions)
     return places[None]
+
+
+def _deeper(depth: int) -> None:
+    if depth >= command_words.MAX_DEPTH:
+        limit = command_words.MAX_DEPTH
+        raise command_words.CommandTooComplex(f"commands are nested more than {limit} deep")
 
 
 def _place(
@@ -266,19 +291,23 @@ def _in_shell(words: list[str]) -> tuple[str, list[str]]:
 
 
 def _with_inner(
-    privileged: bool, name: str, args: list[str], base: Path, inputs: list[str], depth: int
+    privileged: bool,
+    name: str,
+    args: list[str],
+    base: Path,
+    inputs: list[str],
+    depth: int,
+    functions: command_words.Functions | None = None,
 ) -> _Located:
     """コマンドと、それが動かすコマンド。文を読んだなら、その文を読み終えた場所を返す。"""
     yield privileged, name, args, base
     scripts = _scripts(name, args, inputs)
     actions = _exec_commands(args) if name == "find" else []
-    if (scripts or actions) and depth >= command_words.MAX_DEPTH:
-        raise command_words.CommandTooComplex(
-            f"commands are nested more than {command_words.MAX_DEPTH} deep"
-        )
+    if scripts or actions:
+        _deeper(depth)
     end = base
     for script in scripts:
-        end = yield from _located_commands(script, base, depth + 1, privileged)
+        end = yield from _located_commands(script, base, depth + 1, privileged, functions)
     for words in actions:
         moves: list[str] = []
         inner_privileged, inner, inner_args = _unwrap(words, moves=moves)
