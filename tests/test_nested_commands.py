@@ -82,7 +82,6 @@ def test_self_invocation_is_found_in_commands_that_other_commands_run(command: s
 @pytest.mark.parametrize(
     "command",
     [
-        'bash -c "$X"',
         "bash script.sh <<'EOF'\nsatsumaestro repl\nEOF",
         "grep -r 'bash -c satsumaestro' .",
         "echo 'eval satsumaestro repl'",

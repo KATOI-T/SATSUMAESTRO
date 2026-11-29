@@ -32,6 +32,7 @@ from satsumaestro.security.deletion_guard import (
     _sets_cdpath,
     _settled,
     _unwrap,
+    script_places,
 )
 from satsumaestro.tools.mkdir_hint import pure_mkdir_targets
 from satsumaestro.util.paths import AGENT_DIRNAME
@@ -245,7 +246,7 @@ def _paths_and_place(
         bases = list(dict.fromkeys(_moved(here, moves) for here in heres))
         moved_to = None
         for script in _scripts(inner, inner_args, here_strings):
-            end = read(script, bases)
+            end = read(script, script_places(inner, bases))
             moved_to = end if own == "eval" else None
         # find の -exec などが動かすコマンドも読む（{} で渡す物は _find_writes_state が見る）
         for action, action_words in _find_actions(inner_args) if inner == "find" else []:

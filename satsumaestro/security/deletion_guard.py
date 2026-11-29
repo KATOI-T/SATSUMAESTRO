@@ -175,7 +175,7 @@ def simple_commands(command: str) -> list[tuple[bool, str, list[str]]] | None:
         segments = None if tokens is None else command_words.segments(tokens)
     except command_words.CommandTooComplex:
         return None
-    return None if segments is None else [_unwrap(words) for words in segments]
+    return None if segments is None else [_unwrap(words, fold=False) for words in segments]
 
 
 def deletes(name: str, args: list[str]) -> bool:
@@ -416,7 +416,8 @@ def _with_inner(
         _deeper(depth)
     end = bases
     for script in scripts:
-        end = yield from _located_script(script, bases, depth + 1, privileged, functions, cdpath)
+        places = script_places(name, bases)
+        end = yield from _located_script(script, places, depth + 1, privileged, functions, cdpath)
     for action, words in actions:
         moves: list[str] = []
         inner_privileged, inner, inner_args = _unwrap(words, moves=moves)
@@ -435,6 +436,11 @@ def _with_inner(
     return end
 
 
+def script_places(name: str, bases: list[_Place]) -> list[_Place]:
+    """``name`` が動かす文を読む場所。alias の値は、後で使う所で動くので決めない。"""
+    return [None] if name == "alias" else bases
+
+
 def _moved(base: _Place, moves: list[str]) -> _Place:
     for move in moves:
         base = _destination(move, base)
@@ -442,9 +448,11 @@ def _moved(base: _Place, moves: list[str]) -> _Place:
 
 
 def _scripts(name: str, args: list[str], inputs: list[str]) -> list[str]:
-    """``name args`` がシェルの文として動かすもの（``sh -c``・``eval``・シェルへ渡す入力）。"""
+    """``name args`` がシェルの文として動かすもの（``sh -c``・``eval``・入力・alias の値）。"""
     if name == "eval":
         return [" ".join(args)] if args else []
+    if name == "alias":
+        return [arg.partition("=")[2] for arg in args if "=" in arg]
     if name not in _SHELLS:
         return []
     scripts: list[str] = []
@@ -664,14 +672,17 @@ def _expand(raw: str, base: Path) -> list[Path]:
     return [] if target is None else [target]
 
 
-def _unwrap(words: list[str], *, moves: list[str] | None = None) -> tuple[bool, str, list[str]]:
+def _unwrap(
+    words: list[str], *, moves: list[str] | None = None, fold: bool = True
+) -> tuple[bool, str, list[str]]:
     """``FOO=1`` / ``sudo -u x`` / ``command`` などを剥がし、(特権付きか, 名前, 引数) を返す。"""
     # moves を渡すと、包みのオプションも正しく飛ばし、env -C の移り先をそこへ足す
+    # fold を外すと名前の大小を畳まない（読み取りだけの判定と永続の許可は名前を広げない）
     privileged = False
     i = 0
     while i < len(words):
         word = words[i]
-        name = os.path.basename(word)
+        name = command_name(word) if fold else os.path.basename(word)
         if _ASSIGNMENT.match(word):
             i += 1
         elif name in _PRIVILEGE_COMMANDS:
@@ -692,6 +703,23 @@ def _unwrap(words: list[str], *, moves: list[str] | None = None) -> tuple[bool, 
         else:
             return privileged, name, words[i + 1 :]
     return privileged, "", []
+
+
+def command_name(word: str) -> str:
+    """コマンドの語のプログラム名（パスの最後。${…} の中の / では切らない。大小は畳む）。"""
+    # macOS などの大小を区別しないファイルシステムでは、RM も SH も同じプログラムを動かす
+    depth = cut = 0
+    i = 0
+    while i < len(word):
+        if word.startswith("${", i):
+            depth += 1
+            i += 1
+        elif word[i] == "}" and depth:
+            depth -= 1
+        elif word[i] == "/" and not depth:
+            cut = i + 1
+        i += 1
+    return word[cut:].casefold()
 
 
 def _skip_wrapper(name: str, words: list[str], i: int, moves: list[str]) -> tuple[list[str], int]:

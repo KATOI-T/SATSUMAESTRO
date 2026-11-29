@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-import os
+import fnmatch
 from pathlib import Path
 
-from satsumaestro.security.deletion_guard import _located_commands
+from satsumaestro.security.deletion_guard import _located_commands, command_name
 
 PROHIBITED_SELF_INVOCATION_PREFIX = "self-invocation prohibited:"
 
@@ -39,37 +39,72 @@ def check_bash(command: str) -> str | None:
     # 作業場所は名前の判定に使わないので、cd をたどる起点は何でもよい
     for _privileged, name, args, _base in _located_commands(command, Path("/")):
         found = _self_invocation(name, args)
-        if found is not None:
+        if found is None:
+            continue
+        shown, expanded = found
+        if expanded:
             return (
-                f"{PROHIBITED_SELF_INVOCATION_PREFIX} {found} cannot be started from inside itself"
+                f"{PROHIBITED_SELF_INVOCATION_PREFIX} cannot tell which command this starts: "
+                "the shell expands the command name, so write the name out"
             )
+        return f"{PROHIBITED_SELF_INVOCATION_PREFIX} {shown} cannot be started from inside itself"
     return None
 
 
-def _self_invocation(name: str, args: list[str]) -> str | None:
-    """単純コマンドが自身の起動なら、画面に出す表記を返す。"""
+def _self_invocation(name: str, args: list[str]) -> tuple[str, bool] | None:
+    """単純コマンドが自身の起動かもしれないなら、画面に出す表記と、名前をシェルが展開するか。"""
     if _is_self(name):
-        return _describe(name, args)
-    if name in _PYTHON_NAMES:
+        return _describe(name, args), _expands(command_name(name))
+    if _may_be(command_name(name), _PYTHON_NAMES):
         for i, tok in enumerate(args):
             if tok == "-m" and i + 1 < len(args) and _module_is_self(args[i + 1]):
-                return f"python -m {args[i + 1]}"
+                return f"python -m {args[i + 1]}", _expands(args[i + 1])
             if not tok.startswith("-"):
                 break
         return None
-    if name in _RUNNERS:
+    if _may_be(command_name(name), _RUNNERS):
         inner = _runner_target(args)
-        return None if inner is None else _describe(inner[0], inner[1])
+        return None if inner is None else _self_invocation(*inner)
+    if command_name(name) == "hash":
+        path = _hashed_path(args)
+        if path is not None and _is_self(path):
+            return _describe(path, []), _expands(command_name(path))
     return None
 
 
 def _is_self(name: str) -> bool:
-    """コマンド名（パス起動も basename で見る）が自身か。"""
-    return os.path.basename(name) in _SELF_COMMANDS
+    """コマンド名（パス起動も名前だけで見る）が自身か、自身かもしれないか。"""
+    return _may_be(command_name(name), _SELF_COMMANDS)
+
+
+def _may_be(name: str, names: frozenset[str]) -> bool:
+    """プログラム名 ``name`` が ``names`` のどれかを動かし得るか（展開する名前は分からない）。"""
+    if "$" in name:
+        return True
+    if _expands(name):
+        return any(fnmatch.fnmatchcase(known, name) for known in names)
+    return name in names
+
+
+def _expands(word: str) -> bool:
+    """シェルが変数かグロブで名前を書き替えるか。"""
+    return any(c in word for c in "$*?[")
 
 
 def _module_is_self(module: str) -> bool:
-    return module.split(".")[0] in _SELF_COMMANDS
+    return _may_be(module.split(".")[0].casefold(), _SELF_COMMANDS)
+
+
+def _hashed_path(args: list[str]) -> str | None:
+    """``hash -p パス 名前`` で名前に結びつけるパス。"""
+    for i, word in enumerate(args):
+        if word == "--" or not word.startswith("-"):
+            return None
+        at = word.find("p", 1)
+        if at > 0:
+            value = word[at + 1 :]
+            return value or (args[i + 1] if i + 1 < len(args) else None)
+    return None
 
 
 def _runner_target(args: list[str]) -> tuple[str, list[str]] | None:
@@ -89,7 +124,7 @@ def _runner_target(args: list[str]) -> tuple[str, list[str]] | None:
         rest = args[i + 1 :]
         if _is_self(tok):
             return tok, rest
-        if os.path.basename(tok) in _PYTHON_NAMES:
+        if _may_be(command_name(tok), _PYTHON_NAMES):
             for j, inner in enumerate(rest):
                 if inner == "-m" and j + 1 < len(rest) and _module_is_self(rest[j + 1]):
                     return tok, rest
@@ -101,7 +136,7 @@ def _runner_target(args: list[str]) -> tuple[str, list[str]] | None:
 
 def _describe(name: str, args: list[str]) -> str:
     """拒否の 1 行目に出す表記（``satsumaestro eval`` のようにサブコマンドまで）。"""
-    base = os.path.basename(name)
+    base = command_name(name)
     if base in _PYTHON_NAMES:
         for i, tok in enumerate(args):
             if tok == "-m" and i + 1 < len(args):
