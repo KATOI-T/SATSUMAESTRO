@@ -24,6 +24,16 @@ _KEYWORDS = frozenset(
 # 予約語の time が前に付く物（それ以外の time は包みのコマンドとして読む）
 _TIMED = frozenset({"{", "!", "if", "while", "until", "for", "select", "case", "[[", "function"})
 _CASE_ENDS = frozenset({";;", ";&", ";;&"})
+# 複合コマンドの始めの予約語と、それを閉じる予約語
+_BLOCKS = {
+    "{": "}",
+    "if": "fi",
+    "while": "done",
+    "until": "done",
+    "for": "done",
+    "select": "done",
+    "case": "esac",
+}
 _SEQUENCE = re.compile(
     r"(-?\d+)\.\.(-?\d+)(?:\.\.(-?\d+))?|([A-Za-z])\.\.([A-Za-z])(?:\.\.(-?\d+))?"
 )
@@ -388,6 +398,9 @@ class _Commands:
         self.scopes: list[Scope | None] = []
         self.found: list[Command] = [Command(scope=scope)]
         self.awaiting: list[Command] = []
+        # 開いている複合コマンドの (閉じる語, 外の環境, 関数の本体か)
+        self.blocks: list[tuple[str, Scope | None, bool]] = []
+        self.body_next = False
         self.start = True
         self.cases = 0
         self.pattern = False
@@ -404,6 +417,7 @@ class _Commands:
                 redirect = text
             elif kind == "op":
                 redirect = None
+                self.body_next = self.body_next and text == "\n"
                 self.enter(text)
                 self.separate(text)
             elif kind == "word" and redirect is not None:
@@ -468,6 +482,7 @@ class _Commands:
         if kind == "word" and text == "esac" and self.pattern_begins:
             self.cases -= 1
             self.pattern = False
+            self.close(text)
             self.separate(text)
         elif kind == "word":
             self.pattern_begins = False
@@ -488,12 +503,23 @@ class _Commands:
     def command_word(self, i: int) -> int:
         """コマンドの位置の語を読み、読み終えた最後の位置を返す。"""
         text = self.tokens[i].text
+        body, self.body_next = self.body_next, False
+        if text in _BLOCKS:
+            # 関数の本体は定義では動かず、呼んだときに動く。中の cd は定義の後ろへ効かせない
+            self.blocks.append((_BLOCKS[text], self.scope, body))
+            if body:
+                self.rescope(Scope(self.scope))
         if text in _KEYWORDS:
             if text == "esac" and self.cases:
                 self.cases -= 1
+            self.close(text)
             return i
         if text == "function" and self.word_at(i + 1):
-            return i + 1
+            self.body_next = True
+            return i + 3 if self.op_at(i + 2, "(") and self.op_at(i + 3, ")") else i + 1
+        if "=" not in text and self.op_at(i + 1, "(") and self.op_at(i + 2, ")"):
+            self.body_next = True
+            return i + 2
         if text == "coproc":
             return i + 1 if self.word_at(i + 1) and self.word_at(i + 2, "{") else i
         if text in ("for", "select") and self.word_at(i + 1):
@@ -521,6 +547,21 @@ class _Commands:
         self.found[-1].words.append(text)
         self.start = False
         return i
+
+    def close(self, text: str) -> None:
+        """複合コマンドを閉じる語なら閉じ、関数の本体なら外の環境に戻る。"""
+        if self.blocks and self.blocks[-1][0] == text:
+            _, outer, body = self.blocks.pop()
+            if body:
+                self.rescope(outer)
+
+    def rescope(self, scope: Scope | None) -> None:
+        """環境を替え、まだ語の無い今のコマンドもその環境で動かす。"""
+        self.scope = scope
+        if not self.found[-1].words:
+            self.found[-1].scope = scope
+        else:
+            self.found.append(Command(scope=scope))
 
     def word_at(self, i: int, text: str | None = None) -> bool:
         if i >= len(self.tokens) or self.tokens[i].kind != "word":

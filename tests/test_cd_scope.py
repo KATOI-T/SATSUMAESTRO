@@ -51,6 +51,15 @@ def _check(guard: str, template: str, ws: Path) -> str | None:
         "timeout 5 eval 'cd /tmp'; {act}",
         "sh -c 'cd /tmp'; {act}",
         "cat <<EOF; cd /tmp\n$({act})\nEOF",
+        "f() {{ cd /tmp; }}; {act}",
+        "f () {{ cd /tmp; }}\n{act}",
+        "f()\n{{ cd /tmp; }}\n{act}",
+        "function f {{ cd /tmp; }}; {act}",
+        "function f() {{ cd /tmp; }}; {act}",
+        "f() if true; then cd /tmp; fi; {act}",
+        "f() for x in a; do cd /tmp; done; {act}",
+        "f() case x in x) cd /tmp;; esac; {act}",
+        "f() {{ g() {{ cd /tmp; }}; {{ cd /tmp; }}; }}; {act}",
     ],
 )
 def test_commands_after_a_cd_that_does_not_move_this_shell_are_checked_here(
@@ -86,6 +95,20 @@ def test_commands_after_a_cd_that_moves_this_shell_are_checked_there(
     assert _check(guard, template, ws) is None
 
 
+@pytest.mark.parametrize(
+    ("command", "check"),
+    [
+        ("f() { cd sub; rm -rf ../.satsuma; }", deletion_guard.check_bash),
+        ("f() { cd sub; echo x > ../.satsuma/policy.md; }", state_write_guard.check_bash),
+        ("function f { cd sub && rm -rf ../.satsuma; }", deletion_guard.check_bash),
+    ],
+)
+def test_a_cd_inside_a_function_body_moves_the_commands_after_it_in_the_body(
+    ws: Path, command: str, check: Callable[[str, Path], str | None]
+) -> None:
+    assert check(command, ws) is not None
+
+
 def test_a_cd_inside_a_case_branch_of_a_subshell_stays_in_the_subshell(ws: Path) -> None:
     command = "(cd sub; case x in x) ;; esac; rm -rf ../.satsuma)"
     assert deletion_guard.check_bash(command, ws) is not None
@@ -103,6 +126,27 @@ def test_each_command_knows_the_environment_it_runs_in() -> None:
     assert substitution is not None and substitution.outer is subshell
     assert echo is subshell
     assert last is None
+
+
+def test_a_function_body_has_its_own_environment_and_the_name_is_not_a_command() -> None:
+    tokens = tokenize("f() { cd /a; }; function g { b; }; a=(); c")
+    assert tokens is not None
+    found = commands(tokens)
+    assert [c.words for c in found] == [["cd", "/a"], ["b"], ["a="], ["c"]]
+    first, second, assignment, last = (c.scope for c in found)
+    assert first is not None and first.outer is None
+    assert second is not None and second.outer is None and second is not first
+    assert assignment is None and last is None
+
+
+def test_tokens_in_a_function_body_know_its_environment() -> None:
+    tokens = tokenize("f() { a; }; b")
+    assert tokens is not None
+    marks = scopes(tokens)
+    texts = [t.text for t in tokens]
+    assert texts == ["f", "(", ")", "{", "a", ";", "}", ";", "b"]
+    assert marks[3] is not None and marks[3] is marks[4] is marks[5]
+    assert all(marks[i] is None for i in (0, 1, 2, 6, 7, 8))
 
 
 def test_substitutions_in_a_heredoc_run_before_the_command_that_reads_it() -> None:

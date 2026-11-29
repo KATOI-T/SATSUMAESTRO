@@ -258,6 +258,11 @@ def _paths_and_place(
 
     redirect: str | None = None
     for tok, tok_scope in zip(tokens, command_words.scopes(tokens), strict=True):
+        if tok.kind == "word" and redirect is None and tok_scope is not scope:
+            # 関数の本体の始めと終わり（{ や } などの語）で環境が替わる
+            flush()
+            scope = tok_scope
+            here = _place(places, scope)
         if tok.kind == "redirect":
             redirect = tok.text
             heredocs += tok.text in ("<<", "<<-")
