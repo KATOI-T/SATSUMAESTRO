@@ -52,10 +52,10 @@ def tokenize(command: str, *, complete_lines: bool = False) -> list[Token] | Non
 
 @dataclass
 class Command:
-    """単純コマンドの語と、ヒアドキュメントか ``<<<`` で渡す入力。"""
+    """単純コマンドの語と、ヒアドキュメントと ``<<<`` で渡す入力（すべて）。"""
 
     words: list[str] = field(default_factory=list)
-    stdin: str | None = None
+    inputs: list[str] = field(default_factory=list)
 
 
 def commands(tokens: list[Token], depth: int = 0) -> list[Command]:
@@ -325,7 +325,7 @@ class _Commands:
                 self.separate(text)
             elif kind == "word" and redirect is not None:
                 if redirect == "<<<":
-                    self.found[-1].stdin = text
+                    self.found[-1].inputs.append(text)
                 elif redirect in _HEREDOCS:
                     self.awaiting.append(self.found[-1])
                 redirect = None
@@ -335,7 +335,7 @@ class _Commands:
                 self.found[-1].words.append(text)
             elif kind in ("heredoc", "heredoc-literal"):
                 if self.awaiting:
-                    self.awaiting.pop(0).stdin = text
+                    self.awaiting.pop(0).inputs.append(text)
                 if kind == "heredoc" and self.depth < MAX_DEPTH:
                     # 区切りを引用しないヒアドキュメントは、本文の $(…) と `…` を実行する
                     for inner in substitutions(text):

@@ -224,16 +224,16 @@ def _located_commands(
         if name == "cd":
             here = _cd(args, here)
             continue
-        yield from _with_inner(privileged, name, args, _moved(here, moves), found.stdin, depth)
+        yield from _with_inner(privileged, name, args, _moved(here, moves), found.inputs, depth)
 
 
 def _with_inner(
-    privileged: bool, name: str, args: list[str], base: Path, stdin: str | None, depth: int
+    privileged: bool, name: str, args: list[str], base: Path, inputs: list[str], depth: int
 ) -> Iterator[tuple[bool, str, list[str], Path]]:
     yield privileged, name, args, base
     if depth >= command_words.MAX_DEPTH:
         return
-    for script in _scripts(name, args, stdin):
+    for script in _scripts(name, args, inputs):
         for inner_privileged, inner, inner_args, inner_base in _located_commands(
             script, base, depth + 1
         ):
@@ -244,7 +244,7 @@ def _with_inner(
             inner_privileged, inner, inner_args = _unwrap(words, moves=moves)
             inner_base = _moved(base, moves)
             yield from _with_inner(
-                privileged or inner_privileged, inner, inner_args, inner_base, None, depth + 1
+                privileged or inner_privileged, inner, inner_args, inner_base, [], depth + 1
             )
 
 
@@ -254,7 +254,7 @@ def _moved(base: Path, moves: list[str]) -> Path:
     return base
 
 
-def _scripts(name: str, args: list[str], stdin: str | None) -> list[str]:
+def _scripts(name: str, args: list[str], inputs: list[str]) -> list[str]:
     """``name args`` がシェルの文として動かすもの（``sh -c``・``eval``・シェルへ渡す入力）。"""
     if name == "eval":
         return [" ".join(args)] if args else []
@@ -284,10 +284,11 @@ def _scripts(name: str, args: list[str], stdin: str | None) -> list[str]:
             break
     rest = args[i:]
     # -c なら最初の引数が文。どちらもなければ、引数のファイルか入力を文として読む
+    # シェルが使うのは最後の入力だが、どれを使っても見落とさないよう全部を読む
     if command and not inline and rest:
         scripts.append(rest[0])
-    elif not command and not inline and stdin is not None and (from_stdin or not rest):
-        scripts.append(stdin)
+    elif not command and not inline and (from_stdin or not rest):
+        scripts.extend(inputs)
     return scripts
 
 

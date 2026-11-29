@@ -169,7 +169,7 @@ def _mentioned_paths(
     paths: list[Path] = []
     here = workspace
     words: list[str] = []
-    here_string: str | None = None
+    here_strings: list[str] = []
     heredocs = 0
     # ヒアドキュメントの本文は改行の後に来るので、渡す先のコマンドを順に控えておく
     owners: list[tuple[str, list[str], Path]] = []
@@ -179,15 +179,15 @@ def _mentioned_paths(
         paths.extend(_mentioned_paths(script, base, find_patterns=find_patterns, depth=depth + 1))
 
     def flush() -> None:
-        nonlocal here, here_string, heredocs
+        nonlocal here, here_strings, heredocs
         moves: list[str] = []
         _, inner, inner_args = _unwrap(command_words.command_start(words), moves=moves)
         base = _moved(here, moves)
         if nested:
-            for script in _scripts(inner, inner_args, here_string):
+            for script in _scripts(inner, inner_args, here_strings):
                 read(script, base)
         owners.extend([(inner, inner_args, base)] * heredocs)
-        here_string, heredocs = None, 0
+        here_strings, heredocs = [], 0
         if not words:
             return
         _, name, args = _unwrap(command_words.command_start(words))
@@ -211,7 +211,7 @@ def _mentioned_paths(
             flush()
         elif tok.kind == "word" and redirect is not None:
             if redirect == "<<<":
-                here_string = tok.text
+                here_strings.append(tok.text)
             elif redirect not in ("<<", "<<-"):
                 paths.extend(_expand(tok.text, here))
             redirect = None
@@ -220,7 +220,7 @@ def _mentioned_paths(
         elif tok.kind in ("heredoc", "heredoc-literal"):
             owner = owners.pop(0) if owners else None
             if owner is not None and nested:
-                for script in _scripts(owner[0], owner[1], tok.text):
+                for script in _scripts(owner[0], owner[1], [tok.text]):
                     read(script, owner[2])
             if tok.kind == "heredoc" and nested:
                 for inner in command_words.substitutions(tok.text):

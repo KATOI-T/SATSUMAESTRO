@@ -22,9 +22,10 @@ def ws(tmp_path: Path) -> Path:
 @pytest.mark.parametrize(
     ("command", "expected"),
     [
-        ("bash <<'EOF'\nsatsumaestro repl\nEOF", [Command(["bash"], "satsumaestro repl")]),
-        ("bash <<EOF -s\na\nEOF\nb", [Command(["bash", "-s"], "a"), Command(["b"])]),
-        ("sh <<< 'a b'", [Command(["sh"], "a b")]),
+        ("bash <<'EOF'\nsatsumaestro repl\nEOF", [Command(["bash"], ["satsumaestro repl"])]),
+        ("bash <<EOF -s\na\nEOF\nb", [Command(["bash", "-s"], ["a"]), Command(["b"])]),
+        ("sh <<< 'a b'", [Command(["sh"], ["a b"])]),
+        ("sh <<'EOF' <<<b\na\nEOF", [Command(["sh"], ["b", "a"])]),
         ("cat x", [Command(["cat", "x"])]),
     ],
 )
@@ -137,3 +138,22 @@ def test_a_deletion_after_an_assignment_with_a_slash_is_found(ws: Path) -> None:
 @pytest.mark.parametrize("command", ['bash -c "$X"', "grep x <<< .satsuma/policy.md"])
 def test_input_text_is_not_taken_for_a_state_write(ws: Path, command: str) -> None:
     assert state_write_guard.check_bash(command, ws) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "sh <<'EOF' <<<'satsumaestro repl'\necho ok\nEOF",
+        "sh <<<'echo ok' <<'EOF'\nsatsumaestro repl\nEOF",
+        "sh <<<'satsumaestro repl' <<<'echo ok'",
+        "bash <<A <<B\nsatsumaestro repl\nA\necho ok\nB",
+    ],
+)
+def test_every_input_given_to_a_shell_is_read(command: str) -> None:
+    assert self_invocation_guard.check_bash(command) is not None
+
+
+def test_every_input_given_to_a_shell_is_read_for_deletions_and_state_writes(ws: Path) -> None:
+    assert deletion_guard.check_bash("bash <<'EOF' <<<'rm -rf ..'\necho ok\nEOF", ws) is not None
+    command = "sh <<<'echo x > .satsuma/policy.md' <<<'echo ok'"
+    assert state_write_guard.check_bash(command, ws) is not None
