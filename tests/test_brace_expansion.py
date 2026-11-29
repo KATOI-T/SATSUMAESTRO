@@ -70,6 +70,32 @@ def test_braces_the_shell_leaves_alone_are_kept(command: str) -> None:
     assert len(_words(command)) == 1
 
 
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        ("{a}b,c}", ["a}b", "c"]),
+        ("{..}b,c}", ["..}b", "c"]),
+        ("{a,b}}", ["a}", "b}"]),
+        ("{a}}{b,c}", ["{a}}b", "{a}}c"]),
+        ("{{a..c}", ["{a", "{b", "{c"]),
+        ("{..{/,x}}", ["../", "..x"]),
+        ("{x..y{a,b}}", ["x..ya", "x..yb"]),
+        ("{'a,b'..c}", ["a,b..c"]),
+        ("{a.''.b}c,..}", ["a..b}c", ".."]),
+        ("x{}a,b}", ["x}a", "xb"]),
+        ("{x,{}a,b}}", ["x}", "{}a}", "b}"]),
+        ("{,'}',''}", ["}", ""]),
+    ],
+)
+def test_braces_close_where_the_shell_closes_them(command: str, expected: list[str]) -> None:
+    assert _words(command) == expected
+
+
+@pytest.mark.parametrize("command", ["{a\\,b..c}", "{1''..3}", "{}a,b}", "{a..}", "{,}"])
+def test_braces_the_shell_does_not_close_are_kept(command: str) -> None:
+    assert len(_words(command)) <= 1
+
+
 def test_a_heredoc_delimiter_is_not_expanded() -> None:
     tokens = tokenize("cat <<{a,b}\nsatsumaestro repl\n{a,b}\necho done")
     assert tokens is not None
@@ -128,6 +154,17 @@ def test_deletions_built_by_brace_expansion_are_found(ws: Path, command: str) ->
 
 def test_a_state_write_built_by_brace_expansion_is_found(ws: Path) -> None:
     assert state_write_guard.check_bash("cp x .satsuma/{policy.md,}", ws) is not None
+
+
+@pytest.mark.parametrize("command", ["rm -rf {x}y,..}", "rm -rf {x}y,.satsuma}", "rm -rf {..{/,}}"])
+def test_deletions_behind_a_brace_the_shell_does_not_close_are_found(
+    ws: Path, command: str
+) -> None:
+    assert deletion_guard.check_bash(command, ws) is not None
+
+
+def test_a_state_write_behind_a_brace_the_shell_does_not_close_is_found(ws: Path) -> None:
+    assert state_write_guard.check_bash("cp x {a}b,.satsuma/policy.md}", ws) is not None
 
 
 @pytest.mark.parametrize("command", ["echo '{stro,} repl'", "find . -name '*.{py,md}'"])

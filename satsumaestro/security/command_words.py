@@ -160,110 +160,147 @@ def _closing_paren(text: str, i: int) -> int:
     return len(text)
 
 
-_Chars = list[tuple[str, bool]]
+# 語の 1 字と引用の種類（"" は引用なし・ほかはバックスラッシュか引用符）
+_Chars = list[tuple[str, str]]
+_BACKSLASH = "\\"
+_QUOTE = "'"
+_OPEN = ("{", "")
+_CLOSE = ("}", "")
+_COMMA = (",", "")
+_DOT = (".", "")
 
 
 class _Budget:
-    """ブレース展開で、まだ作れる語の数と、まだ読める文字の数。"""
+    """ブレース展開で、まだ読める文字の数（読んだ字と作った語の字を数える）。"""
 
     def __init__(self) -> None:
-        self.words = _MAX_BRACE_WORDS
         self.chars = _MAX_BRACE_SCAN
 
-    def scan(self, chars: _Chars) -> None:
-        self.chars -= len(chars)
+    def scan(self, count: int) -> None:
+        self.chars -= count
         if self.chars < 0:
             raise CommandTooComplex(f"braces take more than {_MAX_BRACE_SCAN} characters to expand")
 
 
-class _Braces(NamedTuple):
-    """引用していない括弧の対応と直下の ``,``、``{`` と引用した文字の数（先頭からの累計）。"""
+def _words_fit(count: int) -> None:
+    if count > _MAX_BRACE_WORDS:
+        raise CommandTooComplex(f"braces expand to more than {_MAX_BRACE_WORDS} words")
 
+
+class _Braces(NamedTuple):
+    """括弧を始めにできる ``{`` と閉じる位置、対応、``,``・``{``・引用した字の数（累計）。"""
+
+    starts: list[tuple[int, int]]
     ends: dict[int, int]
-    commas: dict[int, list[int]]
+    commas: list[int]
     opens: list[int]
     quoted: list[int]
 
 
-def _brace_words(pieces: list[tuple[str, bool]]) -> list[str] | None:
+def _brace_words(pieces: list[tuple[str, str]]) -> list[str] | None:
     """引用していない ``{a,b}``・``{1..3}`` を展開した語。展開する物が無ければ ``None``。"""
-    chars = [(c, quoted) for piece, quoted in pieces for c in piece]
-    if not any(c == "{" and not quoted for c, quoted in chars):
+    if not any("{" in piece and not kind for piece, kind in pieces):
         return None
+    # 空の引用も 1 字（空）として置き、前後の字が続いていないことを残す
+    chars = [(c, kind) for piece, kind in pieces for c in (piece or [""])]
     expanded = _expand_braces(chars, _Budget(), 0)
     if expanded == [chars]:
         return None
-    # 展開で空になった語は消える（引用した空の文字列を含む語は残る）
-    keep_empty = any(piece == "" and quoted for piece, quoted in pieces)
-    words = ["".join(c for c, _ in word) for word in expanded]
-    return [word for word in words if word or keep_empty]
+    # 展開で空になった語は消える（空の引用を含む語は残る）
+    return ["".join(c for c, _ in word) for word in expanded if word]
 
 
 def _expand_braces(chars: _Chars, budget: _Budget, nesting: int) -> list[_Chars]:
+    """bash と同じく、最初の括弧の前・中の選択肢それぞれ・後ろを展開して掛け合わせる。"""
     found = _brace_at(chars, budget)
     if found is None:
-        budget.words -= 1
-        if budget.words < 0:
-            raise CommandTooComplex(f"braces expand to more than {_MAX_BRACE_WORDS} words")
         return [chars]
     if nesting >= _MAX_BRACE_NESTING:
         raise CommandTooComplex(f"braces are nested more than {_MAX_BRACE_NESTING} deep")
-    start, end, alternatives = found
-    expanded: list[_Chars] = []
-    for alternative in alternatives:
-        word = chars[:start] + alternative + chars[end + 1 :]
-        expanded.extend(_expand_braces(word, budget, nesting + 1))
-    return expanded
+    start, end, parts = found
+    middles: list[_Chars] = []
+    for part in parts:
+        middles.extend(_expand_braces(part, budget, nesting + 1))
+        _words_fit(len(middles))
+    tails = _expand_braces(chars[end + 1 :], budget, nesting + 1)
+    _words_fit(len(middles) * len(tails))
+    head = chars[:start]
+    budget.scan(
+        len(middles) * len(tails) * len(head)
+        + len(tails) * sum(map(len, middles))
+        + len(middles) * sum(map(len, tails))
+    )
+    return [head + middle + tail for middle in middles for tail in tails]
 
 
 def _brace_at(chars: _Chars, budget: _Budget) -> tuple[int, int, list[_Chars]] | None:
-    """最初に展開する括弧の位置と、中の選択肢。``${…}`` と選択肢の無い括弧は飛ばす。"""
-    budget.scan(chars)
+    """最初に展開する括弧の位置と、中の選択肢か並び。展開する括弧が無ければ ``None``。"""
+    budget.scan(len(chars))
     braces = _braces(chars)
-    i = 0
-    while i < len(chars):
-        end = braces.ends.get(i)
-        if end is None:
-            i += 1
-        elif i and chars[i - 1] == ("$", False):
-            i = end + 1
-        elif (alternatives := _alternatives(chars, i, end, braces)) is not None:
-            return i, end, alternatives
-        else:
-            i += 1
+    for start, end in braces.starts:
+        inner = start + 1
+        # 中に , があれば（引用の中でも）選択肢。分けるのは同じ深さの引用していない , だけ
+        if braces.commas[end] > braces.commas[inner]:
+            cuts = []
+            i = inner
+            while i < end:
+                if chars[i] == _COMMA:
+                    cuts.append(i)
+                i = braces.ends[i] + 1 if chars[i] == _OPEN else i + 1
+            return start, end, [chars[a + 1 : b] for a, b in pairwise([start, *cuts, end])]
+        # 並びは括弧も引用も含まない。並びでなければ、次の括弧を探す
+        if braces.opens[end] == braces.opens[inner] and braces.quoted[end] == braces.quoted[inner]:
+            values = _sequence("".join(c for c, _ in chars[inner:end]))
+            if values is not None:
+                return start, end, [[(c, "") for c in value] for value in values]
     return None
 
 
 def _braces(chars: _Chars) -> _Braces:
-    """語を 1 回読んで、括弧の対応と、それぞれの括弧の直下にある ``,`` の位置を集める。"""
+    """語を読んで、括弧を始めにできる ``{`` と、bash がそれを閉じる ``}`` の位置を集める。"""
+    n = len(chars)
     ends: dict[int, int] = {}
-    commas: dict[int, list[int]] = {}
-    opens = [0]
-    quoted = [0]
     stack: list[int] = []
-    for j, (c, was_quoted) in enumerate(chars):
-        if not was_quoted and c == "{":
+    commas, opens, quoted = [0], [0], [0]
+    for j, (c, kind) in enumerate(chars):
+        if (c, kind) == _OPEN:
             stack.append(j)
-        elif not was_quoted and c == "}" and stack:
+        elif (c, kind) == _CLOSE and stack:
             ends[stack.pop()] = j
-        elif not was_quoted and c == "," and stack:
-            commas.setdefault(stack[-1], []).append(j)
-        opens.append(opens[-1] + (not was_quoted and c == "{"))
-        quoted.append(quoted[-1] + was_quoted)
-    return _Braces(ends, commas, opens, quoted)
-
-
-def _alternatives(chars: _Chars, start: int, end: int, braces: _Braces) -> list[_Chars] | None:
-    """括弧の中の、引用していない ``,`` で分けた選択肢か ``x..y`` の並び。"""
-    cuts = braces.commas.get(start)
-    if cuts:
-        return [chars[a + 1 : b] for a, b in pairwise([start, *cuts, end])]
-    # 並びは括弧も引用も含まない
-    inner = start + 1
-    if braces.opens[end] != braces.opens[inner] or braces.quoted[end] != braces.quoted[inner]:
-        return None
-    values = _sequence("".join(c for c, _ in chars[inner:end]))
-    return None if values is None else [[(c, False) for c in value] for value in values]
+        commas.append(commas[-1] + (c == "," and kind != _BACKSLASH))
+        opens.append(opens[-1] + ((c, kind) == _OPEN))
+        quoted.append(quoted[-1] + bool(kind))
+    # 同じ深さをたどり（{ は対応の後へ飛ぶ）、, か .. の後で最初の } が閉じる位置
+    first: list[int | None] = [None] * (n + 1)
+    after: list[int | None] = [None] * (n + 1)
+    for k in range(n - 1, -1, -1):
+        here = chars[k]
+        if here == _OPEN:
+            pair = ends.get(k)
+            if pair is not None:
+                first[k], after[k] = first[pair + 1], after[pair + 1]
+        elif here == _CLOSE:
+            first[k], after[k] = k, after[k + 1]
+        elif here == _COMMA or (
+            here == _DOT and chars[k + 1 : k + 2] == [_DOT] and chars[k + 2 : k + 3] != [_CLOSE]
+        ):
+            first[k] = after[k] = first[k + 1]
+        else:
+            first[k], after[k] = first[k + 1], after[k + 1]
+    starts: list[tuple[int, int]] = []
+    skip_to = -1
+    for k in range(n):
+        if k <= skip_to or chars[k] != _OPEN:
+            continue
+        if k and chars[k - 1] == ("$", ""):
+            # ${…} の中の括弧は展開しない
+            skip_to = ends.get(k, n)
+            continue
+        leading = not k or (chars[k - 1][0] in " \t" and chars[k - 1][1] == _BACKSLASH)
+        end = after[k + 1]
+        if end is not None and not (leading and chars[k + 1 : k + 2] == [_CLOSE]):
+            starts.append((k, end))
+    return _Braces(starts, ends, commas, opens, quoted)
 
 
 def _sequence(text: str) -> list[str] | None:
@@ -507,7 +544,7 @@ class _Lexer:
         self.parens = 0
         self.end: int | None = None
         self.out: list[Token] = []
-        self.word: list[tuple[str, bool]] = []
+        self.word: list[tuple[str, str]] = []
         self.subs: list[str] = []
         self.in_word = False
         self.quoted = False
@@ -550,13 +587,13 @@ class _Lexer:
                 closing = self.backquote(self.i + 1, _BACKQUOTE_ESCAPE)
                 if closing is None:
                     return self.unclosed()
-                self.word.append((text[self.i : closing + 1], True))
+                self.word.append((text[self.i : closing + 1], _QUOTE))
                 self.in_word = True
                 self.i = closing + 1
             elif (op := _operator_at(text, self.i)) is not None:
                 self.operator(op)
             else:
-                self.word.append((c, False))
+                self.word.append((c, ""))
                 self.in_word = True
                 self.i += 1
         self.flush()
@@ -606,7 +643,7 @@ class _Lexer:
     def backslash(self) -> None:
         nxt = self.text[self.i + 1 : self.i + 2]
         if nxt != "\n" and nxt:
-            self.word.append((nxt, True))
+            self.word.append((nxt, _BACKSLASH))
             self.in_word = self.quoted = True
         self.i += 2
 
@@ -614,7 +651,7 @@ class _Lexer:
         end = self.text.find("'", start)
         if end < 0:
             return False
-        self.word.append((self.text[start:end], True))
+        self.word.append((self.text[start:end], _QUOTE))
         self.in_word = self.quoted = True
         self.i = end + 1
         return True
@@ -625,7 +662,7 @@ class _Lexer:
             i += 2 if self.text[i] == "\\" else 1
         if i >= len(self.text):
             return False
-        self.word.append((_ansi_c(self.text[self.i + 2 : i]), True))
+        self.word.append((_ansi_c(self.text[self.i + 2 : i]), _QUOTE))
         self.in_word = self.quoted = True
         self.i = i + 1
         return True
@@ -654,7 +691,7 @@ class _Lexer:
             i = end + 1
         if i >= len(text):
             return False
-        self.word.append(("".join(buf), True))
+        self.word.append(("".join(buf), _QUOTE))
         self.in_word = self.quoted = True
         self.i = i + 1
         return True
