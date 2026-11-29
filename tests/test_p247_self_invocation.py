@@ -159,3 +159,20 @@ def test_surface_is_part_of_the_static_cache_key() -> None:
     assert "# Session" in first
     builder._surface = "prompt"
     assert "single non-interactive run" in builder._static_sections("gpt-oss:120b", RuntimeConfig())
+
+
+async def test_runtime_refuses_a_command_too_complex_to_read_even_in_danger_mode(
+    tmp_path: Path,
+) -> None:
+    command = "{s,s}{t,t}{r,r}{o,o}" + "{,}" * 7 + " repl"
+    provider = SequencedMockProvider(
+        [
+            [ToolUse(id="b1", name="bash", input={"command": command}), MessageStop()],
+            [TextDelta(text="done"), MessageStop()],
+        ]
+    )
+    rt = _runtime(provider, tmp_path, DANGER)
+    await rt.run_turn("run it")
+    [out] = [b for m in rt.session.messages for b in m.blocks if isinstance(b, ToolResultBlock)]
+    assert out.is_error is True
+    assert out.output.startswith("invalid input:") and "more than 1024 words" in out.output

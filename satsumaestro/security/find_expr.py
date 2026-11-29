@@ -9,6 +9,8 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from satsumaestro.security.command_words import CommandTooComplex
+
 _NO_ARGS = frozenset(
     {
         "-acl",
@@ -63,6 +65,8 @@ _TYPES: dict[str, Callable[[int], bool]] = {
     "b": stat.S_ISBLK,
 }
 _MAX_ENTRIES = 200_000
+# 動作が動かすコマンドの語の合計の上限（読みが分かれると、同じ語を何度も読む）
+_MAX_ACTION_WORDS = 20_000
 _GLOB = frozenset("*?[\\")
 
 _Node = tuple[object, ...]
@@ -298,11 +302,7 @@ class FindExpression:
                 raise _Unreadable
             return inner, i + 1
         if token in _EXEC:
-            # 区切りの ; は単純コマンドに分けたときに落ちるので、無ければ最後までを引数にする
-            end = next(
-                (j for j in range(i + 1, len(self._tokens)) if self._tokens[j] in (";", "+")),
-                len(self._tokens),
-            )
+            end = action_end(self._tokens, i + 1)
             return ("test", token, self._tokens[i + 1 : end]), min(end + 1, len(self._tokens))
         if not token.startswith("-"):
             raise _Unreadable
@@ -311,6 +311,58 @@ class FindExpression:
         if len(args) < width or any(a in _KNOWN_WORDS for a in args):
             raise _Unreadable
         return ("test", token, args), i + 1 + width
+
+
+def exec_actions(tokens: list[str]) -> list[tuple[str, list[str]]]:
+    """式の位置にある -exec・-execdir・-ok・-okdir と、それが動かすコマンドの語。"""
+    # 型などの引数に語の表の語が来たら、引数を取らない知らない語とも読めるので両方をたどる
+    ends = _action_ends(tokens)
+    starts: list[int] = []
+    seen: set[int] = set()
+    todo = [0]
+    words = 0
+    while todo:
+        i = todo.pop()
+        if i >= len(tokens) or i in seen:
+            continue
+        seen.add(i)
+        token = tokens[i]
+        if token in _EXEC:
+            starts.append(i)
+            words += ends[i + 1] - i - 1
+            if words > _MAX_ACTION_WORDS:
+                limit = _MAX_ACTION_WORDS
+                raise CommandTooComplex(f"find actions take more than {limit} words to read")
+            todo.append(ends[i + 1] + 1)
+        elif token in _OPERATORS or token in _NO_ARGS or not token.startswith("-"):
+            todo.append(i + 1)
+        else:
+            width = 2 if token in _TWO_ARGS else 1
+            todo.append(i + 1 + width)
+            if any(a in _KNOWN_WORDS for a in tokens[i + 1 : i + 1 + width]):
+                todo.append(i + 1)
+    return [(tokens[i], tokens[i + 1 : ends[i + 1]]) for i in sorted(starts)]
+
+
+def _action_ends(tokens: list[str]) -> list[int]:
+    """どの位置から始めたときの :func:`action_end` も、1 回の走査で。"""
+    ends = [len(tokens)] * (len(tokens) + 1)
+    semicolon = plus = len(tokens)
+    for j in range(len(tokens) - 1, -1, -1):
+        if tokens[j] == ";":
+            semicolon = j
+        if tokens[j] == "{}" and j + 1 < len(tokens) and tokens[j + 1] == "+":
+            plus = j + 1
+        ends[j] = min(semicolon, plus)
+    return ends
+
+
+def action_end(tokens: list[str], start: int) -> int:
+    """``start`` から始まる -exec などの引数の終わり（``;`` か ``{}`` の直後の ``+``）。"""
+    for j in range(start, len(tokens)):
+        if tokens[j] == ";" or (tokens[j] == "+" and j > start and tokens[j - 1] == "{}"):
+            return j
+    return len(tokens)
 
 
 def _child(node: _Node, at: int) -> _Node:

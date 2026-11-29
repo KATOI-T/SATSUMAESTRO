@@ -232,6 +232,8 @@ def test_similar_names_are_not_state_dirs(tmp_path: Path) -> None:
 def test_bash_targets(tmp_path: Path) -> None:
     root = tmp_path.resolve()
     assert bash_targets("rm -rf a b && ls", tmp_path) == [root / "a", root / "b"]
+    assert bash_targets(f"cd {tmp_path}/x && rm y", tmp_path) == [root / "y", root / "x" / "y"]
+    (tmp_path / "x").mkdir()
     assert bash_targets(f"cd {tmp_path}/x && rm y", tmp_path) == [root / "x" / "y"]
     assert bash_targets("ls -la", tmp_path) == []
 

@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+import fnmatch
 import glob
 import os
-import shlex
+import re
 import stat
-from collections.abc import Callable, Iterator
-from pathlib import Path
+from collections.abc import Callable, Generator, Iterator
+from pathlib import Path, PurePath
 from typing import NamedTuple
 
-from satsumaestro.security.find_expr import FindExpression
+from satsumaestro.security import command_words
+from satsumaestro.security.find_expr import FindExpression, exec_actions
 from satsumaestro.util.paths import (
     AGENT_DIRNAME,
     default_config_home,
@@ -31,18 +33,44 @@ PROHIBITED_DELETION_GUIDANCE = (
 _DELETE_COMMANDS = frozenset({"rm", "rmdir", "unlink"})
 _PRIVILEGE_COMMANDS = frozenset({"sudo", "doas"})
 _WRAPPERS = frozenset({"command", "builtin", "exec", "nice", "nohup", "time"})
+# 今のシェルの中で動かす前置き（ほかの包みの後ろの cd と eval は子のプロセスで動く）
+_IN_SHELL = frozenset({"command", "builtin", "time"})
+# 動かないかもしれない cd などの後に、シェルがいるかもしれない場所の数の上限
+_MAX_PLACES = 16
+# 見つけたファイルのディレクトリで動かす find の動作
+_DIR_ACTIONS = frozenset({"-execdir", "-okdir"})
+_ENV_ESCAPES = {"f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v", "_": " "}
 # 削除の判定で剥がす包みと、値を次の語で取るオプション（短い形の字・長い形）
 _WRAPPER_OPTIONS: dict[str, tuple[str, frozenset[str]]] = {
     "builtin": ("", frozenset()),
+    "caffeinate": ("tw", frozenset()),
     "command": ("", frozenset()),
     "env": ("uCPSa", frozenset({"--unset", "--chdir", "--split-string", "--argv0"})),
     "exec": ("a", frozenset()),
     "nice": ("n", frozenset({"--adjustment"})),
     "nohup": ("", frozenset()),
+    "setsid": ("", frozenset()),
     "stdbuf": ("ioe", frozenset({"--input", "--output", "--error"})),
     "time": ("fo", frozenset({"--format", "--output"})),
     "timeout": ("sk", frozenset({"--signal", "--kill-after"})),
+    "xargs": (
+        "adEILnPsJRS",
+        frozenset(
+            {
+                "--arg-file",
+                "--delimiter",
+                "--max-args",
+                "--max-chars",
+                "--max-procs",
+                "--process-slot-var",
+            }
+        ),
+    ),
 }
+# 文を読んで動かすシェルと、値を次の語で取るオプション
+_SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "mksh", "ash", "yash", "fish"})
+_SHELL_VALUE_OPTIONS = frozenset({"-o", "+o", "-O", "+O", "--rcfile", "--init-file"})
+_SHELL_SCRIPT_OPTIONS = frozenset({"--command", "--init-command"})
 _PRIVILEGE_VALUE_SHORT = frozenset("aCDghprRtTUu")
 _PRIVILEGE_VALUE_LONG = frozenset(
     {
@@ -60,9 +88,9 @@ _PRIVILEGE_VALUE_LONG = frozenset(
     }
 )
 _GLOB_CHARS = frozenset("*?[")
+_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=")
 # 起点の前に置ける find のオプション（GNU と BSD）と、-f で始まる式の語
 _FIND_FLAGS = frozenset("EHLPXdsx")
-_FIND_EXEC = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
 _FIND_F_PRIMARIES = frozenset(
     {
         "-false",
@@ -78,11 +106,15 @@ _FIND_F_PRIMARIES = frozenset(
 )
 
 
+# シェルがいる場所の候補。None はコマンドから決められない場所（find -execdir の中・cd - の後など）
+_Place = Path | None
+
+
 class _Deletion(NamedTuple):
     privileged: bool
     name: str
     args: list[str]
-    base: Path
+    base: _Place
     targets: list[Path]
     unplaced: str = ""
 
@@ -107,7 +139,8 @@ def check_bash(command: str, cwd: Path) -> str | None:
         if found.unplaced:
             return (
                 f"{PROHIBITED_DELETION_PREFIX} cannot tell which path {found.unplaced!r} names: "
-                "-execdir and -okdir run the command in the directory of each file found"
+                "it is read from a directory the command does not name (find -execdir or "
+                "-okdir, or a cd, pushd or popd whose destination is not written out)"
             )
         for target in found.targets:
             reason = _forbidden(target, workspace, allow_workspace=found.name == "find")
@@ -136,11 +169,13 @@ def bash_targets(command: str, cwd: Path) -> list[Path]:
 
 
 def simple_commands(command: str) -> list[tuple[bool, str, list[str]]] | None:
-    """区切り記号で分けた単純コマンドごとの (特権付きか, コマンド名, 引数)。"""
-    tokens = _tokenize(command)
-    if tokens is None:
+    """単純コマンドごとの (特権付きか, コマンド名, 引数)。読めなければ ``None``。"""
+    try:
+        tokens = command_words.tokenize(command)
+        segments = None if tokens is None else command_words.segments(tokens)
+    except command_words.CommandTooComplex:
         return None
-    return [_unwrap(words) for words in _segments(tokens)]
+    return None if segments is None else [_unwrap(words, fold=False) for words in segments]
 
 
 def deletes(name: str, args: list[str]) -> bool:
@@ -150,65 +185,316 @@ def deletes(name: str, args: list[str]) -> bool:
 
 def _deletions(command: str, workspace: Path) -> Iterator[_Deletion]:
     """削除コマンドごとに、特権付きか・名前・引数・基準の場所・対象の絶対パスを返す。"""
+    # find の -exec などが動かすコマンドも、_located_commands がその場所で返す
     for privileged, name, args, base in _located_commands(command, workspace):
         paths = _deletion_targets(name, args)
         if paths is not None:
-            targets = [t for raw in paths for t in _expand(raw, base)]
-            yield _Deletion(privileged, name, args, base, targets)
-        if name == "find":
-            yield from _exec_deletions(args, base, privileged)
+            targets, unplaced = _placed(paths, base, workspace, roots=name == "find")
+            yield _Deletion(privileged, name, args, base, targets, unplaced)
 
 
-def _exec_deletions(args: list[str], base: Path, privileged: bool) -> Iterator[_Deletion]:
-    """find の -exec などが動かす rm の、``{}`` を含まずに書いた対象。"""
-    for i, action in enumerate(args):
-        if action not in _FIND_EXEC:
-            continue
-        end = next((j for j in range(i + 1, len(args)) if args[j] in (";", "+")), len(args))
-        moves: list[str] = []
-        inner_privileged, name, inner = _unwrap(args[i + 1 : end], moves=moves)
-        paths = _deletion_targets(name, inner) if name in _DELETE_COMMANDS else None
-        if paths is None:
-            continue
-        written = [raw for raw in paths if "{}" not in raw]
-        here = base
-        for move in moves:
-            here = _cd([move], here)
-        if action in ("-execdir", "-okdir"):
-            # 相対のパスは見つけたファイルのディレクトリから読まれる。上へ辿るものは行き先を決めない
-            climbing = next((raw for raw in written if _climbs(raw)), "")
-            if climbing:
-                yield _Deletion(privileged, name, inner, here, [], unplaced=climbing)
-                continue
-        targets = [t for raw in written for t in _expand(raw, here)]
-        yield _Deletion(privileged or inner_privileged, name, inner, here, targets)
+def _placed(
+    raws: list[str], base: _Place, workspace: Path, *, roots: bool = False
+) -> tuple[list[Path], str]:
+    """削除の対象の絶対パスと、どこを指すか決められない書き方（あれば）。"""
+    if base is not None:
+        return [t for raw in raws for t in _expand(raw, base)], ""
+    # 場所の分からない相対パスは、上へ辿るか . なら決められない。状態ディレクトリの名前を
+    # 通るなら、その状態ディレクトリとみなす。find の起点は _find_reaches_state が見る
+    targets: list[Path] = []
+    for raw in raws:
+        if _absolute(raw) or "$" in raw:
+            targets += _expand(raw, workspace)
+        elif not roots and (_climbs(raw) or os.path.normpath(raw) == "."):
+            return [], raw
+        else:
+            targets += _named_state_dirs([raw], workspace)
+    return targets, ""
+
+
+def _named_state_dirs(raws: list[str], workspace: Path) -> list[Path]:
+    """場所の決まらない相対パスのうち、状態ディレクトリの名前を通るものが届き得る状態ディレクトリ。"""
+    home = _config_home()
+    places = {AGENT_DIRNAME: workspace / AGENT_DIRNAME, home.name: home}
+    return [
+        place
+        for raw in raws
+        for name, place in places.items()
+        if name and any(_may_name(part, name) for part in PurePath(raw).parts)
+    ]
+
+
+def _may_name(part: str, name: str) -> bool:
+    """パスの成分 ``part``（グロブでもよい）が ``name`` を指し得るか（大小は区別しない）。"""
+    folded, wanted = part.casefold(), name.casefold()
+    if folded == wanted:
+        return True
+    if not any(c in part for c in _GLOB_CHARS):
+        return False
+    # シェルのグロブは、. で始まる名前に . で始まらない型を当てない
+    if wanted.startswith(".") and not folded.startswith("."):
+        return False
+    return fnmatch.fnmatchcase(wanted, folded)
+
+
+def _absolute(raw: str) -> bool:
+    return os.path.isabs(os.path.expanduser(raw.replace("${HOME}", "~").replace("$HOME", "~")))
 
 
 def _climbs(raw: str) -> bool:
     return not raw.startswith(("/", "~", "$")) and ".." in Path(raw).parts
 
 
-def _located_commands(command: str, workspace: Path) -> Iterator[tuple[bool, str, list[str], Path]]:
-    """単純コマンドごとの (特権付きか, 名前, 引数, 基準の場所)。cd と env -C をたどる。"""
-    tokens = _tokenize(command)
+_Located = Generator[tuple[bool, str, list[str], _Place], None, list[_Place]]
+
+
+def _located_commands(command: str, workspace: Path) -> _Located:
+    """単純コマンドごとの (特権付きか, 名前, 引数, 基準の場所)。"""
+    return (yield from _located_script(command, [workspace], 0, False, None, False))
+
+
+def _located_script(
+    script: str,
+    starts: list[_Place],
+    depth: int,
+    privileged: bool,
+    functions: command_words.Functions | None,
+    cdpath: bool,
+) -> _Located:
+    """文の中の単純コマンド。読み終えた場所の候補を返す。"""
+    tokens = command_words.tokenize(script, complete_lines=True)
     if tokens is None:
-        return
-    here = workspace
-    for words in _segments(tokens):
+        return starts
+    return (yield from _located_tokens(tokens, starts, depth, privileged, functions, cdpath))
+
+
+def _located_tokens(
+    tokens: list[command_words.Token],
+    starts: list[_Place],
+    depth: int,
+    privileged: bool,
+    functions: command_words.Functions | None,
+    cdpath: bool,
+) -> _Located:
+    """字句の並びの :func:`_located_script`。"""
+    # cd・pushd・popd・env -C・eval の中の cd・呼んだ関数の中の cd をたどる。( … ) と置き換えの
+    # 中の cd は外へ効かせない。動かないかもしれない移動の後は、前の場所も候補に残す
+    # sh -c や find -exec・呼んだ関数の本体が動かすコマンドも、その後に続けて返す
+    cdpath = cdpath or _sets_cdpath(tokens)
+    places: dict[command_words.Scope | None, list[_Place]] = {None: starts}
+    for found in command_words.commands(tokens, functions=functions):
+        heres = _place(places, found.scope)
         moves: list[str] = []
-        privileged, name, args = _unwrap(words, moves=moves)
-        if name == "cd":
-            here = _cd(args, here)
+        inner_privileged, name, args = _unwrap(found.words, moves=moves)
+        # 呼んだ関数の本体は、呼んだ所のシェルで動く（同じ名前の組み込みは動かない）
+        body = found.functions.called(found.words)
+        own, own_args = _in_shell(found.words) if body is None else ("", [])
+        moved = _directory_change(own, own_args, heres, found.conditional, cdpath)
+        if moved is not None:
+            places[found.scope] = moved
             continue
-        base = here
-        for move in moves:
-            base = _cd([move], base)
+        bases = list(dict.fromkeys(_moved(here, moves) for here in heres))
+        ends = yield from _with_inner(
+            privileged or inner_privileged,
+            name,
+            args,
+            bases,
+            found.inputs,
+            depth,
+            found.functions,
+            cdpath,
+        )
+        if body is not None:
+            _deeper(depth)
+            ends = yield from _located_tokens(
+                body, heres, depth + 1, privileged, found.functions, cdpath
+            )
+        # 関数は定義が動いていないかもしれないので、呼ぶ前の場所も残す
+        if own == "eval" or body is not None:
+            places[found.scope] = _settled(heres, ends, found.conditional or body is not None)
+    return places[None]
+
+
+def _settled(before: list[_Place], after: list[_Place], conditional: bool) -> list[_Place]:
+    """動いた後の場所の候補。動かないかもしれなければ、前の場所も残す。"""
+    places = list(dict.fromkeys([*before, *after] if conditional else after))
+    if len(places) > _MAX_PLACES:
+        raise command_words.CommandTooComplex(f"the shell may be in more than {_MAX_PLACES} places")
+    return places
+
+
+def _directory_change(
+    name: str, args: list[str], heres: list[_Place], conditional: bool, cdpath: bool
+) -> list[_Place] | None:
+    """cd・pushd・popd なら、その後の場所の候補。ほかのコマンドなら None。"""
+    if name == "cd":
+        return _cd_places(args, heres, conditional, cdpath)
+    if name not in ("pushd", "popd"):
+        return None
+    if "-n" in args:
+        return heres
+    if name == "pushd" and args and not re.fullmatch(r"[+-][0-9]+", args[-1]):
+        return _cd_places(args[-1:], heres, conditional, cdpath)
+    # 引数なしの pushd・+N・-N・popd は、積んだ場所のどれかへ移る（積んでいなければ失敗する）
+    return _settled(heres, [None], True)
+
+
+def _cd_places(
+    args: list[str], heres: list[_Place], conditional: bool, cdpath: bool
+) -> list[_Place]:
+    """cd の後の場所の候補。行き先が今ディレクトリでなければ、失敗して残る場所も含める。"""
+    operands = _cd_operands(args)
+    after: list[_Place] = []
+    for here in heres:
+        to = _cd(operands, here, cdpath)
+        sure = to is not None and len(operands) <= 1 and to.is_dir()
+        after += [to] if sure else [here, to]
+    return _settled(heres, after, conditional)
+
+
+def _cd_operands(args: list[str]) -> list[str]:
+    """cd のオプション（-L・-P など。-- まで）を除いた引数。"""
+    for i, arg in enumerate(args):
+        if arg == "--":
+            return args[i + 1 :]
+        if arg == "-" or not arg.startswith("-"):
+            return args[i:]
+    return []
+
+
+def _sets_cdpath(tokens: list[command_words.Token]) -> bool:
+    """cd の相対の行き先を CDPATH から探すかもしれないか（環境にあるか、コマンドに書いてある）。"""
+    return "CDPATH" in os.environ or any("CDPATH" in token.text for token in tokens)
+
+
+def _deeper(depth: int) -> None:
+    if depth >= command_words.MAX_DEPTH:
+        limit = command_words.MAX_DEPTH
+        raise command_words.CommandTooComplex(f"commands are nested more than {limit} deep")
+
+
+def _place(
+    places: dict[command_words.Scope | None, list[_Place]], scope: command_words.Scope | None
+) -> list[_Place]:
+    """環境 ``scope`` の今の場所の候補。初めて見る環境は、外の環境の今の場所から始まる。"""
+    unseen: list[command_words.Scope] = []
+    while scope is not None and scope not in places:
+        unseen.append(scope)
+        scope = scope.outer
+    here = places[scope]
+    for inner in unseen:
+        places[inner] = here
+    return here
+
+
+def _in_shell(words: list[str]) -> tuple[str, list[str]]:
+    """今のシェルの中で動くコマンドの (名前, 引数)。子のプロセスで動く包みの後ろなら、その包み。"""
+    i = 0
+    while i < len(words) and (_ASSIGNMENT.match(words[i]) or words[i] in _IN_SHELL):
+        i += 1
+        while i < len(words) and words[i] in ("-p", "--"):
+            i += 1
+    return (words[i], words[i + 1 :]) if i < len(words) else ("", [])
+
+
+def _with_inner(
+    privileged: bool,
+    name: str,
+    args: list[str],
+    bases: list[_Place],
+    inputs: list[str],
+    depth: int,
+    functions: command_words.Functions | None = None,
+    cdpath: bool = False,
+) -> _Located:
+    """コマンドと、それが動かすコマンド。文を読んだなら、その文を読み終えた場所の候補を返す。"""
+    for base in bases:
         yield privileged, name, args, base
+    scripts = _scripts(name, args, inputs)
+    actions = _find_actions(args) if name == "find" else []
+    if scripts or actions:
+        _deeper(depth)
+    end = bases
+    for script in scripts:
+        places = script_places(name, bases)
+        end = yield from _located_script(script, places, depth + 1, privileged, functions, cdpath)
+    for action, words in actions:
+        moves: list[str] = []
+        inner_privileged, inner, inner_args = _unwrap(words, moves=moves)
+        # -execdir と -okdir は、見つけたファイルのディレクトリで動く
+        starts: list[_Place] = [None] if action in _DIR_ACTIONS else bases
+        inner_bases = list(dict.fromkeys(_moved(base, moves) for base in starts))
+        yield from _with_inner(
+            privileged or inner_privileged,
+            inner,
+            inner_args,
+            inner_bases,
+            [],
+            depth + 1,
+            cdpath=cdpath,
+        )
+    return end
+
+
+def script_places(name: str, bases: list[_Place]) -> list[_Place]:
+    """``name`` が動かす文を読む場所。alias の値は、後で使う所で動くので決めない。"""
+    return [None] if name == "alias" else bases
+
+
+def _moved(base: _Place, moves: list[str]) -> _Place:
+    for move in moves:
+        base = _destination(move, base)
+    return base
+
+
+def _scripts(name: str, args: list[str], inputs: list[str]) -> list[str]:
+    """``name args`` がシェルの文として動かすもの（``sh -c``・``eval``・入力・alias の値）。"""
+    if name == "eval":
+        return [" ".join(args)] if args else []
+    if name == "alias":
+        return [arg.partition("=")[2] for arg in args if "=" in arg]
+    if name not in _SHELLS:
+        return []
+    scripts: list[str] = []
+    command = inline = from_stdin = False
+    i = 0
+    while i < len(args):
+        word = args[i]
+        if word in ("-", "--"):
+            i += 1
+            break
+        option, eq, value = word.partition("=")
+        if option in _SHELL_SCRIPT_OPTIONS:
+            scripts.append(value if eq else (args[i + 1] if i + 1 < len(args) else ""))
+            inline = inline or option == "--command"
+            i += 1 if eq else 2
+        elif word in _SHELL_VALUE_OPTIONS:
+            i += 2
+        elif word[:1] in "-+" and len(word) > 1:
+            if word[0] == "-" and not word.startswith("--"):
+                command = command or "c" in word
+                from_stdin = from_stdin or "s" in word
+            i += 1
+        else:
+            break
+    rest = args[i:]
+    # -c なら最初の引数が文。どちらもなければ、引数のファイルか入力を文として読む
+    # シェルが使うのは最後の入力だが、どれを使っても見落とさないよう全部を読む
+    if command and not inline and rest:
+        scripts.append(rest[0])
+    elif not command and not inline and (from_stdin or not rest):
+        scripts.extend(inputs)
+    return scripts
+
+
+def _find_actions(args: list[str]) -> list[tuple[str, list[str]]]:
+    """find の -exec などの動作と、それが動かすコマンドの語。"""
+    return exec_actions(_find_parts(args).expression)
 
 
 def _find_reaches_state(
     args: list[str],
-    base: Path,
+    base: _Place,
     workspace: Path,
     exec_changes: Callable[[list[str]], bool] | None = None,
 ) -> Path | None:
@@ -226,17 +512,33 @@ def _find_reaches_state(
         return None
     states = _state_dirs(workspace)
     for raw in parts.roots or ["."]:
-        for written in _written_roots(raw, base):
-            target = _target(written, base)
-            if target is None:
-                continue
-            root = target.resolve()
-            for state in states:
+        for state in states:
+            for written, root in _find_roots(raw, base, state):
                 if state != root and state.is_relative_to(root):
                     hit = expression.first_changed(written, root, state)
                     if hit is not None:
                         return hit
     return None
+
+
+def _find_roots(raw: str, base: _Place, state: Path) -> list[tuple[str, Path]]:
+    """find の起点の書き方と絶対パス。場所の分からない相対なら、``state`` に届く最も近い置き方。"""
+    if base is None and not _absolute(raw):
+        parts = PurePath(os.path.normpath(raw)).parts
+        if ".." in parts:
+            return [(raw, state.parent)]
+        for above in state.parents:
+            tail = above.parts[len(above.parts) - len(parts) :] if parts else ()
+            if len(tail) == len(parts) and all(map(_may_name, parts, tail)):
+                return [(raw, above)]
+        return []
+    here = Path("/") if base is None else base
+    roots: list[tuple[str, Path]] = []
+    for written in _written_roots(raw, here):
+        target = _target(written, here)
+        if target is not None:
+            roots.append((written, target.resolve()))
+    return roots
 
 
 def _state_dirs(workspace: Path) -> list[Path]:
@@ -370,43 +672,18 @@ def _expand(raw: str, base: Path) -> list[Path]:
     return [] if target is None else [target]
 
 
-def _tokenize(command: str) -> list[str] | None:
-    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
-    lexer.whitespace_split = True
-    lexer.commenters = ""
-    try:
-        return list(lexer)
-    except ValueError:
-        return None
-
-
-def _segments(tokens: list[str]) -> list[list[str]]:
-    """区切り記号（``;`` ``&&`` ``|`` など）で単純コマンドへ分ける。"""
-    segments: list[list[str]] = [[]]
-    skip_next = False
-    for tok in tokens:
-        if skip_next:
-            skip_next = False
-            continue
-        if tok and all(c in "();<>|&" for c in tok):
-            if "<" in tok or ">" in tok:
-                skip_next = not tok.endswith("&")
-                continue
-            segments.append([])
-            continue
-        segments[-1].append(tok)
-    return [s for s in segments if s]
-
-
-def _unwrap(words: list[str], *, moves: list[str] | None = None) -> tuple[bool, str, list[str]]:
+def _unwrap(
+    words: list[str], *, moves: list[str] | None = None, fold: bool = True
+) -> tuple[bool, str, list[str]]:
     """``FOO=1`` / ``sudo -u x`` / ``command`` などを剥がし、(特権付きか, 名前, 引数) を返す。"""
     # moves を渡すと、包みのオプションも正しく飛ばし、env -C の移り先をそこへ足す
+    # fold を外すと名前の大小を畳まない（読み取りだけの判定と永続の許可は名前を広げない）
     privileged = False
     i = 0
     while i < len(words):
         word = words[i]
-        name = os.path.basename(word)
-        if "=" in word and not word.startswith("-") and name == word:
+        name = command_name(word) if fold else os.path.basename(word)
+        if _ASSIGNMENT.match(word):
             i += 1
         elif name in _PRIVILEGE_COMMANDS:
             privileged = True
@@ -428,6 +705,23 @@ def _unwrap(words: list[str], *, moves: list[str] | None = None) -> tuple[bool, 
     return privileged, "", []
 
 
+def command_name(word: str) -> str:
+    """コマンドの語のプログラム名（パスの最後。${…} の中の / では切らない。大小は畳む）。"""
+    # macOS などの大小を区別しないファイルシステムでは、RM も SH も同じプログラムを動かす
+    depth = cut = 0
+    i = 0
+    while i < len(word):
+        if word.startswith("${", i):
+            depth += 1
+            i += 1
+        elif word[i] == "}" and depth:
+            depth -= 1
+        elif word[i] == "/" and not depth:
+            cut = i + 1
+        i += 1
+    return word[cut:].casefold()
+
+
 def _skip_wrapper(name: str, words: list[str], i: int, moves: list[str]) -> tuple[list[str], int]:
     """包み ``name`` のオプション（timeout は時間も）を飛ばした語の並びと、中のコマンドの位置。"""
     short, long = _WRAPPER_OPTIONS[name]
@@ -436,11 +730,14 @@ def _skip_wrapper(name: str, words: list[str], i: int, moves: list[str]) -> tupl
         if word == "--":
             i += 1
             break
+        if name == "command" and not word.startswith("--") and {"v", "V"} & set(word[1:]):
+            # command -v と -V は名前を調べるだけで、何も動かさない
+            return words, len(words)
         if name == "env":
             # -S は値を語に分けて env の引数として読み直す。-C は作業場所を移す
             split = _option_value(word, words, i, "S", "--split-string", (short, long))
             if split is not None:
-                words = [*words[:i], *(_tokenize(split[0]) or []), *words[split[1] :]]
+                words = [*words[:i], *_env_split(split[0]), *words[split[1] :]]
                 continue
             move = _option_value(word, words, i, "C", "--chdir", (short, long))
             if move is not None:
@@ -449,6 +746,56 @@ def _skip_wrapper(name: str, words: list[str], i: int, moves: list[str]) -> tupl
     if name == "timeout" and i < len(words):
         i += 1
     return words, i
+
+
+def _env_split(text: str) -> list[str]:
+    """``env -S`` の値を env と同じに語へ分ける（``;``・括弧・ブレースは語のまま）。"""
+    found: list[str] = []
+    word: list[str] = []
+    started = False
+    quote = ""
+
+    def end_word() -> None:
+        nonlocal started
+        if started:
+            found.append("".join(word))
+        word.clear()
+        started = False
+
+    i = 0
+    while i < len(text):
+        c, nxt = text[i], text[i + 1 : i + 2]
+        i += 1
+        if quote == "'":
+            # 一重引用の中で解くのは \' と \\ だけ
+            if c == "\\" and nxt in ("'", "\\"):
+                word.append(nxt)
+                i += 1
+            elif c == "'":
+                quote = ""
+            else:
+                word.append(c)
+        elif c == "\\" and nxt == "c":
+            break
+        elif c == "\\" and nxt == "_" and not quote:
+            end_word()
+            i += 1
+        elif c == "\\" and nxt:
+            word.append(_ENV_ESCAPES.get(nxt, nxt))
+            started = True
+            i += 1
+        elif c == '"' or (c == "'" and not quote):
+            quote = "" if quote else c
+            started = True
+        elif c in " \t\n" and not quote:
+            end_word()
+        elif c == "#" and not quote and not started:
+            break
+        else:
+            word.append(c)
+            started = True
+    end_word()
+    return found
 
 
 def _option_value(
@@ -524,7 +871,7 @@ def _deletion_targets(name: str, args: list[str]) -> list[str] | None:
 
 def _exec_deletes(args: list[str]) -> bool:
     """``find … -exec rm …`` か（``-execdir``・``-ok``・``-okdir`` と、包みの語を挟んでも）。"""
-    return any(tok in _FIND_EXEC and _runs_deleter(args[i + 1 :]) for i, tok in enumerate(args))
+    return any(_runs_deleter(words) for _, words in _find_actions(args))
 
 
 def _runs_deleter(words: list[str]) -> bool:
@@ -563,14 +910,35 @@ def _find_parts(args: list[str]) -> _FindParts:
     return _FindParts(follow, depth, roots, args[i:])
 
 
-def _cd(args: list[str], here: Path) -> Path:
-    targets = [a for a in args if not a.startswith("-")]
-    if len(targets) != 1:
-        return Path(os.path.expanduser("~")).resolve() if not targets else here
-    target = _target(targets[0], here)
-    if target is None:
+def _cd(operands: list[str], here: _Place, cdpath: bool) -> _Place:
+    """cd の行き先（bash 3.2 は最初の引数へ移る）。決められなければ None。"""
+    if not operands:
+        return Path(os.path.expanduser("~")).resolve()
+    raw = operands[0]
+    if not raw:
         return here
+    # cd - は前の場所へ戻る。CDPATH は / ./ ../ で始まらない相対の行き先を先に探す
+    beside = raw.startswith(("/", "./", "../", "~")) or raw in (".", "..")
+    if raw == "-" or (cdpath and not beside):
+        return None
+    return _destination(raw, here)
+
+
+def _destination(raw: str, here: _Place) -> _Place:
+    """移り先の絶対パス。分からない場所からの相対・変数・決まらないグロブなら None。"""
+    if here is None and not _absolute(raw):
+        return None
+    base = Path("/") if here is None else here
+    if any(c in raw for c in _GLOB_CHARS):
+        found = _expand(raw, base)
+        if len(found) > 1:
+            return None
+        if found:
+            raw = str(found[0])
+    target = _target(raw, base)
+    if target is None:
+        return None
     try:
         return target.resolve()
     except ValueError:
-        return here
+        return None
