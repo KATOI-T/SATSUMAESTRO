@@ -34,6 +34,8 @@ _PRIVILEGE_COMMANDS = frozenset({"sudo", "doas"})
 _WRAPPERS = frozenset({"command", "builtin", "exec", "nice", "nohup", "time"})
 # 今のシェルの中で動かす前置き（ほかの包みの後ろの cd と eval は子のプロセスで動く）
 _IN_SHELL = frozenset({"command", "builtin", "time"})
+# 動かないかもしれない cd などの後に、シェルがいるかもしれない場所の数の上限
+_MAX_PLACES = 16
 _ENV_ESCAPES = {"f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v", "_": " "}
 # 削除の判定で剥がす包みと、値を次の語で取るオプション（短い形の字・長い形）
 _WRAPPER_OPTIONS: dict[str, tuple[str, frozenset[str]]] = {
@@ -211,53 +213,78 @@ def _climbs(raw: str) -> bool:
     return not raw.startswith(("/", "~", "$")) and ".." in Path(raw).parts
 
 
-_Located = Generator[tuple[bool, str, list[str], Path], None, Path]
+_Located = Generator[tuple[bool, str, list[str], Path], None, list[Path]]
 
 
-def _located_commands(
-    command: str,
-    workspace: Path,
-    depth: int = 0,
-    privileged: bool = False,
-    functions: command_words.Functions | None = None,
-) -> _Located:
-    """単純コマンドごとの (特権付きか, 名前, 引数, 基準の場所)。読み終えた場所を返す。"""
-    tokens = command_words.tokenize(command, complete_lines=True)
-    if tokens is None:
-        return workspace
-    return (yield from _located_tokens(tokens, workspace, depth, privileged, functions))
+def _located_commands(command: str, workspace: Path) -> _Located:
+    """単純コマンドごとの (特権付きか, 名前, 引数, 基準の場所)。"""
+    return (yield from _located_script(command, [workspace], 0, False, None))
 
 
-def _located_tokens(
-    tokens: list[command_words.Token],
-    workspace: Path,
+def _located_script(
+    script: str,
+    starts: list[Path],
     depth: int,
     privileged: bool,
     functions: command_words.Functions | None,
 ) -> _Located:
-    """字句の並びの :func:`_located_commands`。"""
-    # cd・env -C・eval の中の cd をたどる。( … ) と置き換えの中の cd は外へ効かせない
+    """文の中の単純コマンド。読み終えた場所の候補を返す。"""
+    tokens = command_words.tokenize(script, complete_lines=True)
+    if tokens is None:
+        return starts
+    return (yield from _located_tokens(tokens, starts, depth, privileged, functions))
+
+
+def _located_tokens(
+    tokens: list[command_words.Token],
+    starts: list[Path],
+    depth: int,
+    privileged: bool,
+    functions: command_words.Functions | None,
+) -> _Located:
+    """字句の並びの :func:`_located_script`。"""
+    # cd・env -C・eval の中の cd・呼んだ関数の中の cd をたどる。( … ) と置き換えの中の cd は
+    # 外へ効かせない。動かないかもしれない移動の後は、前の場所も候補に残し、どの候補でも調べる
     # sh -c や find -exec・呼んだ関数の本体が動かすコマンドも、その後に続けて返す
-    places: dict[command_words.Scope | None, Path] = {None: workspace}
+    places: dict[command_words.Scope | None, list[Path]] = {None: starts}
     for found in command_words.commands(tokens, functions=functions):
-        here = _place(places, found.scope)
+        heres = _place(places, found.scope)
         moves: list[str] = []
         inner_privileged, name, args = _unwrap(found.words, moves=moves)
-        own, own_args = _in_shell(found.words)
-        if own == "cd":
-            places[found.scope] = _cd(own_args, here)
-            continue
-        base = _moved(here, moves)
-        end = yield from _with_inner(
-            privileged or inner_privileged, name, args, base, found.inputs, depth, found.functions
-        )
-        if own == "eval":
-            places[found.scope] = end
+        # 呼んだ関数の本体は、呼んだ所のシェルで動く（同じ名前の組み込みは動かない）
         body = found.functions.called(found.words)
+        own, own_args = _in_shell(found.words) if body is None else ("", [])
+        if own == "cd":
+            places[found.scope] = _cd_places(own_args, heres, found.conditional)
+            continue
+        bases = list(dict.fromkeys(_moved(here, moves) for here in heres))
+        ends = yield from _with_inner(
+            privileged or inner_privileged, name, args, bases, found.inputs, depth, found.functions
+        )
         if body is not None:
             _deeper(depth)
-            yield from _located_tokens(body, here, depth + 1, privileged, found.functions)
+            ends = yield from _located_tokens(body, heres, depth + 1, privileged, found.functions)
+        # 関数は定義が動いていないかもしれないので、呼ぶ前の場所も残す
+        if own == "eval" or body is not None:
+            places[found.scope] = _settled(heres, ends, found.conditional or body is not None)
     return places[None]
+
+
+def _settled(before: list[Path], after: list[Path], conditional: bool) -> list[Path]:
+    """動いた後の場所の候補。動かないかもしれなければ、前の場所も残す。"""
+    places = list(dict.fromkeys([*before, *after] if conditional else after))
+    if len(places) > _MAX_PLACES:
+        raise command_words.CommandTooComplex(f"the shell may be in more than {_MAX_PLACES} places")
+    return places
+
+
+def _cd_places(args: list[str], heres: list[Path], conditional: bool) -> list[Path]:
+    """cd の後の場所の候補。行き先が今ディレクトリでなければ、失敗して残る場所も含める。"""
+    after: list[Path] = []
+    for here in heres:
+        to = _cd(args, here)
+        after += [to] if to.is_dir() else [here, to]
+    return _settled(heres, after, conditional)
 
 
 def _deeper(depth: int) -> None:
@@ -267,9 +294,9 @@ def _deeper(depth: int) -> None:
 
 
 def _place(
-    places: dict[command_words.Scope | None, Path], scope: command_words.Scope | None
-) -> Path:
-    """環境 ``scope`` の今の場所。初めて見る環境は、外の環境の今の場所から始まる。"""
+    places: dict[command_words.Scope | None, list[Path]], scope: command_words.Scope | None
+) -> list[Path]:
+    """環境 ``scope`` の今の場所の候補。初めて見る環境は、外の環境の今の場所から始まる。"""
     unseen: list[command_words.Scope] = []
     while scope is not None and scope not in places:
         unseen.append(scope)
@@ -294,26 +321,27 @@ def _with_inner(
     privileged: bool,
     name: str,
     args: list[str],
-    base: Path,
+    bases: list[Path],
     inputs: list[str],
     depth: int,
     functions: command_words.Functions | None = None,
 ) -> _Located:
-    """コマンドと、それが動かすコマンド。文を読んだなら、その文を読み終えた場所を返す。"""
-    yield privileged, name, args, base
+    """コマンドと、それが動かすコマンド。文を読んだなら、その文を読み終えた場所の候補を返す。"""
+    for base in bases:
+        yield privileged, name, args, base
     scripts = _scripts(name, args, inputs)
     actions = _exec_commands(args) if name == "find" else []
     if scripts or actions:
         _deeper(depth)
-    end = base
+    end = bases
     for script in scripts:
-        end = yield from _located_commands(script, base, depth + 1, privileged, functions)
+        end = yield from _located_script(script, bases, depth + 1, privileged, functions)
     for words in actions:
         moves: list[str] = []
         inner_privileged, inner, inner_args = _unwrap(words, moves=moves)
-        inner_base = _moved(base, moves)
+        inner_bases = list(dict.fromkeys(_moved(base, moves) for base in bases))
         yield from _with_inner(
-            privileged or inner_privileged, inner, inner_args, inner_base, [], depth + 1
+            privileged or inner_privileged, inner, inner_args, inner_bases, [], depth + 1
         )
     return end
 

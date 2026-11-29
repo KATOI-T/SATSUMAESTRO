@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shlex
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -9,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from satsumaestro.security import deletion_guard, state_write_guard
-from satsumaestro.security.command_words import commands, scopes, tokenize
+from satsumaestro.security.command_words import CommandTooComplex, commands, scopes, tokenize
 
 _ACTS: dict[str, tuple[str, Callable[[str, Path], str | None]]] = {
     "deletion": ("rm -rf .satsuma", deletion_guard.check_bash),
@@ -85,14 +86,69 @@ def test_commands_after_a_cd_that_does_not_move_this_shell_are_checked_here(
         "eval 'cd /tmp'; {act}",
         "command eval 'cd /tmp'; {act}",
         "eval \"eval 'cd /tmp'\"; {act}",
-        "case x in x) cd /tmp;; esac; {act}",
         "cd /tmp; cat <<EOF\n$({act})\nEOF",
+        "cd /tmp; true && {act}",
+        "cd /tmp; if true; then {act}; fi",
     ],
 )
 def test_commands_after_a_cd_that_moves_this_shell_are_checked_there(
     ws: Path, guard: str, template: str
 ) -> None:
     assert _check(guard, template, ws) is None
+
+
+@pytest.mark.parametrize("guard", list(_ACTS))
+@pytest.mark.parametrize(
+    "template",
+    [
+        "true && cd /tmp; {act}",
+        "false || cd /tmp; {act}",
+        "true && cd /tmp && {act}",
+        "false && eval 'cd /tmp'; {act}",
+        "true && {{ cd /tmp; }}; {act}",
+        "if false; then cd /tmp; fi; {act}",
+        "if false; then eval 'cd /tmp'; fi; {act}",
+        "if false; then :; else cd /tmp; fi; {act}",
+        "while false; do cd /tmp; done; {act}",
+        "for x in $list; do cd /tmp; done; {act}",
+        "case x in y) cd /tmp;; esac; {act}",
+        "case x in x) cd /tmp;; esac; {act}",
+        "cd /no/such/dir; {act}",
+        "cd missing; cd ..; {act}",
+        "eval 'cd /no/such/dir'; {act}",
+        "if false; then f() {{ cd /tmp; }}; fi; f; {act}",
+        "f() {{ true && cd /tmp; }}; f; {act}",
+    ],
+)
+def test_commands_after_a_cd_that_may_not_run_are_checked_at_every_place(
+    ws: Path, guard: str, template: str
+) -> None:
+    assert _check(guard, template, ws) is not None
+
+
+@pytest.mark.parametrize("guard", list(_ACTS))
+def test_a_cd_that_may_not_run_also_moves_the_commands_after_it(ws: Path, guard: str) -> None:
+    act = _ACTS[guard][0].replace(".satsuma", "../.satsuma")
+    assert _check(guard, f"true && cd sub; {act}", ws) is not None
+    assert _check(guard, f"cd sub/missing; cd ..; {act}", ws) is not None
+
+
+@pytest.mark.parametrize("guard", list(_ACTS))
+def test_more_places_than_the_limit_are_refused(ws: Path, guard: str) -> None:
+    moves = "".join(f"true && cd /tmp/c{k}; " for k in range(16))
+    with pytest.raises(CommandTooComplex):
+        _check(guard, moves + "{act}", ws)
+
+
+@pytest.mark.parametrize("guard", list(_ACTS))
+def test_nested_scripts_are_read_once_for_all_places(ws: Path, guard: str) -> None:
+    moves = "".join(f"true && cd /tmp/c{k}; " for k in range(15))
+    script = "rm -rf x"
+    for _ in range(7):
+        script = "eval " + shlex.quote(script)
+    started = time.monotonic()
+    assert _check(guard, moves + script, ws) is None
+    assert time.monotonic() - started < 2
 
 
 @pytest.mark.parametrize(

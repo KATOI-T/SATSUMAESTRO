@@ -38,6 +38,11 @@ def ws(tmp_path: Path) -> Path:
         ("f() { rm -rf ../.satsuma; }; cd sub; X=1 time f", deletion_guard.check_bash),
         ("f() { rm -rf ../.satsuma; }; cd sub; eval f", deletion_guard.check_bash),
         ("f() { rm -rf ../.satsuma; }; cd sub; echo `f`", deletion_guard.check_bash),
+        ("f() { cd sub; }; f; rm -rf ../.satsuma", deletion_guard.check_bash),
+        ("f() { cd sub; }; f; echo x > ../.satsuma/policy.md", state_write_guard.check_bash),
+        ("f() { eval 'cd sub'; }; f; rm -rf ../.satsuma", deletion_guard.check_bash),
+        ("cd() { :; }; cd /tmp; rm -rf .satsuma", deletion_guard.check_bash),
+        ("cd() { :; }; cd /tmp; echo x > .satsuma/policy.md", state_write_guard.check_bash),
     ],
 )
 def test_a_called_function_is_checked_where_it_is_called(

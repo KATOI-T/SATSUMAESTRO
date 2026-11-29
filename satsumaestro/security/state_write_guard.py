@@ -14,7 +14,7 @@ from satsumaestro.security.auto_allow import (
     split_command_segments,
 )
 from satsumaestro.security.deletion_guard import (
-    _cd,
+    _cd_places,
     _config_home,
     _expand,
     _find_actions,
@@ -26,6 +26,7 @@ from satsumaestro.security.deletion_guard import (
     _place,
     _runs_deleter,
     _scripts,
+    _settled,
     _unwrap,
 )
 from satsumaestro.tools.mkdir_hint import pure_mkdir_targets
@@ -172,7 +173,7 @@ def _mentioned_paths(command: str, workspace: Path, *, find_patterns: bool = Tru
     tokens = command_words.tokenize(command, complete_lines=True)
     if tokens is None:
         return []
-    paths = _paths_and_place(tokens, workspace, find_patterns, 0, unplaced, in_dir=False)[0]
+    paths = _paths_and_place(tokens, [workspace], find_patterns, 0, unplaced, in_dir=False)[0]
     return paths + _named_state_dirs(unplaced, workspace)
 
 
@@ -190,30 +191,31 @@ def _named_state_dirs(raws: list[str], workspace: Path) -> list[Path]:
 
 def _paths_and_place(
     tokens: list[command_words.Token],
-    workspace: Path,
+    starts: list[Path],
     find_patterns: bool,
     depth: int,
     unplaced: list[str],
     *,
     in_dir: bool,
     functions: command_words.Functions | None = None,
-) -> tuple[list[Path], Path]:
-    """コマンドに出てくるパスらしい語と、読み終えた場所（cd と eval の中の cd をたどる）。"""
+) -> tuple[list[Path], list[Path]]:
+    """コマンドに出てくるパスらしい語と、読み終えた場所の候補（cd と eval の中の cd をたどる）。"""
     # in_dir なら find -execdir の中。相対のパスは見つけたファイルの場所から読まれ、
     # どこに届くかが決まらないので unplaced にも足す
     paths: list[Path] = []
-    places: dict[command_words.Scope | None, Path] = {None: workspace}
+    places: dict[command_words.Scope | None, list[Path]] = {None: starts}
     scope: command_words.Scope | None = None
-    here = workspace
+    heres = starts
     words: list[str] = []
+    conditional = False
     here_strings: list[str] = []
     heredocs = 0
     # ヒアドキュメントの本文は改行の後に来るので、渡す先のコマンドとその場所を順に控えておく
-    owners: list[tuple[str, list[str], Path, Path]] = []
+    owners: list[tuple[str, list[str], list[Path], list[Path]]] = []
 
     def read(
-        script: str | list[command_words.Token], base: Path, *, dir_action: bool = False
-    ) -> Path:
+        script: str | list[command_words.Token], bases: list[Path], *, dir_action: bool = False
+    ) -> list[Path]:
         if depth >= command_words.MAX_DEPTH:
             limit = command_words.MAX_DEPTH
             raise command_words.CommandTooComplex(f"commands are nested more than {limit} deep")
@@ -222,9 +224,9 @@ def _paths_and_place(
             if isinstance(script, str)
             else script
         )
-        found, end = _paths_and_place(
+        found, ends = _paths_and_place(
             inner or [],
-            base,
+            bases,
             find_patterns,
             depth + 1,
             unplaced,
@@ -232,57 +234,64 @@ def _paths_and_place(
             functions=known,
         )
         paths.extend(found)
-        return end
+        return ends
 
     def mention(raw: str) -> None:
-        paths.extend(_expand(raw, here))
+        for here in heres:
+            paths.extend(_expand(raw, here))
         if in_dir and not raw.startswith(("/", "~", "$")):
             unplaced.append(raw)
 
     def flush() -> None:
-        nonlocal here, here_strings, heredocs
+        nonlocal heres, here_strings, heredocs
+        start = command_words.command_start(words)
         moves: list[str] = []
-        _, inner, inner_args = _unwrap(command_words.command_start(words), moves=moves)
-        own, own_args = _in_shell(command_words.command_start(words))
-        base = _moved(here, moves)
+        _, inner, inner_args = _unwrap(start, moves=moves)
+        # 呼んだ関数の本体は、呼んだ所のシェルで動く（同じ名前の組み込みは動かない）
+        body = known.called(start)
+        own, own_args = _in_shell(start) if body is None else ("", [])
+        bases = list(dict.fromkeys(_moved(here, moves) for here in heres))
         moved_to = None
         for script in _scripts(inner, inner_args, here_strings):
-            end = read(script, base)
+            end = read(script, bases)
             moved_to = end if own == "eval" else None
         # find の -exec などが動かすコマンドも読む（{} で渡す物は _find_writes_state が見る）
         for action, action_words in _find_actions(inner_args) if inner == "find" else []:
-            read(shlex.join(action_words), base, dir_action=action in _FIND_DIR_ACTIONS)
-        owners.extend([(inner, inner_args, base, here)] * heredocs)
+            read(shlex.join(action_words), bases, dir_action=action in _FIND_DIR_ACTIONS)
+        owners.extend([(inner, inner_args, bases, heres)] * heredocs)
         here_strings, heredocs = [], 0
         if not words:
             return
-        _, name, args = _unwrap(command_words.command_start(words))
+        _, name, args = _unwrap(start)
         if name == "find" and not find_patterns:
             args = [a for i, a in enumerate(args) if not i or args[i - 1] not in _FIND_PATTERNS]
         for arg in args:
             raw = arg.split("=", 1)[1] if "=" in arg and not arg.startswith("/") else arg
             if raw and not raw.startswith("-"):
                 mention(raw)
+        # 動かないかもしれない移動の後は、前の場所も候補に残す
         if own == "cd":
-            moved_to = _cd(own_args, here)
-        if moved_to is not None:
-            places[scope] = here = moved_to
-        # 呼んだ関数の本体は、呼んだ所のシェルで動く
-        body = known.called(command_words.command_start(words))
-        if body is not None:
-            read(body, here)
+            places[scope] = heres = _cd_places(own_args, heres, conditional)
+        elif moved_to is not None:
+            places[scope] = heres = _settled(heres, moved_to, conditional)
+        elif body is not None:
+            places[scope] = heres = _settled(heres, read(body, heres), True)
         words.clear()
 
     redirect: str | None = None
-    marks, known_at = command_words.shape(tokens, functions)
+    shape = command_words.shape(tokens, functions)
     known = command_words.Functions() if functions is None else functions
-    for tok, tok_scope, tok_known in zip(tokens, marks, known_at, strict=True):
+    for i, (tok, tok_scope, tok_known, tok_conditional) in enumerate(
+        zip(tokens, shape.scopes, shape.functions, shape.conditional, strict=True)
+    ):
         known = tok_known
+        if i in shape.names:
+            continue
         if tok.kind == "word" and redirect is None and tok_scope is not scope:
             # 関数の本体の始めと終わり（{ や } などの語）で環境が替わる
             flush()
             scope = tok_scope
-            here = _place(places, scope)
+            heres = _place(places, scope)
         if tok.kind == "redirect":
             redirect = tok.text
             heredocs += tok.text in ("<<", "<<-")
@@ -291,7 +300,7 @@ def _paths_and_place(
             flush()
             # ( … ) の中の cd は外へ効かせない
             scope = tok_scope
-            here = _place(places, scope)
+            heres = _place(places, scope)
         elif tok.kind == "word" and redirect is not None:
             if redirect == "<<<":
                 here_strings.append(tok.text)
@@ -300,6 +309,7 @@ def _paths_and_place(
             redirect = None
         elif tok.kind == "word":
             words.append(tok.text)
+            conditional = tok_conditional
         elif tok.kind in ("heredoc", "heredoc-literal"):
             owner = owners.pop(0) if owners else None
             if owner is not None:
@@ -308,9 +318,9 @@ def _paths_and_place(
             if tok.kind == "heredoc":
                 # 本文の置き換えは、渡す先のコマンドが動く前に、その場所で動く
                 for inner in command_words.substitutions(tok.text):
-                    read(inner, here if owner is None else owner[3])
+                    read(inner, heres if owner is None else owner[3])
         elif tok.kind == "substitution":
-            read(tok.text, here)
+            read(tok.text, heres)
     flush()
     return paths, places[None]
 

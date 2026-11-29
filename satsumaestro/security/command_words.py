@@ -113,6 +113,18 @@ class Command:
     scope: Scope | None = field(default=None, compare=False, repr=False)
     # このコマンドが動くときに定義を読み終えている関数
     functions: Functions = field(default_factory=Functions, compare=False, repr=False)
+    # && や || の後、if・while・for・case などの中のように、動かないかもしれないか
+    conditional: bool = field(default=False, compare=False, repr=False)
+
+
+class Shape(NamedTuple):
+    """トークンごとの動く環境・定義を読み終えている関数・動かないかもしれないか。"""
+
+    scopes: list[Scope | None]
+    functions: list[Functions]
+    conditional: list[bool]
+    # 関数の定義の名前の部分（function・名前・( と )）の位置。コマンドではない
+    names: set[int]
 
 
 def commands(
@@ -127,16 +139,14 @@ def commands(
 
 def scopes(tokens: list[Token]) -> list[Scope | None]:
     """トークンごとの動く環境（``(`` は中の、``)`` は外の環境）。"""
-    return shape(tokens)[0]
+    return shape(tokens).scopes
 
 
-def shape(
-    tokens: list[Token], functions: Functions | None = None
-) -> tuple[list[Scope | None], list[Functions]]:
-    """トークンごとの動く環境と、そこで定義を読み終えている関数。"""
+def shape(tokens: list[Token], functions: Functions | None = None) -> Shape:
+    """トークンごとの :class:`Shape`。"""
     reader = _Commands(tokens, 0, shape_only=True, functions=functions)
     reader.run()
-    return reader.scopes, reader.known_at
+    return Shape(reader.scopes, reader.known_at, reader.cond_at, reader.names)
 
 
 def segments(tokens: list[Token], depth: int = 0) -> list[list[str]]:
@@ -443,7 +453,13 @@ class _Commands:
         self.outer: list[Scope | None] = []
         self.scopes: list[Scope | None] = []
         self.known_at: list[Functions] = []
-        self.found: list[Command] = [Command(scope=scope, functions=self.known)]
+        self.cond_at: list[bool] = []
+        self.names: set[int] = set()
+        # 外の複合コマンドから受けた「動かないかもしれない」と、今の並びが && か || の後か
+        self.inherited = False
+        self.chained = False
+        self.saved: list[tuple[bool, bool]] = []
+        self.found: list[Command] = [self.command()]
         self.awaiting: list[Command] = []
         # 開いている複合コマンドの (閉じる語, 外の環境, 本体なら関数の名前, 始めの位置)
         self.blocks: list[tuple[str, Scope | None, str | None, int]] = []
@@ -499,6 +515,7 @@ class _Commands:
                 self.found[-1:-1] = self.inner(text, self.scope)
             self.scopes.extend([self.scope] * (i + 1 - len(self.scopes)))
             self.known_at.extend([self.known] * (i + 1 - len(self.known_at)))
+            self.cond_at.extend([self.conditional] * (i + 1 - len(self.cond_at)))
             i += 1
         return [command for command in self.found if command.words]
 
@@ -514,6 +531,7 @@ class _Commands:
         if op == "(":
             self.outer.append(self.scope)
             self.scope = Scope(self.scope)
+            self.open_block(self.conditional)
             if body is not None:
                 self.paren_bodies.append((body, len(self.outer), i))
         elif op == ")" and self.outer:
@@ -521,6 +539,19 @@ class _Commands:
                 name, _, start = self.paren_bodies.pop()
                 self.known = self.known.defined(name, self.tokens[start : i + 1])
             self.scope = self.outer.pop()
+            self.inherited, self.chained = self.saved.pop()
+
+    @property
+    def conditional(self) -> bool:
+        return self.inherited or self.chained
+
+    def command(self) -> Command:
+        return Command(scope=self.scope, functions=self.known, conditional=self.conditional)
+
+    def open_block(self, conditional: bool) -> None:
+        """複合コマンドに入る。中のコマンドは、複合コマンドが動かないかもしれなければ同じ。"""
+        self.saved.append((self.inherited, self.chained))
+        self.inherited, self.chained = conditional, False
 
     def closes_case_pattern(self) -> bool:
         """ここまでの並びが case の型を読み終えたところで、次の ``)`` が型を閉じるか。"""
@@ -530,8 +561,12 @@ class _Commands:
     def separate(self, op: str) -> None:
         if op in _CASE_ENDS and self.cases:
             self.pattern = self.pattern_begins = True
+        if op in ("&&", "||"):
+            self.chained = True
+        elif op not in ("|", "|&", "(", ")"):
+            self.chained = False
         self.start = True
-        self.found.append(Command(scope=self.scope, functions=self.known))
+        self.found.append(self.command())
 
     def in_pattern(self, text: str, kind: str, i: int) -> bool:
         """case の型の語と記号なら読み飛ばす。型でない物が来たらコマンドとして読み直す。"""
@@ -563,8 +598,9 @@ class _Commands:
         if text in _BLOCKS:
             # 関数の本体は定義では動かず、呼んだときに動く。中の cd は定義の後ろへ効かせない
             self.blocks.append((_BLOCKS[text], self.scope, body, i))
-            if body is not None:
-                self.rescope(Scope(self.scope))
+            # { … } はそのまま動く。if・while・for・case と関数の本体の中は動かないかもしれない
+            self.open_block(self.conditional if text == "{" and body is None else True)
+            self.restate(self.scope if body is None else Scope(self.scope))
         if text in _KEYWORDS:
             if text == "esac" and self.cases:
                 self.cases -= 1
@@ -572,9 +608,12 @@ class _Commands:
             return i
         if text == "function" and self.word_at(i + 1):
             self.body_next = self.tokens[i + 1].text
-            return i + 3 if self.op_at(i + 2, "(") and self.op_at(i + 3, ")") else i + 1
+            end = i + 3 if self.op_at(i + 2, "(") and self.op_at(i + 3, ")") else i + 1
+            self.names.update(range(i, end + 1))
+            return end
         if "=" not in text and self.op_at(i + 1, "(") and self.op_at(i + 2, ")"):
             self.body_next = text
+            self.names.update(range(i, i + 3))
             return i + 2
         if text == "coproc":
             return i + 1 if self.word_at(i + 1) and self.word_at(i + 2, "{") else i
@@ -608,18 +647,20 @@ class _Commands:
         """複合コマンドを閉じる語なら閉じ、関数の本体なら外の環境に戻って定義を控える。"""
         if self.blocks and self.blocks[-1][0] == text:
             _, outer, body, start = self.blocks.pop()
+            self.inherited, self.chained = self.saved.pop()
             if body is not None:
                 self.known = self.known.defined(body, self.tokens[start : i + 1])
-                self.rescope(outer)
+            self.restate(outer if body is not None else self.scope)
 
-    def rescope(self, scope: Scope | None) -> None:
-        """環境を替え、まだ語の無い今のコマンドもその環境で動かす。"""
+    def restate(self, scope: Scope | None) -> None:
+        """環境を替え、まだ語の無い今のコマンドも今の環境・関数・動かないかもしれないかにする。"""
         self.scope = scope
-        if not self.found[-1].words:
-            self.found[-1].scope = scope
-            self.found[-1].functions = self.known
+        current = self.found[-1]
+        if current.words:
+            self.found.append(self.command())
         else:
-            self.found.append(Command(scope=scope, functions=self.known))
+            current.scope, current.functions = scope, self.known
+            current.conditional = self.conditional
 
     def word_at(self, i: int, text: str | None = None) -> bool:
         if i >= len(self.tokens) or self.tokens[i].kind != "word":
