@@ -1,7 +1,8 @@
-"""起動の入口の準備と、doctor のシェルの行（Windows では自分の出力の UTF-8 と使うシェル）。"""
+"""起動の入口の準備と、doctor のシェルとフックの行（Windows の出力の UTF-8 と使うシェル）。"""
 
 from __future__ import annotations
 
+from satsumaestro.config.models import HookConfig
 from satsumaestro.i18n.text import ui
 from satsumaestro.osdep.host import Host, current_host
 from satsumaestro.osdep.proctext import use_utf8_streams
@@ -10,6 +11,8 @@ from satsumaestro.osdep.shell import (
     GIT_FOR_WINDOWS_URL,
     POSIX_SHELL,
     WINDOWS_SHELL_NAMES,
+    ShellNotFoundError,
+    current_shell,
     find_windows_shell,
 )
 
@@ -35,3 +38,34 @@ def shell_row(host: Host | None = None) -> tuple[str, str]:
     return "warn", ui(
         "cli.startup.shell_not_supported", shell=shell, env=GIT_BASH_ENV, url=GIT_FOR_WINDOWS_URL
     )
+
+
+def hooks_row(hooks: HookConfig) -> tuple[str, str]:
+    """doctor のフックの行（状態・中身）。"""
+    count = hook_count(hooks)
+    if count == 0:
+        return "-", ui("cli.app.not_set")
+    warning = hooks_warning(hooks)
+    if warning is not None:
+        return "ERROR", warning
+    return "ok", ui("cli.startup.hooks_run_in", count=count, shell=current_shell().name)
+
+
+def hooks_warning(hooks: HookConfig) -> str | None:
+    """フックを設定したのに動かすシェルが無いときの注意（無ければ None）。"""
+    count = hook_count(hooks)
+    if count == 0:
+        return None
+    try:
+        current_shell()
+    except ShellNotFoundError:
+        # PreToolUse は呼び出しを拒否し、ほかは素通りする。どちらも警告はログにしか出ない
+        if hooks.pre_tool_use:
+            return ui("cli.startup.hooks_block_tools", count=count)
+        return ui("cli.startup.hooks_cannot_run", count=count)
+    return None
+
+
+def hook_count(hooks: HookConfig) -> int:
+    """設定したフックのコマンドの数。"""
+    return len(hooks.pre_tool_use) + len(hooks.post_tool_use) + len(hooks.post_tool_use_failure)

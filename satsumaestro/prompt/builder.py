@@ -10,7 +10,7 @@ from pathlib import Path
 
 from satsumaestro.config.models import RuntimeConfig
 from satsumaestro.i18n.state import LanguageState
-from satsumaestro.osdep.process import isolate_kwargs, kill_tree, resolve_executable
+from satsumaestro.osdep.process import adopt, isolate_kwargs, kill_tree, resolve_executable
 from satsumaestro.osdep.proctext import decode_output
 from satsumaestro.prompt.instructions import discover_instructions
 from satsumaestro.util import chunking
@@ -502,6 +502,7 @@ async def _git_bytes(cwd: Path, *args: str) -> bytes | None:
             stderr=asyncio.subprocess.DEVNULL,
             **isolate_kwargs(),
         )
+        adopt(proc)  # Windows: 子ごとの Job に入れる
     except OSError:
         return None
 

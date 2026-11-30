@@ -470,6 +470,9 @@ async def _assemble_runtime(
             parsed.policy, _memory_layers(cwd, cfg.permission.memory_file, project=trusted)
         )
         hooks = HookRunner(cfg.hooks, cwd, sandbox=cfg.sandbox)
+        hooks_warning = startup.hooks_warning(cfg.hooks)
+        if hooks_warning is not None:
+            _err_console.print(Text(hooks_warning, style="yellow"))
         lsp_registry = (
             LanguageServers(cwd, cfg.lsp, sandbox=cfg.sandbox) if cfg.lsp.enabled else None
         )
@@ -2174,6 +2177,7 @@ def _doctor(cwd: Path, *, probe: bool = False, trust: bool = False) -> None:
     kind = choose_provider_kind(model, ENVIRON, cfg.provider.base_url, choice=cfg.provider.kind)
     table.add_row("provider", "ok", _provider_label(cfg, model, ENVIRON))
     table.add_row("shell", *startup.shell_row())
+    table.add_row("hooks", *startup.hooks_row(cfg.hooks))
     table.add_row("api key", *_key_status(cfg, model, ENVIRON, probe=probe))
 
     default_mode = PermissionMode(cfg.permission.default_mode)

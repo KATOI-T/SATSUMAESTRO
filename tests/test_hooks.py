@@ -4,14 +4,18 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shlex
 import sys
 from pathlib import Path
 
+import pytest
 from pydantic import BaseModel
 
 from satsumaestro.config.models import HookConfig
 from satsumaestro.engine.events import ToolUse
+from satsumaestro.hooks import runner as runner_mod
 from satsumaestro.hooks.runner import HookRunner
+from satsumaestro.osdep.shell import ShellNotFoundError
 from satsumaestro.tools import default_registry
 from satsumaestro.tools.base import ToolResult
 
@@ -27,7 +31,7 @@ def _hook_cmd(tmp_path: Path, name: str, response: dict | None, *, exit_code: in
         body += f"sys.exit({exit_code})\n"
     path = tmp_path / f"{name}.py"
     path.write_text(body, encoding="utf-8")
-    return f"{sys.executable} {path}"
+    return shlex.join([sys.executable, str(path)])
 
 
 def _call() -> ToolUse:
@@ -82,6 +86,43 @@ async def test_failing_hook_fails_open(tmp_path: Path) -> None:
     assert res.deny is False
 
 
+def _no_shell() -> object:
+    raise ShellNotFoundError("No shell to run commands: Git Bash was not found.")
+
+
+async def test_pre_hook_that_cannot_start_denies(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 起動できない pre フックは、呼び出しを拒否する（門番が黙って外れない）
+    monkeypatch.setattr(runner_mod, "current_shell", _no_shell)
+    ok = _hook_cmd(tmp_path, "ok", {"input": {"command": "echo hi"}})
+    runner = HookRunner(HookConfig(pre_tool_use=[ok]), tmp_path)
+    res = await runner.pre_tool_use(_call(), _inp())
+    assert res.deny is True
+    assert res.reason.startswith("Blocked: a PreToolUse hook could not start (")
+    assert "Git Bash was not found" in res.reason and "instead of retrying" in res.reason
+
+
+async def test_pre_hook_with_a_missing_cwd_denies(tmp_path: Path) -> None:
+    # シェルはあっても起こせないとき（作業ディレクトリが消えた）も同じく拒否する
+    ok = _hook_cmd(tmp_path, "ok", {})
+    runner = HookRunner(HookConfig(pre_tool_use=[ok]), tmp_path / "gone")
+    res = await runner.pre_tool_use(_call(), _inp())
+    assert res.deny is True and "could not start" in res.reason
+
+
+async def test_post_hooks_that_cannot_start_stay_neutral(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # post 系は助言なので、起動できなくても結果はそのまま
+    monkeypatch.setattr(runner_mod, "current_shell", _no_shell)
+    cmd = _hook_cmd(tmp_path, "fb", {"feedback": "lint ok", "is_error": True})
+    runner = HookRunner(HookConfig(post_tool_use=[cmd], post_tool_use_failure=[cmd]), tmp_path)
+    res = ToolResult(output="boom", is_error=True)
+    assert await runner.post_tool_use(_call(), res) == res
+    assert await runner.post_tool_use_failure(_call(), res) == res
+
+
 async def test_pre_hook_chain_deny_short_circuits(tmp_path: Path) -> None:
     ok = _hook_cmd(tmp_path, "ok", {"input": {"command": "echo hi"}})
     deny = _hook_cmd(tmp_path, "deny2", {"deny": True, "reason": "second says no"})
@@ -119,7 +160,9 @@ async def test_timeout_kills_process(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     runner = HookRunner(
-        HookConfig(pre_tool_use=[f"{sys.executable} {script}"]), tmp_path, timeout_s=0.1
+        HookConfig(pre_tool_use=[shlex.join([sys.executable, str(script)])]),
+        tmp_path,
+        timeout_s=0.1,
     )
     res = await runner.pre_tool_use(_call(), _inp())
     assert res.deny is False

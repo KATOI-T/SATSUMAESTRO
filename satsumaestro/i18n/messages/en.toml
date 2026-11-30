@@ -456,6 +456,9 @@ stopping_background_tasks = { one = "(Stopping {n} background task)", other = "(
 no_shell = "No shell to run commands was found. For now, commands run in Git Bash from Git for Windows. Install Git for Windows: {url}\nIf you installed it in a non-default place, set {env} (in the environment or .env) to the path of bash.exe (for example C:\\Program Files\\Git\\bin\\bash.exe)."
 shell_not_supported = "{shell} was found, but commands cannot run in it yet (only Git Bash for now). To run commands, install Git for Windows: {url}\nIf you installed it in a non-default place, set {env} (in the environment or .env) to the path of bash.exe."
 git_bash_rejected = "{path} in {env} cannot be used: it is not bin\\bash.exe in a Git for Windows install, or the file does not exist. Set it to the full path of that bash.exe (for example C:\\Program Files\\Git\\bin\\bash.exe)."
+hooks_run_in = "{count} hook(s) (run in {shell})"
+hooks_cannot_run = "{count} hook(s) are set, but there is no shell to run them. The hooks do not run and are skipped. See the shell row of satsumaestro doctor."
+hooks_block_tools = "{count} hook(s) are set, but there is no shell to run them. A PreToolUse hook cannot run, so every tool call is denied. See the shell row of satsumaestro doctor."
 
 [cli.tool_display]
 the_agent_s_state_folder = "The agent's state folder is hidden (only the plan file is allowed)"

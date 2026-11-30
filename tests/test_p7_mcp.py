@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -203,7 +204,9 @@ async def test_hook_path_is_shared(tmp_path: Path) -> None:
     try:
         reg = default_registry()
         register_mcp_tools(reg, mgr)
-        hooks = HookRunner(HookConfig(pre_tool_use=[f"{sys.executable} {hook}"]), tmp_path)
+        hooks = HookRunner(
+            HookConfig(pre_tool_use=[shlex.join([sys.executable, str(hook)])]), tmp_path
+        )
         provider = SequencedMockProvider(
             [
                 [ToolUse(id="m1", name="mcp__mock__echo", input={"text": "x"}), MessageStop()],

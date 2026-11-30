@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Literal
 
 from satsumaestro.config.models import SandboxConfig
+from satsumaestro.osdep.host import current_host
 from satsumaestro.osdep.proctext import child_env
 from satsumaestro.security.secret_env import strip_secret_env
 
@@ -84,12 +85,25 @@ def bash_environment(
         allow_list=isolation.env_mode == "allow-list",
     )
     if isolation.isolate_network:
-        env.update(dict.fromkeys(_PROXY_VARS, _DEAD_END_PROXY))
-        for name in _NO_PROXY_VARS:
-            env.pop(name, None)
+        if current_host().is_windows:
+            env = _dead_end_proxies_on_windows(env)
+        else:
+            env.update(dict.fromkeys(_PROXY_VARS, _DEAD_END_PROXY))
+            for name in _NO_PROXY_VARS:
+                env.pop(name, None)
     env[FS_MODE_VAR] = isolation.filesystem_mode.value
     env[FS_MOUNTS_VAR] = os.pathsep.join(str(p) for p in mounts)
     return child_env(env)
+
+
+def _dead_end_proxies_on_windows(env: Mapping[str, str]) -> dict[str, str]:
+    """どの書き方のプロキシの名前も外し、小文字の名前だけで行き止まりの先を入れる。"""
+    # 大小違いの 2 つは子で 1 つにまとまり、どちらが残るか決まらない
+    # curl は http の宛先には小文字だけを読む
+    drop = {name.lower() for name in (*_PROXY_VARS, *_NO_PROXY_VARS)}
+    out = {k: v for k, v in env.items() if k.lower() not in drop}
+    out.update({name.lower(): _DEAD_END_PROXY for name in _PROXY_VARS})
+    return out
 
 
 def child_environment(

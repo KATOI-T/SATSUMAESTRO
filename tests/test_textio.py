@@ -414,8 +414,10 @@ def test_console_codepage_falls_back_to_the_locale_off_windows() -> None:
     assert console_codepage() == locale.getencoding()
 
 
-def _fake_console(monkeypatch: pytest.MonkeyPatch, codepage: int) -> None:
-    windll = SimpleNamespace(kernel32=SimpleNamespace(GetConsoleOutputCP=lambda: codepage))
+def _fake_console(monkeypatch: pytest.MonkeyPatch, codepage: int, oem: int = 20127) -> None:
+    # 0 はコンソールが無いとき（OEM のコードページで読む。20127 は Python に無い）
+    kernel32 = SimpleNamespace(GetConsoleOutputCP=lambda: codepage, GetOEMCP=lambda: oem)
+    windll = SimpleNamespace(kernel32=kernel32)
     monkeypatch.setattr(proctext.ctypes, "windll", windll, raising=False)
 
 

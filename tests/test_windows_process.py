@@ -1,0 +1,696 @@
+"""Windows で bash とフックを Git Bash で動かし、子孫ごと止める（実機だけの試験は on_windows）。"""
+
+from __future__ import annotations
+
+import asyncio
+import ctypes
+import os
+import shlex
+import sys
+from collections.abc import Awaitable, Callable
+from pathlib import Path
+from types import SimpleNamespace
+from typing import cast
+
+import pytest
+
+from satsumaestro.config.models import HookConfig
+from satsumaestro.engine.events import ToolUse
+from satsumaestro.hooks.runner import HookRunner
+from satsumaestro.osdep import _win_process as win_process
+from satsumaestro.osdep import process as process_mod
+from satsumaestro.osdep import proctext as proctext_mod
+from satsumaestro.osdep import shell as shell_mod
+from satsumaestro.osdep.host import Host
+from satsumaestro.osdep.process import (
+    CREATE_NEW_PROCESS_GROUP,
+    CREATE_NO_WINDOW,
+    adopt,
+    isolate_kwargs,
+    kill_tree,
+    terminate_tree,
+)
+from satsumaestro.osdep.proctext import console_codepage, has_console, readable_length, tail_start
+from satsumaestro.osdep.shell import (
+    COMMAND_ENV,
+    GIT_BASH_ENV,
+    GitBashLookup,
+    ShellNotFoundError,
+    WindowsShellLookup,
+    current_shell,
+    git_bash_shell,
+)
+from satsumaestro.security import sandbox as sandbox_mod
+from satsumaestro.security.sandbox import Isolation, bash_environment
+from satsumaestro.security.secret_env import strip_secret_env
+from satsumaestro.tools.base import ToolContext, ToolResult
+from satsumaestro.tools.builtins.bash import Bash
+from satsumaestro.util.proc import BackgroundProcessRegistry
+
+WINDOWS = Host("windows", "AMD64")
+POSIX = Host("posix", "arm64")
+GIT = r"C:\Program Files\Git"
+
+on_windows = pytest.mark.skipif(os.name != "nt", reason="Windows の実機だけ")
+
+
+# ── Windows で使うシェル ──
+
+
+@pytest.fixture
+def no_cached_shell(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(shell_mod, "_found_git_bash", {})
+
+
+@pytest.mark.usefixtures("no_cached_shell")
+def test_windows_runs_commands_in_the_git_bash_it_found(monkeypatch: pytest.MonkeyPatch) -> None:
+    bash = GIT + r"\bin\bash.exe"
+    monkeypatch.setattr(shell_mod, "find_git_bash", lambda *a, **k: GitBashLookup(bash, "path"))
+    monkeypatch.setattr(shell_mod.os.path, "isfile", lambda p: p == bash)
+    shell = current_shell(WINDOWS)
+    assert shell == git_bash_shell(bash)
+    assert (shell.name, shell.dialect) == ("Git Bash", "posix")
+    argv, env = shell.launch("echo hi", {"PATH": "x"})
+    assert argv == [bash, "--posix", "-c", shell_mod._RUN_COMMAND_ENV]
+    assert env == {"PATH": "x", COMMAND_ENV: "echo hi"}
+
+
+@pytest.mark.parametrize("command", [r"echo \\\| echo PWNED", "printf '%s' 日本語", ""])
+def test_git_bash_gets_the_command_through_the_environment(command: str) -> None:
+    # 引数は本文によらず同じ固定の文。前からある同じ名前（大小違い）の値は残さない
+    base = {"PATH": "x", "satsuma_bash_command": "stale"}
+    argv, env = git_bash_shell(GIT + r"\bin\bash.exe").launch(command, base)
+    assert argv[1:] == ["--posix", "-c", shell_mod._RUN_COMMAND_ENV]
+    assert env == {"PATH": "x", COMMAND_ENV: command}
+    assert base == {"PATH": "x", "satsuma_bash_command": "stale"}
+
+
+@pytest.mark.usefixtures("no_cached_shell")
+@pytest.mark.parametrize(
+    ("git", "other", "words"),
+    [
+        (GitBashLookup(None, None), WindowsShellLookup(None, None), ["Git Bash was not found"]),
+        (
+            GitBashLookup(None, "env", r"D:\x\bash.exe"),
+            WindowsShellLookup(None, None),
+            [GIT_BASH_ENV, r"D:\x\bash.exe", "not bin\\bash.exe in a Git for Windows install"],
+        ),
+        (
+            GitBashLookup(None, None),
+            WindowsShellLookup("powershell", r"C:\pwsh.exe"),
+            ["found PowerShell", "no Git Bash"],
+        ),
+    ],
+)
+def test_without_git_bash_the_reason_is_told_apart(
+    monkeypatch: pytest.MonkeyPatch,
+    git: GitBashLookup,
+    other: WindowsShellLookup,
+    words: list[str],
+) -> None:
+    # Git Bash が入っているのに「見つからない」と読める文にしない
+    monkeypatch.setattr(shell_mod, "find_git_bash", lambda *a, **k: git)
+    monkeypatch.setattr(shell_mod, "find_windows_shell", lambda *a, **k: other)
+    with pytest.raises(ShellNotFoundError) as caught:
+        current_shell(WINDOWS)
+    assert all(word in str(caught.value) for word in words), str(caught.value)
+
+
+# ── 増分読みの持ち越し（Windows は行ごとに文字コードを決めるので、書きかけの行を切らない） ──
+
+
+def test_windows_keeps_the_unfinished_line_for_the_next_read() -> None:
+    data = "一行目\n二行".encode()
+    assert readable_length(data, finished=False, host=WINDOWS) == len("一行目\n".encode())
+    assert readable_length(data, finished=True, host=WINDOWS) == len(data)
+    assert readable_length(data, finished=False, host=POSIX) == len(data)  # POSIX は今と同じ
+
+
+def test_windows_reads_a_long_line_without_a_break() -> None:
+    progress = b"#" * 5000
+    assert readable_length(progress, finished=False, host=WINDOWS) == len(progress)
+    assert readable_length(b"50%\r60%\r7", finished=False, host=WINDOWS) == len(b"50%\r60%\r")
+
+
+def test_windows_tail_starts_at_a_line() -> None:
+    data = b"aaaa\nbbbb\ncccc\n"
+    assert tail_start(data, 7, WINDOWS) == data.index(b"cccc")
+    assert tail_start(data, 7, POSIX) == len(data) - 7  # POSIX は今と同じ
+    assert tail_start(data, 100, WINDOWS) == 0
+
+
+# ── コンソールの無い親（IDE など）から起こす子 ──
+
+
+def _kernel32(output_cp: int, oem_cp: int) -> SimpleNamespace:
+    kernel32 = SimpleNamespace(GetConsoleOutputCP=lambda: output_cp, GetOEMCP=lambda: oem_cp)
+    return SimpleNamespace(windll=SimpleNamespace(kernel32=kernel32))
+
+
+@pytest.mark.parametrize(("output_cp", "expected"), [(65001, "cp65001"), (0, "cp932")])
+def test_child_output_is_read_in_the_oem_codepage_without_a_console(
+    monkeypatch: pytest.MonkeyPatch, output_cp: int, expected: str
+) -> None:
+    # コンソールが無ければ出力のコードページは 0。子は新しいコンソールで OEM のコードページで書く
+    monkeypatch.setattr(proctext_mod, "ctypes", _kernel32(output_cp, 932))
+    assert console_codepage() == expected
+    assert has_console() is bool(output_cp)
+
+
+def test_has_console_is_true_off_windows(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(proctext_mod, "ctypes", SimpleNamespace())
+    assert has_console()
+
+
+@pytest.mark.parametrize(
+    ("console", "flags"),
+    [
+        (True, CREATE_NEW_PROCESS_GROUP),
+        (False, CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW),
+    ],
+)
+def test_children_open_no_window_without_a_console(
+    monkeypatch: pytest.MonkeyPatch, console: bool, flags: int
+) -> None:
+    monkeypatch.setattr(process_mod, "has_console", lambda: console)
+    assert isolate_kwargs(WINDOWS) == {"creationflags": flags}
+    assert isolate_kwargs(POSIX) == {"start_new_session": True}  # POSIX は今と同じ
+
+
+# ── 子の環境（Windows は名前の大小を区別しない） ──
+
+
+def test_windows_strips_secrets_whatever_the_case() -> None:
+    env = {"openai_api_key": "k", "My_Api_Key": "s", "Path": "x", "FOO": "y"}
+    assert strip_secret_env(env, host=WINDOWS) == {"Path": "x", "FOO": "y"}
+    # POSIX は書いたとおりの名前で照らす（今と同じ）
+    assert strip_secret_env(env, host=POSIX) == env
+
+
+def test_windows_allow_list_keeps_what_windows_programs_need() -> None:
+    env = {
+        "Path": "x",
+        "SystemRoot": r"C:\Windows",
+        "ProgramFiles": r"C:\Program Files",
+        "ProgramFiles(x86)": r"C:\Program Files (x86)",
+        "CommonProgramW6432": r"C:\Program Files\Common Files",
+        "USERNAME": "me",
+        "HomeDrive": "C:",
+        "MyToken": "t",
+    }
+    kept = strip_secret_env(env, allow_list=True, keep=("mytoken",), host=WINDOWS)
+    assert kept == env
+    dropped = strip_secret_env(env, allow_list=True, host=WINDOWS)
+    assert set(dropped) == set(env) - {"MyToken"}
+    # 本文を渡す変数は許可リストの後に足すので、外れない
+    _, child = git_bash_shell(GIT + r"\bin\bash.exe").launch("echo hi", dropped)
+    assert child[COMMAND_ENV] == "echo hi"
+    # POSIX の許可リストは今と同じ
+    assert set(strip_secret_env(env, allow_list=True, host=POSIX)) == set()
+
+
+def test_windows_network_isolation_leaves_one_proxy_name_each(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 大小違いの 2 つは子で 1 つにまとまり、どちらが残るか決まらないので、小文字の名前だけにする
+    monkeypatch.setattr(sandbox_mod, "current_host", lambda: WINDOWS)
+    base = {"HTTPS_PROXY": "http://corp:8080", "No_Proxy": "localhost", "Path": "x"}
+    env = bash_environment(base, isolation=Isolation(isolate_network=True))
+    proxies = {k: v for k, v in env.items() if "proxy" in k.lower()}
+    assert proxies == {
+        "http_proxy": "http://127.0.0.1:9",
+        "https_proxy": "http://127.0.0.1:9",
+        "all_proxy": "http://127.0.0.1:9",
+    }
+    assert env["Path"] == "x"
+
+
+# ── Job を終わらせた後の待ち（Win32 は偽物に差し替える） ──
+
+
+async def test_posix_adopt_does_nothing() -> None:
+    adopt(object(), POSIX)  # type: ignore[arg-type]
+
+
+class _FakeKernel:
+    """Job の作成・終了と、待ち・閉じるの呼び出しを順に記録する（問い合わせは失敗させる）。"""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, int]] = []
+
+    def made(self, name: str) -> list[int]:
+        return [handle for call, handle in self.calls if call == name]
+
+    def CreateJobObjectW(self, attributes: object, name: object) -> int:
+        handle = 1000 + len(self.made("create"))
+        self.calls.append(("create", handle))
+        return handle
+
+    def SetInformationJobObject(self, *args: object) -> int:
+        return 1
+
+    def QueryInformationJobObject(self, *args: object) -> int:
+        return 0
+
+    def OpenProcess(self, access: int, inherit: int, pid: int) -> int:
+        return 1
+
+    def AssignProcessToJobObject(self, job: int, process: int) -> int:
+        return 1
+
+    def TerminateJobObject(self, job: int, code: int) -> int:
+        self.calls.append(("terminate", job))
+        return 1
+
+    def WaitForSingleObject(self, handle: int, ms: int) -> int:
+        self.calls.append(("wait", handle))
+        self.waited_ms = ms
+        return 0
+
+    def CloseHandle(self, handle: int) -> int:
+        self.calls.append(("close", handle))
+        return 1
+
+
+def test_ending_a_job_waits_for_the_processes_in_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Job の中の数は、ハンドルを閉じ終わる前に減る。終わらせる前に掴んだプロセスの終わりを待つ
+    kernel = _FakeKernel()
+    monkeypatch.setattr(win_process, "_k32", lambda: kernel)
+    monkeypatch.setattr(win_process, "_open_members", lambda k, job: [11, 12])
+    job = win_process.Job(7)
+    monkeypatch.setattr(win_process, "_open", [job])
+    assert win_process.terminate(job)
+    assert kernel.calls == [
+        ("terminate", 7),
+        ("wait", 11),
+        ("wait", 12),
+        ("close", 11),
+        ("close", 12),
+        ("close", 7),
+    ]
+    assert 0 < kernel.waited_ms <= win_process._STOP_WAIT_S * 1000
+    assert not win_process.terminate(job)  # 2 度目は閉じた後
+
+
+def test_ending_a_job_does_not_wait_past_the_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    kernel = _FakeKernel()
+    monkeypatch.setattr(win_process, "_k32", lambda: kernel)
+    monkeypatch.setattr(win_process, "_open_members", lambda k, job: [11])
+    job = win_process.Job(7)
+    monkeypatch.setattr(win_process, "_open", [job])
+    monkeypatch.setattr(win_process, "_STOP_WAIT_S", 0)
+    assert win_process.terminate(job)
+    assert kernel.waited_ms == 0
+
+
+class _EmptyJobsKernel(_FakeKernel):
+    """Job への問い合わせに、中に動いているプロセスが無いと答える。"""
+
+    def QueryInformationJobObject(self, *args: object) -> int:
+        return 1
+
+
+def test_a_job_closed_as_empty_is_not_ended_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    # 閉じた Job のハンドルの値は、別の物に使い回され得る。閉じた後は触らない
+    kernel = _EmptyJobsKernel()
+    monkeypatch.setattr(win_process, "_k32", lambda: kernel)
+    monkeypatch.setattr(win_process, "_open", [])
+    job = win_process.adopt(100)
+    win_process.adopt(200)  # 次に入れるとき、空の Job を閉じる
+    assert job is not None and job.closed
+    assert ("close", job.handle) in kernel.calls
+    assert not win_process.terminate(job)
+    assert kernel.made("terminate") == []
+
+
+class _Child:
+    """pid と終了コードだけを持つ子。"""
+
+    def __init__(self, pid: int) -> None:
+        self.pid = pid
+        self.returncode: int | None = None
+
+    def kill(self) -> None:
+        pass
+
+    async def wait(self) -> int:
+        return 0
+
+
+_Stop = Callable[[asyncio.subprocess.Process], Awaitable[None]]
+
+
+@pytest.fixture
+def taskkilled(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """taskkill を送った pid（実際には送らない）。"""
+    sent: list[int] = []
+
+    async def taskkill(pid: int) -> None:
+        sent.append(pid)
+
+    monkeypatch.setattr(process_mod, "_taskkill_tree", taskkill)
+    return sent
+
+
+@pytest.mark.parametrize(
+    "stop",
+    [lambda p: kill_tree(p, WINDOWS), lambda p: terminate_tree(p, grace_s=60, host=WINDOWS)],
+    ids=["kill_tree", "terminate_tree"],
+)
+async def test_stopping_an_exited_child_leaves_the_next_childs_job_alone(
+    monkeypatch: pytest.MonkeyPatch, taskkilled: list[int], stop: _Stop
+) -> None:
+    # 終わった子の pid は、次の子にすぐ使い回される。止めるのは、その子を入れた Job だけ
+    kernel = _FakeKernel()
+    monkeypatch.setattr(win_process, "_k32", lambda: kernel)
+    monkeypatch.setattr(win_process, "_open", [])
+    first, second = _Child(100), _Child(100)
+    adopt(cast(asyncio.subprocess.Process, first), WINDOWS)
+    first.returncode = 0
+    adopt(cast(asyncio.subprocess.Process, second), WINDOWS)
+    first_job, second_job = kernel.made("create")
+
+    # 終わった子でも、その子の Job に残った孫は止める。pid に送る taskkill は飛ばす
+    await stop(cast(asyncio.subprocess.Process, first))
+    assert kernel.made("terminate") == [first_job]
+    assert taskkilled == []
+
+    await stop(cast(asyncio.subprocess.Process, second))
+    assert kernel.made("terminate") == [first_job, second_job]
+    assert taskkilled == [100]
+
+
+class _Reaped(_Child):
+    """回収（``wait``）されたかを覚える子。"""
+
+    reaped = False
+
+    async def wait(self) -> int:
+        self.reaped = True
+        return 0
+
+
+@pytest.mark.parametrize("error", [asyncio.CancelledError, RuntimeError])
+async def test_the_child_is_reaped_even_if_ending_its_job_breaks_off(
+    monkeypatch: pytest.MonkeyPatch, taskkilled: list[int], error: type[BaseException]
+) -> None:
+    # Job を終わらせる待ちの途中で取り消されても、終了中の実行器で落ちても、子は回収する
+    kernel = _FakeKernel()
+    monkeypatch.setattr(win_process, "_k32", lambda: kernel)
+    monkeypatch.setattr(win_process, "_open", [])
+    child = _Reaped(100)
+    adopt(cast(asyncio.subprocess.Process, child), WINDOWS)
+
+    async def broken(*args: object, **kwargs: object) -> None:
+        raise error
+
+    monkeypatch.setattr(process_mod.asyncio, "to_thread", broken)
+    if error is asyncio.CancelledError:
+        with pytest.raises(asyncio.CancelledError):
+            await kill_tree(cast(asyncio.subprocess.Process, child), WINDOWS)
+    else:
+        await kill_tree(cast(asyncio.subprocess.Process, child), WINDOWS)
+    assert child.reaped
+
+
+class _NoJobsKernel(_FakeKernel):
+    """Job を作れない。"""
+
+    def CreateJobObjectW(self, attributes: object, name: object) -> int:
+        return 0
+
+
+async def test_a_child_left_out_of_a_job_is_stopped_by_taskkill(
+    monkeypatch: pytest.MonkeyPatch, taskkilled: list[int]
+) -> None:
+    kernel = _NoJobsKernel()
+    monkeypatch.setattr(win_process, "_k32", lambda: kernel)
+    monkeypatch.setattr(win_process, "_open", [])
+    assert win_process.adopt(100) is None
+    child = cast(asyncio.subprocess.Process, _Child(100))
+    adopt(child, WINDOWS)
+    await kill_tree(child, WINDOWS)
+    assert taskkilled == [100]
+    assert kernel.made("terminate") == []
+
+
+# ── フックを動かすシェルが無いとき ──
+
+
+def test_hooks_without_a_shell_are_reported(monkeypatch: pytest.MonkeyPatch) -> None:
+    from satsumaestro.cli import startup
+    from satsumaestro.i18n.text import pinned_ui_language
+
+    monkeypatch.setattr(shell_mod, "current_host", lambda: WINDOWS)
+    monkeypatch.setattr(shell_mod, "_git_bash", lambda: GitBashLookup(None, None))
+    monkeypatch.setattr(
+        shell_mod, "find_windows_shell", lambda *a, **k: WindowsShellLookup(None, None)
+    )
+    pre = HookConfig(pre_tool_use=["guard"], post_tool_use=["lint"])
+    post = HookConfig(post_tool_use=["lint"])
+    with pinned_ui_language("en"):
+        # PreToolUse のフックがあれば、ツールの呼び出しがすべて拒否されることを知らせる
+        status, detail = startup.hooks_row(pre)
+        assert status == "ERROR" and "2 hook(s)" in detail and "every tool call is denied" in detail
+        assert startup.hooks_warning(pre) == detail
+        # post 系だけなら、素通りすることを知らせる
+        status, detail = startup.hooks_row(post)
+        assert status == "ERROR" and "skipped" in detail and "denied" not in detail
+        assert startup.hooks_warning(post) == detail
+        assert startup.hooks_row(HookConfig())[0] == "-"
+        assert startup.hooks_warning(HookConfig()) is None
+
+
+def test_hooks_with_a_shell_name_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    from satsumaestro.cli import startup
+    from satsumaestro.i18n.text import pinned_ui_language
+
+    monkeypatch.setattr(shell_mod, "current_host", lambda: POSIX)
+    hooks = HookConfig(post_tool_use_failure=["notify"])
+    with pinned_ui_language("en"):
+        assert startup.hooks_row(hooks) == ("ok", "1 hook(s) (run in sh)")
+        assert startup.hooks_warning(hooks) is None
+
+
+# ── Windows の実機 ──
+
+
+def _alive(pid: int) -> bool:
+    kernel32 = ctypes.WinDLL("kernel32")  # type: ignore[attr-defined]
+    kernel32.OpenProcess.restype = ctypes.c_void_p
+    kernel32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+    kernel32.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    handle = kernel32.OpenProcess(0x1000, 0, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return False
+    code = ctypes.c_uint32()
+    kernel32.GetExitCodeProcess(handle, ctypes.byref(code))
+    kernel32.CloseHandle(handle)
+    return code.value == 259  # STILL_ACTIVE
+
+
+def _sleeper_code(pid_file: Path) -> str:
+    """自分の pid を書いて 100 秒眠る Python のコード（パスは逃がさずに済む ``/`` 区切り）。"""
+    target = pid_file.as_posix()
+    return f"import os,time;open({target!r},'w').write(str(os.getpid()));time.sleep(100)"
+
+
+def _sleeper(pid_file: Path) -> str:
+    """:func:`_sleeper_code` の Python（孫）を起こす bash の語。"""
+    return f"{shlex.quote(sys.executable)} -c {shlex.quote(_sleeper_code(pid_file))}"
+
+
+async def _pid_from(pid_file: Path) -> int:
+    for _ in range(200):
+        if pid_file.exists() and pid_file.read_text():
+            return int(pid_file.read_text())
+        await asyncio.sleep(0.05)
+    raise AssertionError("the grandchild did not start")
+
+
+async def _gone(pid: int) -> bool:
+    for _ in range(100):
+        if not _alive(pid):
+            return True
+        await asyncio.sleep(0.05)
+    return False
+
+
+@on_windows
+async def test_bash_runs_in_git_bash(tool_ctx: ToolContext) -> None:
+    res = await Bash().run(
+        Bash.Input(command="echo 日本語; uname -s; ls --version | head -1"), tool_ctx
+    )
+    assert not res.is_error, res.output
+    lines = res.output.splitlines()
+    assert lines[0] == "日本語"
+    assert lines[1].startswith(("MINGW", "MSYS"))
+    assert "coreutils" in lines[2]
+
+
+@on_windows
+async def test_bash_runs_git(tool_ctx: ToolContext) -> None:
+    res = await Bash().run(Bash.Input(command="git --version"), tool_ctx)
+    assert not res.is_error and res.output.startswith("git version"), res.output
+
+
+@on_windows
+async def test_timeout_stops_the_grandchildren(tool_ctx: ToolContext) -> None:
+    pid_file = tool_ctx.workspace_root / "pid.txt"
+    command = f"{_sleeper(pid_file)} & sleep 100"
+    res = await Bash().run(Bash.Input(command=command, timeout_s=3), tool_ctx)
+    assert res.is_error and "timeout" in res.output
+    assert await _gone(await _pid_from(pid_file))
+
+
+@on_windows
+async def test_timeout_stops_a_grandchild_whose_parent_already_exited(
+    tool_ctx: ToolContext,
+) -> None:
+    # (cmd &) の孫は、親の subshell が先に終わる。taskkill /T では辿れず、Job で止める
+    pid_file = tool_ctx.workspace_root / "pid.txt"
+    command = f"({_sleeper(pid_file)} &); sleep 100"
+    res = await Bash().run(Bash.Input(command=command, timeout_s=3), tool_ctx)
+    assert res.is_error
+    assert await _gone(await _pid_from(pid_file))
+
+
+@on_windows
+async def test_cancel_stops_the_grandchildren(tool_ctx: ToolContext) -> None:
+    # REPL の Ctrl+C はターンを取り消し、取り消しの後始末が子孫を止める
+    pid_file = tool_ctx.workspace_root / "pid.txt"
+    run = asyncio.create_task(Bash().run(Bash.Input(command=_sleeper(pid_file)), tool_ctx))
+    pid = await _pid_from(pid_file)
+    run.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await run
+    assert await _gone(pid)
+
+
+@on_windows
+async def test_stopping_an_exited_child_stops_only_its_own_grandchildren(tmp_path: Path) -> None:
+    pid_file = tmp_path / "pid.txt"
+    # 孫は Job に入れた後に起こす（入れる前に生まれた孫は Job に入らない）
+    spawn = (
+        "import subprocess,sys;sys.stdin.readline();"
+        f"subprocess.Popen([sys.executable,'-c',{_sleeper_code(pid_file)!r}])"
+    )
+    first = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-c",
+        spawn,
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.DEVNULL,
+        **isolate_kwargs(WINDOWS),
+    )
+    adopt(first, WINDOWS)
+    assert first.stdin is not None
+    first.stdin.write(b"\n")
+    first.stdin.close()
+    await first.wait()
+    left = await _pid_from(pid_file)
+    other = await asyncio.create_subprocess_exec(
+        sys.executable, "-c", "import time;time.sleep(100)", **isolate_kwargs(WINDOWS)
+    )
+    adopt(other, WINDOWS)
+    try:
+        assert _alive(left)
+        await kill_tree(first, WINDOWS)
+        assert await _gone(left)
+        assert other.returncode is None and _alive(other.pid)
+    finally:
+        await kill_tree(other, WINDOWS)
+
+
+@on_windows
+async def test_closing_the_background_registry_stops_the_grandchildren(tmp_path: Path) -> None:
+    registry = BackgroundProcessRegistry(tmp_path / "logs")
+    pid_file = tmp_path / "pid.txt"
+    task = await registry.spawn(_sleeper(pid_file), cwd=tmp_path, env=dict(os.environ))
+    pid = await _pid_from(pid_file)
+    assert task.running
+    await registry.aclose()
+    assert await _gone(pid)
+
+
+@on_windows
+async def test_closing_the_background_registry_removes_the_logs(tmp_path: Path) -> None:
+    # 子孫がログを掴んだまま片付けると、消せずに残る（片付けは失敗を黙って飛ばす）
+    registry = BackgroundProcessRegistry(tmp_path / "logs")
+    await registry.spawn("sleep 30; echo done", cwd=tmp_path, env=dict(os.environ))
+    await asyncio.sleep(0.3)
+    await registry.aclose()
+    assert not (tmp_path / "logs").exists()
+
+
+@on_windows
+async def test_background_output_is_read_line_by_line(tmp_path: Path) -> None:
+    registry = BackgroundProcessRegistry(tmp_path / "logs")
+    task = await registry.spawn(
+        "printf '一行目\\n二行'; sleep 2; printf '目\\n'", cwd=tmp_path, env=dict(os.environ)
+    )
+    for _ in range(100):
+        if task.log_path.stat().st_size >= len("一行目\n二行".encode()):
+            break
+        await asyncio.sleep(0.05)
+    first = registry.read_new_output(task)
+    await task.proc.wait()
+    second = registry.read_new_output(task)
+    assert (first, second) == ("一行目\n", "二行目\n")
+    await registry.aclose()
+
+
+# 検査が読んだ文のとおりに Git Bash が動くこと。逆斜線の数が変わると、検査の読んだ文には無い
+# コマンドが動く（2 つ目は、echo 1 つのはずが後ろの echo PWNED まで動く）
+_AS_WRITTEN = [
+    (r"printf '%s\n' 'a\\b'", r"a\\b"),
+    (r"echo \\\| echo PWNED", r"\| echo PWNED"),
+    (r"printf '%s\n' a\\\\b", r"a\\b"),
+]
+
+
+@on_windows
+@pytest.mark.parametrize(("command", "expected"), _AS_WRITTEN)
+async def test_bash_runs_the_command_as_written(
+    tool_ctx: ToolContext, command: str, expected: str
+) -> None:
+    res = await Bash().run(Bash.Input(command=command), tool_ctx)
+    assert not res.is_error, res.output
+    assert res.output.splitlines() == [expected]
+
+
+@on_windows
+async def test_background_runs_the_command_as_written(tmp_path: Path) -> None:
+    registry = BackgroundProcessRegistry(tmp_path / "logs")
+    task = await registry.spawn(r"echo \\\| echo PWNED", cwd=tmp_path, env=dict(os.environ))
+    await task.proc.wait()
+    assert registry.read_new_output(task).splitlines() == [r"\| echo PWNED"]
+    await registry.aclose()
+
+
+@on_windows
+async def test_hooks_run_the_command_as_written(tmp_path: Path) -> None:
+    runner = HookRunner(HookConfig(post_tool_use=[r"printf '%s' 'a\\b' > out.txt"]), tmp_path)
+    await runner.post_tool_use(ToolUse(id="1", name="bash", input={}), ToolResult(output="ok"))
+    assert (tmp_path / "out.txt").read_text(encoding="utf-8") == r"a\\b"
+
+
+@on_windows
+async def test_a_child_left_in_the_background_survives_a_normal_end(tool_ctx: ToolContext) -> None:
+    # POSIX の前景と同じく、正常に終わったコマンドが cmd & で残した子は止めない
+    # （Job は空になるまで閉じない。SATSUMAESTRO が終わるとハンドルが閉じて止まる）
+    pid_file = tool_ctx.workspace_root / "pid.txt"
+    res = await Bash().run(
+        Bash.Input(command=f"{_sleeper(pid_file)} >/dev/null 2>&1 &", timeout_s=30), tool_ctx
+    )
+    assert not res.is_error, res.output
+    pid = await _pid_from(pid_file)
+    try:
+        await asyncio.sleep(0.5)
+        # 次の子を起こしても（空の Job を片付ける時）、残した子は止まらない
+        await Bash().run(Bash.Input(command="true"), tool_ctx)
+        assert _alive(pid)
+    finally:
+        os.kill(pid, 9)  # Windows の os.kill は TerminateProcess

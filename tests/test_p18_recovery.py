@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import shlex
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -243,7 +244,7 @@ def _failure_hook_cmd(tmp_path: Path, name: str, *, exit_code: int = 0) -> tuple
         body += f"sys.exit({exit_code})\n"
     path = tmp_path / f"{name}.py"
     path.write_text(body, encoding="utf-8")
-    return f"{sys.executable} {path}", marker
+    return shlex.join([sys.executable, str(path)]), marker
 
 
 async def test_post_tool_use_failure_fires_only_on_error(tmp_path: Path) -> None:

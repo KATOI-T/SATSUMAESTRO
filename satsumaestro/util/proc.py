@@ -7,8 +7,8 @@ import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from satsumaestro.osdep.process import isolate_kwargs, terminate_tree
-from satsumaestro.osdep.proctext import decode_output
+from satsumaestro.osdep.process import adopt, isolate_kwargs, terminate_tree
+from satsumaestro.osdep.proctext import decode_output, readable_length, tail_start
 from satsumaestro.osdep.shell import current_shell
 
 BACKGROUND_TERMINATE_GRACE_S = 2.0
@@ -53,15 +53,17 @@ class BackgroundProcessRegistry:
         self._log_dir.mkdir(parents=True, exist_ok=True)
         log_path = self._log_dir / f"{task_id}.log"
         with log_path.open("wb") as fh:
+            argv, shell_env = current_shell().launch(command, env)
             proc = await asyncio.create_subprocess_exec(
-                *current_shell().argv(command),
+                *argv,
                 cwd=cwd,
-                env=env,
+                env=shell_env,
                 stdin=asyncio.subprocess.DEVNULL,
                 stdout=fh,
                 stderr=asyncio.subprocess.STDOUT,
                 **isolate_kwargs(),
             )
+            adopt(proc)  # Windows: 子ごとの Job に入れる
         task = BackgroundTask(task_id=task_id, command=command, proc=proc, log_path=log_path)
         task.waiter = asyncio.create_task(proc.wait())
         self._tasks[task_id] = task
@@ -81,12 +83,13 @@ class BackgroundProcessRegistry:
                 data = fh.read()
         except OSError:
             return ""
+        data = data[: readable_length(data, finished=not task.running)]
         task.read_offset += len(data)
         if len(data) <= UNREAD_TAIL_BYTES:
             return decode_output(data)
-        omitted = len(data) - UNREAD_TAIL_BYTES
-        tail = decode_output(data[-UNREAD_TAIL_BYTES:])
-        return f"[... {omitted} bytes of earlier unread output omitted ...]\n{tail}"
+        start = tail_start(data, UNREAD_TAIL_BYTES)
+        tail = decode_output(data[start:])
+        return f"[... {start} bytes of earlier unread output omitted ...]\n{tail}"
 
     def take_completed_unnotified(self) -> list[BackgroundTask]:
         """未通知のまま終了したタスクを返し、通知済みへマークする（1 回制御）。"""

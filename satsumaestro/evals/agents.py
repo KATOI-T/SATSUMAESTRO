@@ -23,7 +23,7 @@ from satsumaestro.i18n.state import LanguageState
 from satsumaestro.i18n.text import ui
 from satsumaestro.orchestration.hook import DecompositionCoordinator
 from satsumaestro.orchestration.runner import Orchestrator
-from satsumaestro.osdep.process import isolate_kwargs, kill_tree
+from satsumaestro.osdep.process import adopt, isolate_kwargs, kill_tree
 from satsumaestro.osdep.proctext import decode_output
 from satsumaestro.prompt.builder import SystemPromptBuilder, format_tool_catalog
 from satsumaestro.prompt.instructions import instruction_tokens
@@ -446,6 +446,7 @@ class CliAgent:
                 stderr=asyncio.subprocess.PIPE,
                 **isolate_kwargs(),
             )
+            adopt(proc)  # Windows: 子ごとの Job に入れる
         except OSError as e:
             raise EvalAgentError(
                 ui("evals.agents.agent_cannot_start", name=self._name, error=e)

@@ -3,23 +3,37 @@
 from __future__ import annotations
 
 import asyncio
+import importlib
 import ntpath
 import os
 import signal
+import weakref
 from collections.abc import Mapping
 from pathlib import PureWindowsPath
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from satsumaestro.osdep.host import Host, current_host
+from satsumaestro.osdep.proctext import has_console
+
+if TYPE_CHECKING:
+    from satsumaestro.osdep._win_process import Job
 
 CREATE_NEW_PROCESS_GROUP = 0x00000200
+CREATE_NO_WINDOW = 0x08000000
 _DEFAULT_PATHEXT = ".COM;.EXE;.BAT;.CMD"
+# .BAT・.CMD は CreateProcess が cmd.exe 経由で動かし、引数の引用が安全でない
+_DIRECT_EXTS = (".com", ".exe")
+_TASKKILL_TIMEOUT_S = 10.0
+# 子 → その子を入れた Job。pid は子が終わると使い回されるので、子の Process の物で引く
+_jobs: weakref.WeakKeyDictionary[asyncio.subprocess.Process, Job] = weakref.WeakKeyDictionary()
 
 
 def isolate_kwargs(host: Host | None = None) -> dict[str, Any]:
     """子を親から切り離して起こす引数（:func:`kill_tree` の前提）。"""
     if (host or current_host()).is_windows:
-        return {"creationflags": CREATE_NEW_PROCESS_GROUP}
+        # コンソールの無い親（IDE など）からは、子の窓を出さない
+        flags = CREATE_NEW_PROCESS_GROUP | (0 if has_console() else CREATE_NO_WINDOW)
+        return {"creationflags": flags}
     return {"start_new_session": True}
 
 
@@ -29,10 +43,27 @@ def foreground_kwargs(host: Host | None = None) -> dict[str, Any]:
     return isolate_kwargs(host) if host.is_windows else {}
 
 
+def adopt(proc: asyncio.subprocess.Process, host: Host | None = None) -> None:
+    """起こした直後の ``proc`` を子孫ごと止められるようにする（Windows は子ごとの Job へ）。"""
+    if not (host or current_host()).is_windows:
+        return
+    try:
+        job = _win().adopt(proc.pid)
+    except OSError:
+        return  # Job に入れられなくても、止めるときは taskkill /T で止める
+    if job is not None:
+        _jobs[proc] = job
+
+
+def _win() -> Any:
+    # Windows の実装は別のファイル。POSIX の分岐からは読まない
+    return importlib.import_module("satsumaestro.osdep._win_process")
+
+
 async def kill_tree(proc: asyncio.subprocess.Process, host: Host | None = None) -> None:
     """:func:`isolate_kwargs` で起こした ``proc`` を子孫ごと止め、``wait`` で回収する。"""
     if (host or current_host()).is_windows:
-        await _kill_child(proc)
+        await _kill_tree_windows(proc)
         return
     try:
         os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
@@ -88,6 +119,48 @@ async def _kill_child(proc: asyncio.subprocess.Process) -> None:
     await proc.wait()
 
 
+async def _kill_tree_windows(proc: asyncio.subprocess.Process) -> None:
+    """taskkill /T で子から辿れる子孫を止め、Job ごと終わらせる（親が先に終わった孫も）。"""
+    try:
+        # 終わった子の pid は使い回され得るので、taskkill は子が生きている間だけ
+        if proc.returncode is None:
+            await _taskkill_tree(proc.pid)
+        job = _jobs.pop(proc, None)
+        if job is not None:
+            # 中が終わり切るまで待つので別のスレッドで（終了中の実行器は RuntimeError）
+            await asyncio.to_thread(_win().terminate, job)
+    except (OSError, RuntimeError):
+        pass
+    finally:
+        await _kill_child(proc)  # 待ちの途中で取り消されても、子は回収する
+
+
+async def _taskkill_tree(pid: int) -> None:
+    """System32 の taskkill で ``/PID pid /T /F`` を送る（失敗は無視する）。"""
+    root = os.environ.get("SystemRoot", "")
+    if not root or not PureWindowsPath(root).is_absolute():
+        return
+    taskkill = ntpath.join(root, "System32", "taskkill.exe")
+    try:
+        killer = await asyncio.create_subprocess_exec(
+            taskkill,
+            "/PID",
+            str(pid),
+            "/T",
+            "/F",
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+    except OSError:
+        return
+    try:
+        await asyncio.wait_for(killer.wait(), timeout=_TASKKILL_TIMEOUT_S)
+    except TimeoutError:
+        killer.kill()
+        await killer.wait()
+
+
 def resolve_executable(
     name: str, host: Host | None = None, environ: Mapping[str, str] | None = None
 ) -> str | None:
@@ -96,7 +169,7 @@ def resolve_executable(
         return name
     env = os.environ if environ is None else environ
     for candidate in path_candidates(name, env.get("PATH", ""), env.get("PATHEXT", "")):
-        if os.path.isfile(candidate):
+        if candidate.lower().endswith(_DIRECT_EXTS) and os.path.isfile(candidate):
             return candidate
     return None
 

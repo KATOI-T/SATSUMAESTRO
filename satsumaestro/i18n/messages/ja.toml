@@ -456,6 +456,9 @@ stopping_background_tasks = "(バックグラウンドタスク {n} 件を停止
 no_shell = "コマンドを動かすシェルが見つかりません。今は Git for Windows の Git Bash でコマンドを動かします。Git for Windows を入れてください: {url}\n既定でない場所に入れたときは、{env}（環境変数か .env）に bash.exe のパス（例: C:\\Program Files\\Git\\bin\\bash.exe）を設定してください。"
 shell_not_supported = "{shell} は見つかりましたが、まだコマンドを渡せません（今は Git Bash だけ）。コマンドを動かすには Git for Windows を入れてください: {url}\n既定でない場所に入れたときは、{env}（環境変数か .env）に bash.exe のパスを設定してください。"
 git_bash_rejected = "{env} の {path} は使えません（Git for Windows の入れ先の bin\\bash.exe でないか、ファイルがありません）。その bash.exe の絶対パス（例: C:\\Program Files\\Git\\bin\\bash.exe）を設定してください。"
+hooks_run_in = "{count} 件（{shell} で動かす）"
+hooks_cannot_run = "フックが {count} 件ありますが、動かすシェルがありません。フックは動かずに飛ばされます。satsumaestro doctor の shell の行を見てください。"
+hooks_block_tools = "フックが {count} 件ありますが、動かすシェルがありません。PreToolUse のフックが動かないので、ツールの呼び出しはすべて拒否されます。satsumaestro doctor の shell の行を見てください。"
 
 [cli.tool_display]
 the_agent_s_state_folder = "エージェントの状態フォルダは見えません（計画ファイルだけ可）"

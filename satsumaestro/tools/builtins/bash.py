@@ -10,7 +10,7 @@ from typing import ClassVar, Literal
 
 from pydantic import BaseModel, Field
 
-from satsumaestro.osdep.process import foreground_kwargs, kill_foreground
+from satsumaestro.osdep.process import adopt, foreground_kwargs, kill_foreground
 from satsumaestro.osdep.proctext import decode_output
 from satsumaestro.osdep.shell import current_shell
 from satsumaestro.security.enforcer import PermissionMode
@@ -246,15 +246,17 @@ class Bash(Tool):
                     f'Read incremental output with bash_output(task_id="{task.task_id}").'
                 )
             )
+        argv, shell_env = current_shell().launch(inp.command, env)
         proc = await asyncio.create_subprocess_exec(
-            *current_shell().argv(inp.command),
+            *argv,
             cwd=ctx.workspace_root,
-            env=env,
+            env=shell_env,
             stdin=DEVNULL,
             stdout=PIPE,
             stderr=STDOUT,
             **foreground_kwargs(),
         )
+        adopt(proc)  # Windows: 子ごとの Job に入れる
         timeout_s = min(inp.timeout_s, MAX_TIMEOUT_S)
         try:
             out, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout_s)

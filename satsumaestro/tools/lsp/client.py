@@ -10,7 +10,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from satsumaestro.osdep.process import isolate_kwargs, kill_tree
+from satsumaestro.osdep.process import adopt, isolate_kwargs, kill_tree
 from satsumaestro.osdep.textio import read_text_file
 from satsumaestro.security.secret_env import strip_secret_env
 from satsumaestro.util.errors import ToolError
@@ -88,6 +88,7 @@ class LspClient:
             stderr=asyncio.subprocess.DEVNULL,
             **isolate_kwargs(),
         )
+        adopt(self._proc)  # Windows: 子ごとの Job に入れる
         self._reader_task = asyncio.create_task(self._read_loop())
         result = await self.request(
             "initialize",

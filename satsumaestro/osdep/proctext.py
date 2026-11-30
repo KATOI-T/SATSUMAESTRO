@@ -28,14 +28,46 @@ def decode_output(data: bytes, host: Host | None = None, codepage: str | None = 
     return "\n".join(lines)
 
 
+# 改行の無い出力（進み具合の表示など）を、これ以上は持ち越さずに読む長さ
+_MAX_HELD_BYTES = 4096
+
+
+def readable_length(data: bytes, *, finished: bool, host: Host | None = None) -> int:
+    """途中の出力の ``data`` のうち、今読んでよいバイト数（残りは次の読みへ持ち越す）。"""
+    if finished or not (host or current_host()).is_windows:
+        return len(data)
+    # Windows は行ごとに文字コードを決めるので、動いている子の書きかけの行は切らない
+    cut = max(data.rfind(b"\n"), data.rfind(b"\r")) + 1
+    if cut == 0 and len(data) > _MAX_HELD_BYTES:
+        return len(data)
+    return cut
+
+
+def tail_start(data: bytes, size: int, host: Host | None = None) -> int:
+    """``data`` の末尾 ``size`` バイトを読むときの読み始め（Windows は次の行の頭へ進める）。"""
+    start = max(len(data) - size, 0)
+    if start == 0 or not (host or current_host()).is_windows:
+        return start
+    cut = data.find(b"\n", start)
+    return cut + 1 if cut != -1 else start
+
+
 def console_codepage() -> str:
-    """コンソールの出力のコードページ。取れないか Python に無い名前なら locale の文字コード。"""
+    """子の出力のコードページ。取れないか Python に無い名前なら locale の文字コード。"""
     windll = getattr(ctypes, "windll", None)
     if windll is not None:
-        name = f"cp{int(windll.kernel32.GetConsoleOutputCP())}"
+        cp = int(windll.kernel32.GetConsoleOutputCP())
+        # コンソールの無い親の子は、新しいコンソールで OEM のコードページで書く
+        name = f"cp{cp or int(windll.kernel32.GetOEMCP())}"
         if _is_codec(name):
             return name
     return locale.getencoding()
+
+
+def has_console() -> bool:
+    """自分にコンソールがあるか（Windows のほかは常に真）。"""
+    windll = getattr(ctypes, "windll", None)
+    return windll is None or bool(windll.kernel32.GetConsoleOutputCP())
 
 
 def _is_codec(name: str) -> bool:

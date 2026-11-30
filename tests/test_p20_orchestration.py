@@ -648,7 +648,6 @@ async def test_child_registry_excludes_orchestration_tools(tmp_path: Path) -> No
     assert child.tool_context.orchestrator is None
 
 
-@pytest.mark.posix_only  # Windows では bash の子がまだ起きず、下の待ちが終わらない
 async def test_bash_cancel_kills_subprocess(
     tool_ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -672,6 +671,7 @@ async def test_bash_cancel_kills_subprocess(
 
 async def test_bash_cancel_after_process_exit_keeps_cancelled() -> None:
     class _ExitedProc:
+        pid = 999_999
         returncode = 0
         waited = False
 

@@ -18,7 +18,12 @@ Dialect = Literal["posix"]
 # Git for Windows を既定でない場所に入れたときに、bash.exe を指す設定
 GIT_BASH_ENV = "SATSUMA_GIT_BASH_PATH"
 GIT_FOR_WINDOWS_URL = "https://git-scm.com/download/win"
+WINDOWS_HOST = Host("windows")
 GitBashSource = Literal["env", "path", "registry", "default"]
+# 引数に載せると、Git Bash がコマンドラインを分け直すときに逆斜線の並びが縮み、長い文は切れる
+COMMAND_ENV = "SATSUMA_BASH_COMMAND"
+# 本文を位置引数に移して変数を消してから動かす。外側は --posix で BASH_ENV を読ませない
+_RUN_COMMAND_ENV = f'set -- "${COMMAND_ENV}"; unset {COMMAND_ENV}; exec "$BASH" -c "$1"'
 
 WindowsShellKind = Literal["git-bash", "powershell", "cmd", "wsl"]
 # 見つけてもコマンドを渡さない種類は doctor に出すだけ
@@ -37,25 +42,76 @@ class ShellNotFoundError(FileNotFoundError):
 
 @dataclass(frozen=True)
 class Shell:
-    """``executable`` は絶対パス、``name`` はモデルと画面に出す名前。"""
+    """``executable`` は絶対パス、``name`` は画面に出す名前、``command_in_env`` は本文の渡し方。"""
 
     executable: str
     dialect: Dialect
     name: str
+    command_in_env: bool = False
 
-    def argv(self, command: str) -> list[str]:
-        """``command`` をこのシェルで実行する引数の列。"""
-        return [self.executable, "-c", command]
+    def launch(self, command: str, env: Mapping[str, str]) -> tuple[list[str], Mapping[str, str]]:
+        """``command`` をこのシェルで実行する引数の列と、子に渡す環境。"""
+        if not self.command_in_env:
+            return [self.executable, "-c", command], env
+        # Windows の環境は名前の大小を区別しないので、同じ名前の別の書き方を残さない
+        child = {k: v for k, v in env.items() if k.upper() != COMMAND_ENV}
+        child[COMMAND_ENV] = command
+        return [self.executable, "--posix", "-c", _RUN_COMMAND_ENV], child
 
 
 POSIX_SHELL = Shell("/bin/sh", "posix", "sh")
 
+# 見つけた Git Bash（設定と PATH の組ごと）。呼び出しのたびにファイルとレジストリを探さない
+_found_git_bash: dict[tuple[str, str], str] = {}
+
 
 def current_shell(host: Host | None = None) -> Shell:
-    """``host`` でコマンドを渡すシェル（Windows はまだ返さない）。"""
-    if (host or current_host()).is_windows:
-        raise ShellNotFoundError("Git Bash was not found")
-    return POSIX_SHELL
+    """``host`` でコマンドを渡すシェル（POSIX は ``/bin/sh``、Windows は Git Bash）。"""
+    if not (host or current_host()).is_windows:
+        return POSIX_SHELL
+    found = _git_bash()
+    if found.path is None:
+        raise ShellNotFoundError(_no_git_bash_reason(found))
+    return git_bash_shell(found.path)
+
+
+def _git_bash() -> GitBashLookup:
+    """Windows の Git Bash（見つけたものは覚え、ファイルが消えたら探し直す）。"""
+    key = (setting(GIT_BASH_ENV), os.environ.get("PATH", ""))
+    path = _found_git_bash.get(key)
+    if path is not None and os.path.isfile(path):
+        return GitBashLookup(path, None)
+    found = find_git_bash(WINDOWS_HOST)
+    if found.path is not None:
+        _found_git_bash[key] = found.path
+    return found
+
+
+def git_bash_shell(path: str) -> Shell:
+    """``path``（Git for Windows の ``bin\\bash.exe``）で動かす Git Bash。"""
+    return Shell(path, "posix", "Git Bash", command_in_env=True)
+
+
+def _no_git_bash_reason(found: GitBashLookup) -> str:
+    """Git Bash が使えない理由（ツールの結果としてモデルにも渡るので英語）。"""
+    install = (
+        f"Install Git for Windows ({GIT_FOR_WINDOWS_URL}), or set {GIT_BASH_ENV} to the full "
+        "path of its bin\\bash.exe."
+    )
+    if found.rejected is not None:
+        return (
+            f"{GIT_BASH_ENV} points to {found.rejected}, which is not bin\\bash.exe in a Git "
+            "for Windows install (or the file does not exist). Set it to the full path of that "
+            "bash.exe."
+        )
+    other = find_windows_shell(WINDOWS_HOST)
+    if other.kind is not None:
+        name = WINDOWS_SHELL_NAMES[other.kind]
+        return (
+            f"Commands run only in Git Bash on Windows for now; found {name} ({other.path}) but "
+            f"no Git Bash. {install}"
+        )
+    return f"No shell to run commands: Git Bash was not found. {install}"
 
 
 @dataclass(frozen=True)

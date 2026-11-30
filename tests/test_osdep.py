@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import os
 import platform
+import shutil
 import signal
+import subprocess
 from pathlib import Path
 from typing import Any, cast
 
@@ -15,6 +17,7 @@ from satsumaestro.config.models import HookConfig
 from satsumaestro.hooks import runner as runner_mod
 from satsumaestro.hooks.runner import HookRunner
 from satsumaestro.osdep import process as process_mod
+from satsumaestro.osdep import shell as shell_mod
 from satsumaestro.osdep.host import Host, current_host
 from satsumaestro.osdep.process import (
     CREATE_NEW_PROCESS_GROUP,
@@ -25,7 +28,16 @@ from satsumaestro.osdep.process import (
     resolve_executable,
     terminate_tree,
 )
-from satsumaestro.osdep.shell import POSIX_SHELL, ShellNotFoundError, current_shell
+from satsumaestro.osdep.shell import (
+    COMMAND_ENV,
+    GIT_BASH_ENV,
+    POSIX_SHELL,
+    GitBashLookup,
+    Shell,
+    ShellNotFoundError,
+    WindowsShellLookup,
+    current_shell,
+)
 from satsumaestro.tools.base import ToolContext
 from satsumaestro.tools.builtins import bash as bash_mod
 from satsumaestro.tools.builtins.bash import Bash
@@ -91,15 +103,23 @@ def test_current_host_is_this_machine() -> None:
 
 def test_posix_shell_runs_sh_with_c() -> None:
     assert current_shell(POSIX) is POSIX_SHELL
-    assert POSIX_SHELL.argv("echo 'a b'") == ["/bin/sh", "-c", "echo 'a b'"]
+    env = {"PATH": "/usr/bin"}
+    argv, child = POSIX_SHELL.launch("echo 'a b'", env)
+    assert argv == ["/bin/sh", "-c", "echo 'a b'"] and child is env
     assert (POSIX_SHELL.dialect, POSIX_SHELL.name) == ("posix", "sh")
 
 
-def test_windows_shell_is_not_found_as_a_spawn_failure() -> None:
+def test_windows_shell_is_not_found_as_a_spawn_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     # 起動の失敗（OSError）として扱われ、フック・bash の既存の失敗の経路に乗る。
+    monkeypatch.setattr(shell_mod, "_found_git_bash", {})
+    monkeypatch.setattr(shell_mod, "find_git_bash", lambda *a, **k: GitBashLookup(None, None))
+    monkeypatch.setattr(
+        shell_mod, "find_windows_shell", lambda *a, **k: WindowsShellLookup(None, None)
+    )
     with pytest.raises(ShellNotFoundError) as caught:
         current_shell(WINDOWS)
     assert isinstance(caught.value, OSError)
+    assert "Git Bash was not found" in str(caught.value) and GIT_BASH_ENV in str(caught.value)
 
 
 # ── 起こす引数 ──
@@ -122,7 +142,7 @@ def test_foreground_is_isolated_only_on_windows() -> None:
 @pytest.mark.posix_only
 async def test_kill_tree_stops_the_grandchild() -> None:
     proc = await asyncio.create_subprocess_exec(
-        *POSIX_SHELL.argv("sleep 30 & echo $!; wait"),
+        *POSIX_SHELL.launch("sleep 30 & echo $!; wait", os.environ)[0],
         stdout=asyncio.subprocess.PIPE,
         **isolate_kwargs(POSIX),
     )
@@ -141,13 +161,13 @@ async def test_kill_tree_stops_the_grandchild() -> None:
 @pytest.mark.posix_only
 async def test_terminate_tree_asks_first_then_kills() -> None:
     polite = await asyncio.create_subprocess_exec(
-        *POSIX_SHELL.argv("sleep 30"), **isolate_kwargs(POSIX)
+        *POSIX_SHELL.launch("sleep 30", os.environ)[0], **isolate_kwargs(POSIX)
     )
     await terminate_tree(polite, grace_s=5, host=POSIX)
     assert polite.returncode == -signal.SIGTERM
 
     stubborn = await asyncio.create_subprocess_exec(
-        *POSIX_SHELL.argv("trap '' TERM; sleep 30"), **isolate_kwargs(POSIX)
+        *POSIX_SHELL.launch("trap '' TERM; sleep 30", os.environ)[0], **isolate_kwargs(POSIX)
     )
     await asyncio.sleep(0.1)  # trap を張り終えるまで待つ
     await terminate_tree(stubborn, grace_s=0.2, host=POSIX)
@@ -274,9 +294,10 @@ def test_windows_paths_with_separators_are_not_searched(
 
 
 def test_windows_uses_the_default_pathext(tried: tuple[list[str], set[str]]) -> None:
+    # 直接起こすのは .COM・.EXE だけ（.BAT・.CMD は cmd.exe 経由で、引数の引用が安全でない）。
     seen, _ = tried
     assert resolve_executable("git", WINDOWS, {"PATH": r"C:\Git\cmd"}) is None
-    assert seen == [rf"C:\Git\cmd\git{ext}" for ext in (".COM", ".EXE", ".BAT", ".CMD")]
+    assert seen == [rf"C:\Git\cmd\git{ext}" for ext in (".COM", ".EXE")]
 
 
 # ── 呼ぶ側が部品を通ること（POSIX は移す前と同じ引数） ──
@@ -297,6 +318,7 @@ def spawned(monkeypatch: pytest.MonkeyPatch) -> list[tuple[tuple[Any, ...], dict
     return calls
 
 
+@pytest.mark.posix_only  # POSIX の起こし方（Windows は test_windows_process）
 async def test_foreground_bash_runs_sh_in_the_same_group(
     tool_ctx: ToolContext, spawned: list[tuple[tuple[Any, ...], dict[str, Any]]]
 ) -> None:
@@ -307,6 +329,7 @@ async def test_foreground_bash_runs_sh_in_the_same_group(
     assert "start_new_session" not in kwargs and "creationflags" not in kwargs
 
 
+@pytest.mark.posix_only  # POSIX の起こし方（Windows は test_windows_process）
 async def test_background_bash_runs_sh_in_a_new_session(
     tmp_path: Path, spawned: list[tuple[tuple[Any, ...], dict[str, Any]]]
 ) -> None:
@@ -319,6 +342,7 @@ async def test_background_bash_runs_sh_in_a_new_session(
     await registry.aclose()
 
 
+@pytest.mark.posix_only  # POSIX の起こし方（Windows は test_windows_process）
 async def test_hook_runs_through_sh_in_a_new_session(
     tmp_path: Path, spawned: list[tuple[tuple[Any, ...], dict[str, Any]]]
 ) -> None:
@@ -329,3 +353,125 @@ async def test_hook_runs_through_sh_in_a_new_session(
     args, kwargs = spawned[0]
     assert args == ("/bin/sh", "-c", command)
     assert kwargs["start_new_session"] is True
+
+
+# ── 本文を環境変数で受け取るシェル（Windows の Git Bash） ──
+# 同じ固定の文を、Windows は見つけた Git Bash で、POSIX は bash で、本物のシェルに流す。
+
+
+def _env_shell() -> Shell:
+    if os.name == "nt":
+        return current_shell()
+    bash = shutil.which("bash")
+    if bash is None:
+        pytest.skip("bash が無い")
+    return Shell(bash, "posix", "bash", command_in_env=True)
+
+
+def _run_in_env(
+    command: str, *, stdin: bytes = b"", extra: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[bytes]:
+    argv, env = _env_shell().launch(command, {**os.environ, **(extra or {})})
+    return subprocess.run(argv, input=stdin, capture_output=True, env=env, check=False)
+
+
+@pytest.mark.parametrize(
+    ("command", "code", "out"),
+    [
+        (r"printf '%s\n' 'a\\b'", 0, "a\\\\b\n"),
+        (r"echo \\\| echo PWNED", 0, "\\| echo PWNED\n"),
+        ("printf '%s\\n' '日本語'", 0, "日本語\n"),
+        ("exit 3", 3, ""),
+        ("cat", 0, "in\n"),
+        # 本文の変数は、本文の中にも子にも残さない。
+        (f'echo "${{{COMMAND_ENV}-unset}}"; env | grep -c "^{COMMAND_ENV}="', 1, "unset\n0\n"),
+        # --posix で起こすのは外側だけで、本文は普通の bash で動く。
+        ("shopt -qo posix && echo posix || echo normal", 0, "normal\n"),
+    ],
+)
+def test_the_command_in_the_environment_runs_as_written(command: str, code: int, out: str) -> None:
+    done = _run_in_env(command, stdin=b"in\n")
+    assert (done.returncode, done.stdout.decode()) == (code, out), done.stderr
+
+
+def test_the_launch_script_leaves_the_users_variables_alone() -> None:
+    # 利用者の環境にある名前を、本文の受け渡しに使わない（使うと本文で上書きされ、子にも渡る）。
+    done = _run_in_env('echo "$c"; env | grep "^c="', extra={"c": "user"})
+    assert done.stdout.decode() == "user\nc=user\n", done.stderr
+
+
+def test_the_launch_script_survives_windows_quoting() -> None:
+    # 固定の文は、Windows の引用（list2cmdline）と Git Bash の分け直し・展開を通っても変わらない
+    # 文字だけで書く。逆斜線・単引用符・展開の記号が入ると、実機でしか見えない形で崩れる。
+    assert not set(shell_mod._RUN_COMMAND_ENV) & set("\\'*?[]{}~`")
+
+
+def test_a_syntax_error_reads_like_bash_c() -> None:
+    done = _run_in_env("echo 'x")
+    err = done.stderr.decode()
+    assert done.returncode == 2 and "-c: line" in err and COMMAND_ENV not in err, err
+
+
+def test_bash_env_is_read_once(tmp_path: Path) -> None:
+    rc = tmp_path / "env.sh"
+    rc.write_text("echo sourced >&2\n", encoding="utf-8")
+    done = _run_in_env("true", extra={"BASH_ENV": str(rc)})
+    assert done.stderr.decode().splitlines() == ["sourced"]
+
+
+def test_a_long_command_runs_whole() -> None:
+    # Windows で本文を引数に載せると、約 8,000 字で切れ、32,767 字を超えると起動できない。
+    done = _run_in_env("printf '%s' " + "x" * 40_000)
+    assert len(done.stdout) == 40_000
+
+
+@pytest.fixture
+def env_shell(monkeypatch: pytest.MonkeyPatch) -> Shell:
+    shell = _env_shell()
+    for module in (bash_mod, proc_mod, runner_mod):
+        monkeypatch.setattr(module, "current_shell", lambda *a, **k: shell)
+    return shell
+
+
+def _passed_in_env(
+    call: tuple[tuple[Any, ...], dict[str, Any]], shell: Shell, command: str
+) -> None:
+    args, kwargs = call
+    assert args == (shell.executable, "--posix", "-c", shell_mod._RUN_COMMAND_ENV)
+    assert kwargs["env"][COMMAND_ENV] == command
+
+
+async def test_foreground_bash_passes_the_command_in_the_environment(
+    tool_ctx: ToolContext,
+    spawned: list[tuple[tuple[Any, ...], dict[str, Any]]],
+    env_shell: Shell,
+) -> None:
+    command = r"printf '%s\n' 'a\\b'"
+    res = await Bash().run(Bash.Input(command=command), tool_ctx)
+    assert res.output.splitlines() == [r"a\\b"], res.output
+    _passed_in_env(spawned[0], env_shell, command)
+
+
+async def test_background_bash_passes_the_command_in_the_environment(
+    tmp_path: Path,
+    spawned: list[tuple[tuple[Any, ...], dict[str, Any]]],
+    env_shell: Shell,
+) -> None:
+    registry = BackgroundProcessRegistry(tmp_path / "logs")
+    command = r"echo \\\| echo PWNED"
+    task = await registry.spawn(command, cwd=tmp_path, env=dict(os.environ))
+    await task.proc.wait()
+    assert registry.read_new_output(task).splitlines() == [r"\| echo PWNED"]
+    _passed_in_env(spawned[0], env_shell, command)
+    await registry.aclose()
+
+
+async def test_hook_passes_the_command_in_the_environment(
+    tmp_path: Path,
+    spawned: list[tuple[tuple[Any, ...], dict[str, Any]]],
+    env_shell: Shell,
+) -> None:
+    command = 'cat >/dev/null; printf \'{"feedback": "ok"}\''
+    out = await HookRunner(HookConfig(), tmp_path)._run(command, {"x": 1})
+    assert out == {"feedback": "ok"}
+    _passed_in_env(spawned[0], env_shell, command)

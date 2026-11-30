@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import shlex
 import sys
 from pathlib import Path
 from typing import Any
@@ -285,7 +286,9 @@ async def test_hook_child_does_not_see_keys(
         f"open({str(dump)!r}, 'w').write(json.dumps(dict(os.environ)))\nprint('{{}}')\n",
         encoding="utf-8",
     )
-    runner = HookRunner(HookConfig(post_tool_use=[f"{sys.executable} {script}"]), tmp_path)
+    runner = HookRunner(
+        HookConfig(post_tool_use=[shlex.join([sys.executable, str(script)])]), tmp_path
+    )
     call = ToolUse(id="1", name="bash", input={"command": "true"})
     await runner.post_tool_use(call, ToolResult(output="ok"))
     seen = json.loads(dump.read_text(encoding="utf-8"))
@@ -303,7 +306,7 @@ async def test_hook_env_keep(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
         encoding="utf-8",
     )
     runner = HookRunner(
-        HookConfig(post_tool_use=[f"{sys.executable} {script}"]),
+        HookConfig(post_tool_use=[shlex.join([sys.executable, str(script)])]),
         tmp_path,
         sandbox=SandboxConfig(env_keep=["ANTHROPIC_API_KEY"]),
     )
@@ -322,7 +325,7 @@ async def test_hook_takes_the_base_environment(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     runner = HookRunner(
-        HookConfig(post_tool_use=[f"{sys.executable} {script}"]),
+        HookConfig(post_tool_use=[shlex.join([sys.executable, str(script)])]),
         tmp_path,
         sandbox=SandboxConfig(env_mode="allow-list"),
         env={**_WIDE, "PATH": "/usr/bin:/bin"},

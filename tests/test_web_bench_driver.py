@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import shlex
 import socket
 import subprocess
 import sys
@@ -355,7 +356,7 @@ def test_a_timeout_stops_the_grandchildren_too(tmp_path: Path) -> None:
     """``uv run`` の下のエージェントや、その bash の計算が親を失って居残らない。"""
     mod = _load()
     late = tmp_path / "late.txt"
-    script = f"(sleep 2; echo late > {late}) & sleep 30"
+    script = f"(sleep 2; echo late > {shlex.quote(str(late))}) & sleep 30"
     with pytest.raises(subprocess.TimeoutExpired):
         mod.run_group(["sh", "-c", script], 0.5, stdout=subprocess.PIPE, text=True)
     time.sleep(2.5)
@@ -366,7 +367,7 @@ def test_leftovers_are_stopped_after_a_normal_end(tmp_path: Path) -> None:
     """バックグラウンドで起動したものを残したまま終わっても、次の試行まで居残らない。"""
     mod = _load()
     late = tmp_path / "late.txt"
-    script = f"(sleep 2; echo late > {late}) > /dev/null 2>&1 & echo started"
+    script = f"(sleep 2; echo late > {shlex.quote(str(late))}) > /dev/null 2>&1 & echo started"
     proc = mod.run_group(["sh", "-c", script], 10, stdout=subprocess.PIPE, text=True)
     assert proc.returncode == 0 and proc.stdout.strip() == "started"
     time.sleep(2.5)
