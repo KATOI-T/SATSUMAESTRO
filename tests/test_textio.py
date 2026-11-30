@@ -58,12 +58,12 @@ def _default_mode() -> int:
         (b"a\nb\n", "a\nb\n", "\n"),
         (b"a\r\nb\n", "a\nb\n", "\n"),  # 混在は \n に寄る
         (b"a\rb\r\n", "a\nb\n", "\n"),  # 単独の \r も行の区切り（今の read_text と同じ）
-        (b"no newline", "no newline", "\n"),
-        (b"", "", "\n"),
+        (b"no newline", "no newline", None),  # 改行の形が分からないので本文のまま書く
+        (b"", "", None),
     ],
 )
 def test_read_text_file_normalizes_newlines(
-    tmp_path: Path, data: bytes, text: str, newline: str
+    tmp_path: Path, data: bytes, text: str, newline: str | None
 ) -> None:
     f = tmp_path / "f.txt"
     f.write_bytes(data)
@@ -104,6 +104,60 @@ def test_write_text_file_writes_lf_text_as_is(tmp_path: Path) -> None:
     assert f.read_bytes() == b"a\r\nb\n"
 
 
+@pytest.mark.parametrize(
+    ("newline", "expected"),
+    [("\n", b"x\ny\nz\n"), ("\r\n", b"x\r\ny\r\nz\r\n")],
+)
+def test_write_text_file_brings_the_text_to_the_files_newline(
+    tmp_path: Path, newline: str, expected: bytes
+) -> None:
+    f = tmp_path / "f.txt"
+    write_text_file(f, "x\r\ny\rz\n", newline=newline)
+    assert f.read_bytes() == expected
+
+
+def test_replace_atomic_leaves_a_file_at_the_old_temporary_name_alone(tmp_path: Path) -> None:
+    f = tmp_path / "f.py"
+    f.write_bytes(b"print(1)\n")
+    mine = tmp_path / ".f.py.tmp"
+    mine.write_bytes(b"user data\n")
+    replace_atomic(f, b"print(2)\n")
+    assert f.read_bytes() == b"print(2)\n"
+    assert mine.read_bytes() == b"user data\n"
+    assert list(tmp_path.glob("*.tmp")) == [mine]
+
+
+def test_replace_atomic_creates_a_new_temporary_file_readable_only_by_the_owner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    opened: list[tuple[int, int]] = []
+    real_open = os.open
+
+    def spy(path: str | os.PathLike[str], flags: int, mode: int = 0o777) -> int:
+        opened.append((flags, mode))
+        return real_open(path, flags, mode)
+
+    monkeypatch.setattr(textio.os, "open", spy)
+    secret = tmp_path / "secret.txt"
+    secret.write_bytes(b"old")
+    secret.chmod(0o600)
+    replace_atomic(secret, b"new")
+    replace_atomic(tmp_path / "new.txt", b"x")
+    assert [mode for _, mode in opened] == [0o600, 0o666]
+    assert all(flags & os.O_EXCL and flags & os.O_CREAT for flags, _ in opened)
+    assert _mode(secret) == 0o600 and _mode(tmp_path / "new.txt") == _default_mode()
+
+
+def test_replace_atomic_gives_up_when_every_temporary_name_is_taken(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(textio.secrets, "token_hex", lambda n: "taken")
+    (tmp_path / ".f.txt.taken.tmp").write_bytes(b"someone else")
+    with pytest.raises(FileExistsError):
+        replace_atomic(tmp_path / "f.txt", b"x")
+    assert (tmp_path / ".f.txt.taken.tmp").read_bytes() == b"someone else"
+
+
 def test_replace_atomic_keeps_the_mode_of_the_old_file(tmp_path: Path) -> None:
     f = tmp_path / "run.sh"
     f.write_bytes(b"#!/bin/sh\n")
@@ -111,7 +165,7 @@ def test_replace_atomic_keeps_the_mode_of_the_old_file(tmp_path: Path) -> None:
     replace_atomic(f, b"#!/bin/sh\necho hi\n")
     assert _mode(f) == 0o755
     assert f.read_bytes() == b"#!/bin/sh\necho hi\n"
-    assert not (tmp_path / ".run.sh.tmp").exists()
+    assert list(tmp_path.glob("*.tmp")) == []
 
 
 def test_replace_atomic_new_file_uses_the_default_mode(tmp_path: Path) -> None:
@@ -123,7 +177,7 @@ def test_replace_atomic_new_file_uses_the_default_mode(tmp_path: Path) -> None:
 def test_replace_atomic_refuses_a_directory(tmp_path: Path) -> None:
     with pytest.raises(IsADirectoryError):
         replace_atomic(tmp_path, b"x")
-    assert list(tmp_path.parent.glob(f".{tmp_path.name}.tmp")) == []
+    assert list(tmp_path.parent.glob(f".{tmp_path.name}.*.tmp")) == []
 
 
 def test_replace_atomic_does_not_copy_the_mode_on_windows(tmp_path: Path) -> None:
@@ -149,7 +203,7 @@ def test_replace_atomic_writes_even_when_the_mode_cannot_be_copied(
     monkeypatch.setattr(textio.os, "chmod", refuse)
     replace_atomic(f, b"new")
     assert f.read_bytes() == b"new"
-    assert not (tmp_path / ".f.txt.tmp").exists()
+    assert list(tmp_path.glob("*.tmp")) == []
 
 
 def test_replace_atomic_copies_only_the_permission_bits(tmp_path: Path) -> None:
@@ -203,6 +257,23 @@ async def test_write_file_overwrite_keeps_lf(tool_ctx: ToolContext) -> None:
     f.write_bytes(b"old\n")
     await WriteFile().run(WriteFile.Input(path="f.txt", content="x\ny\n"), tool_ctx)
     assert f.read_bytes() == b"x\ny\n"
+
+
+async def test_write_file_brings_crlf_text_to_an_lf_file(tool_ctx: ToolContext) -> None:
+    f = tool_ctx.workspace_root / "f.txt"
+    f.write_bytes(b"old\n")
+    await WriteFile().run(WriteFile.Input(path="f.txt", content="x\r\ny\n"), tool_ctx)
+    assert f.read_bytes() == b"x\ny\n"
+
+
+async def test_write_file_over_a_file_without_line_endings_writes_the_text_as_given(
+    tool_ctx: ToolContext,
+) -> None:
+    f = tool_ctx.workspace_root / "run.bat"
+    f.write_bytes(b"echo hi")
+    content = "@echo off\r\necho hi\r\n"
+    await WriteFile().run(WriteFile.Input(path="run.bat", content=content), tool_ctx)
+    assert f.read_bytes() == content.encode()
 
 
 async def test_write_file_new_file_is_written_as_is(tool_ctx: ToolContext) -> None:
