@@ -23,6 +23,10 @@ class StateDirError(PathEscapeError):
     """パスがエージェントの状態ディレクトリ（``.satsuma/``）を指した。"""
 
 
+class UnusablePathError(PathEscapeError):
+    """Windows で書いた名前と別の物を指すパス（代替データストリーム・予約名・末尾のドットなど）。"""
+
+
 class ProviderError(SatsumaError):
     """LLM プロバイダとの通信・応答処理に関する失敗。"""
 

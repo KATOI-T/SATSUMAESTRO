@@ -10,6 +10,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from satsumaestro.osdep.paths import same_file_uri
 from satsumaestro.osdep.process import adopt, isolate_kwargs, kill_tree
 from satsumaestro.osdep.textio import read_text_file
 from satsumaestro.security.secret_env import strip_secret_env
@@ -183,7 +184,8 @@ class LspClient:
         method = msg.get("method", "")
         if method == "textDocument/publishDiagnostics":
             params = msg.get("params") or {}
-            uri = str(params.get("uri", ""))
+            # Windows のサーバは file:///c%3A/x と送るので、こちらが開いた形にそろえる
+            uri = same_file_uri(str(params.get("uri", "")))
             diags = params.get("diagnostics")
             self.diagnostics[uri] = diags if isinstance(diags, list) else []
             event = self._diag_events.get(uri)

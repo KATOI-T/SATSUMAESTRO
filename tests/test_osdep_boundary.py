@@ -29,12 +29,7 @@ FORBIDDEN = {
 # まだ osdep に移していない呼び出しと、それが残っているファイル。移したら外す
 PENDING = {
     ".geteuid": {"security/deletion_guard.py"},
-    "shutil.which": {
-        "evals/agents.py",
-        "tools/lsp/servers.py",
-        "tools/syntax_check.py",
-        "util/install.py",
-    },
+    "shutil.which": {"evals/agents.py", "util/install.py"},
     # 構文検査の一時ファイルに書くだけ（利用者のファイルではない）
     "tools: .write_text": {"tools/syntax_check.py"},
 }
@@ -55,8 +50,8 @@ def os_specific_uses(source: str, *, in_tools: bool = False) -> set[str]:
             found.add(f".{node.attr}")
             if isinstance(node.value, ast.Name):
                 found.add(f"{node.value.id}.{node.attr}")
-            if in_tools and node.attr == "write_text":
-                found.add("tools: .write_text")
+            if in_tools and node.attr in ("write_text", "rmtree"):
+                found.add(f"tools: .{node.attr}")
         elif isinstance(node, ast.ImportFrom):
             found.update(f".{alias.name}" for alias in node.names)
             found.update(f"{node.module}.{alias.name}" for alias in node.names)
@@ -165,3 +160,16 @@ def test_os_specific_process_calls_stay_in_osdep(name: str) -> None:
 @pytest.mark.parametrize("name", sorted(PENDING))
 def test_calls_not_yet_moved_are_only_where_listed(name: str) -> None:
     assert uses_outside_osdep().get(name, set()) == PENDING[name]
+
+
+def test_tools_delete_through_osdep() -> None:
+    # 利用者のファイルを消すツールは osdep.files を通す（Windows のジャンクション・読み取り専用）
+    assert uses_outside_osdep().get("tools: .rmtree", set()) == set()
+
+
+def test_isolated_children_are_adopted() -> None:
+    # 切り離して起こした子は、起こした直後に adopt する（忘れると、Windows では孫が残る）
+    uses = uses_outside_osdep()
+    spawners = uses.get(".isolate_kwargs", set()) | uses.get(".foreground_kwargs", set())
+    adopters = uses.get(".adopt", set())
+    assert spawners and spawners <= adopters, sorted(spawners - adopters)

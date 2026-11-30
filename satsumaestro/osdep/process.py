@@ -6,9 +6,10 @@ import asyncio
 import importlib
 import ntpath
 import os
+import shutil
 import signal
 import weakref
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import PureWindowsPath
 from typing import TYPE_CHECKING, Any
 
@@ -167,9 +168,41 @@ def resolve_executable(
     """名前で起こす実行ファイルを、起動に渡す形にする。見つからなければ None。"""
     if not (host or current_host()).is_windows:
         return name
-    env = os.environ if environ is None else environ
+    return _find_on_path(name, os.environ if environ is None else environ, scripts=False)
+
+
+def which(name: str, host: Host | None = None, path: str | None = None) -> str | None:
+    """``name`` の実行ファイルの場所（Windows は :func:`resolve_executable` と同じ探し方）。"""
+    if not (host or current_host()).is_windows:
+        return shutil.which(name, path=path)
+    return _find_on_path(name, _search_env(path), scripts=False)
+
+
+def launch_argv(
+    argv: Sequence[str], host: Host | None = None, path: str | None = None
+) -> list[str] | None:
+    """設定や既定の固定のコマンド（LSP のサーバ）を起動に渡す形にする。見つからなければ None。"""
+    if not argv:
+        return None
+    if not (host or current_host()).is_windows:
+        return list(argv) if shutil.which(argv[0], path=path) else None
+    # npm で入れたサーバの実体は .cmd。引数はモデルの文字列ではないので .BAT・.CMD も返す
+    found = _find_on_path(argv[0], _search_env(path), scripts=True)
+    return [found, *argv[1:]] if found else None
+
+
+def _search_env(path: str | None) -> Mapping[str, str]:
+    # 探す PATH だけを替える（拡張子は親の PATHEXT）
+    if path is None:
+        return os.environ
+    return {"PATH": path, "PATHEXT": os.environ.get("PATHEXT", "")}
+
+
+def _find_on_path(name: str, env: Mapping[str, str], *, scripts: bool) -> str | None:
     for candidate in path_candidates(name, env.get("PATH", ""), env.get("PATHEXT", "")):
-        if candidate.lower().endswith(_DIRECT_EXTS) and os.path.isfile(candidate):
+        if not scripts and not candidate.lower().endswith(_DIRECT_EXTS):
+            continue
+        if os.path.isfile(candidate):
             return candidate
     return None
 

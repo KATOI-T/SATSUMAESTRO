@@ -43,8 +43,10 @@ def test_pure_mkdir_inside_the_workspace(tmp_path: Path) -> None:
     root = tmp_path.resolve()
     assert pure_mkdir_targets("mkdir -p dashboards", tmp_path) == [root / "dashboards"]
     assert pure_mkdir_targets("mkdir a b/c", tmp_path) == [root / "a", root / "b" / "c"]
-    assert pure_mkdir_targets(f"mkdir -p {tmp_path}/web", tmp_path) == [root / "web"]
-    assert pure_mkdir_targets(f"cd {tmp_path} && mkdir -p src/x", tmp_path) == [root / "src" / "x"]
+    assert pure_mkdir_targets(f"mkdir -p {tmp_path.as_posix()}/web", tmp_path) == [root / "web"]
+    assert pure_mkdir_targets(f"cd {tmp_path.as_posix()} && mkdir -p src/x", tmp_path) == [
+        root / "src" / "x"
+    ]
 
 
 def test_anything_else_is_left_to_the_normal_path(tmp_path: Path) -> None:

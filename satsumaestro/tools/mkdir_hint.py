@@ -6,6 +6,9 @@ import os
 import shlex
 from pathlib import Path
 
+from satsumaestro.osdep.paths import foreign_share
+from satsumaestro.osdep.shell import host_path
+
 FLAG_MKDIR_SKIPPED = "mkdir-skipped"
 
 MKDIR_NOT_NEEDED = (
@@ -53,6 +56,9 @@ def pure_mkdir_targets(command: str, workspace: Path) -> list[Path] | None:
 def _inside(raw: str, base: Path, root: Path) -> Path | None:
     if any(c in raw for c in "$*?[{~`;|&<>()"):
         return None
+    raw = host_path(raw)
+    if foreign_share(raw, root):
+        return None  # 別の共有には触れない（触れると接続する）
     path = Path(os.path.normpath(raw if os.path.isabs(raw) else base / raw))
     resolved = _resolve_existing(path)
     return resolved if resolved.is_relative_to(root) else None

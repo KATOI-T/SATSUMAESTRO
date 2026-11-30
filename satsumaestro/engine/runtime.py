@@ -242,6 +242,7 @@ from satsumaestro.util.errors import (
     ToolCallingUnsupportedError,
     ToolError,
     UnknownToolLoopError,
+    UnusablePathError,
 )
 from satsumaestro.util.lang import (
     UNDETERMINED,
@@ -2913,7 +2914,8 @@ class ConversationRuntime:
             auto_allowed = outcome.origin == "auto-allow"
             try:
                 res = await self._dispatch(call.name, effective_input, auto_allowed=auto_allowed)
-            except StateDirError as e:
+            except (StateDirError, UnusablePathError) as e:
+                # 作業場所の外へ出たのではないので、逸脱の接頭辞を付けない
                 res = ToolResult(output=str(e), is_error=True)
             except PathEscapeError as e:
                 res = ToolResult(output=f"{PATH_ESCAPE_PREFIX}{e}", is_error=True)

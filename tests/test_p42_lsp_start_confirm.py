@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +13,7 @@ from satsumaestro.engine.events import AssistantEvent, MessageStop, TextDelta, T
 from satsumaestro.engine.runtime import ConversationRuntime
 from satsumaestro.engine.turn import DenyPrompter, TurnSummary
 from satsumaestro.hooks.runner import HookRunner
+from satsumaestro.osdep.process import launch_argv
 from satsumaestro.prompt.builder import SystemPromptBuilder
 from satsumaestro.security.allowlist import PermissionResolver
 from satsumaestro.security.enforcer import PermissionMode
@@ -105,9 +107,11 @@ async def test_each_language_asks_once(tmp_path: Path) -> None:
     prompter = _Prompter(YES)
     rt = _runtime(tmp_path, [_diag("a.py"), _diag("b.py"), _diag("c.ts")])
     summary, results = await _run(rt, prompter)
+    # カードには起こす実体を出す（Windows は PATH で探した絶対パス。POSIX は書かれたまま）
+    shown = (launch_argv(["sh"]) or ["sh"])[0]
     assert prompter.calls == [
-        ("a.py", "first python language server this session: sh"),
-        ("c.ts", "first typescript language server this session: sh"),
+        ("a.py", f"first python language server this session: {shown}"),
+        ("c.ts", f"first typescript language server this session: {shown}"),
     ]
     assert [r.output for r in results] == ["ok a.py", "ok b.py", "ok c.ts"]
     assert summary.lsp_start_asks == 2
@@ -140,7 +144,8 @@ async def test_confirm_start_off_does_not_ask(tmp_path: Path) -> None:
 async def test_the_card_looks_on_the_child_path(tmp_path: Path) -> None:
     bindir = tmp_path / "child-bin"
     bindir.mkdir()
-    server = bindir / "child-only-ls"
+    # Windows は PATHEXT の拡張子が付いたファイルだけを探す
+    server = bindir / ("child-only-ls.cmd" if sys.platform == "win32" else "child-only-ls")
     server.write_text("#!/bin/sh\n", encoding="utf-8")
     server.chmod(0o755)
     servers = _FakeServers(tmp_path)
@@ -149,7 +154,8 @@ async def test_the_card_looks_on_the_child_path(tmp_path: Path) -> None:
     lsp = LspConfig(servers={"python": ["child-only-ls"]})
     rt = _runtime(tmp_path, [_diag("a.py")], lsp=lsp, servers=servers)
     _, [result] = await _run(rt, prompter)
-    assert prompter.calls == [("a.py", "first python language server this session: child-only-ls")]
+    shown = (launch_argv(["child-only-ls"], path=str(bindir)) or ["child-only-ls"])[0]
+    assert prompter.calls == [("a.py", f"first python language server this session: {shown}")]
     assert result.output == "ok a.py"
 
 

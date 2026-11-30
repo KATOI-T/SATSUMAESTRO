@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import json
 import re
-import shutil
 import subprocess
 import tempfile
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 from pathlib import Path
 
+from satsumaestro.osdep.process import which
 from satsumaestro.osdep.proctext import decode_output
 
 FLAG_REJECT = "syntax-reject"
@@ -78,7 +78,7 @@ def language_of(path: Path) -> str | None:
 
 def node_path() -> str | None:
     """``node`` の場所（無ければ None。JavaScript は検査しない）。"""
-    return shutil.which("node")
+    return which("node")
 
 
 def check_syntax(path: Path, text: str) -> SyntaxVerdict | None:

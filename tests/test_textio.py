@@ -188,8 +188,9 @@ def test_replace_atomic_does_not_copy_the_mode_on_windows(tmp_path: Path) -> Non
     f.write_bytes(b"old")
     f.chmod(0o444)
     if os.name == "nt":
-        # 実機の Windows は、読み取り専用のファイルを os.replace で置き換えられない。
-        # 書き込みは失敗として返り、元の中身が残り、tmp は消せている。
+        # 実機の Windows は、読み取り専用のファイルを os.replace で置き換えられない。書き込みは
+        # 待たずに失敗として返り、元の中身が残り、tmp は消せている（ファイル系のツールは、その
+        # 手前の write_text_file で読み取り専用として断る）
         with pytest.raises(PermissionError):
             replace_atomic(f, b"new", WINDOWS)
         assert f.read_bytes() == b"old"

@@ -11,6 +11,7 @@ from pathlib import PureWindowsPath
 from typing import Any, Literal
 
 from satsumaestro.osdep.host import Host, current_host, setting
+from satsumaestro.osdep.paths import msys_to_windows
 from satsumaestro.osdep.process import path_candidates
 
 Dialect = Literal["posix"]
@@ -42,11 +43,13 @@ class ShellNotFoundError(FileNotFoundError):
 
 @dataclass(frozen=True)
 class Shell:
-    """``executable`` は絶対パス、``name`` は画面に出す名前、``command_in_env`` は本文の渡し方。"""
+    """``executable`` は絶対パス、``name`` は画面の名前、``root`` はシェルが ``/`` と読む場所。"""
 
     executable: str
     dialect: Dialect
     name: str
+    root: str = "/"
+    # 本文を引数でなく環境変数 COMMAND_ENV で渡すか
     command_in_env: bool = False
 
     def launch(self, command: str, env: Mapping[str, str]) -> tuple[list[str], Mapping[str, str]]:
@@ -88,8 +91,26 @@ def _git_bash() -> GitBashLookup:
 
 
 def git_bash_shell(path: str) -> Shell:
-    """``path``（Git for Windows の ``bin\\bash.exe``）で動かす Git Bash。"""
-    return Shell(path, "posix", "Git Bash", command_in_env=True)
+    """``path``（Git for Windows の ``bin\\bash.exe``）で動かす Git Bash（根は Git の入れ先）。"""
+    root = ntpath.dirname(ntpath.dirname(path))
+    return Shell(path, "posix", "Git Bash", root, command_in_env=True)
+
+
+def shell_root(host: Host | None = None) -> str | None:
+    """シェルが ``/`` と読む場所（POSIX は ``/``、Windows は Git の入れ先。無ければ None）。"""
+    if not (host or current_host()).is_windows:
+        return POSIX_SHELL.root
+    path = _git_bash().path
+    return None if path is None else git_bash_shell(path).root
+
+
+def host_path(word: str, host: Host | None = None) -> str:
+    """シェルの引数に書かれたパスを OS が読む形にする（Windows は Git Bash の読み方で写す）。"""
+    # Git Bash が無いときは /c/x の形だけを写す（コマンドは動かないので、ほかは書かれたまま）
+    if not (host or current_host()).is_windows or not word.startswith("/"):
+        return word
+    temp = os.environ.get("TEMP") or os.environ.get("TMP") or None
+    return msys_to_windows(word, root=shell_root(WINDOWS_HOST), temp=temp)
 
 
 def _no_git_bash_reason(found: GitBashLookup) -> str:

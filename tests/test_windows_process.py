@@ -69,7 +69,7 @@ def test_windows_runs_commands_in_the_git_bash_it_found(monkeypatch: pytest.Monk
     monkeypatch.setattr(shell_mod.os.path, "isfile", lambda p: p == bash)
     shell = current_shell(WINDOWS)
     assert shell == git_bash_shell(bash)
-    assert (shell.name, shell.dialect) == ("Git Bash", "posix")
+    assert (shell.name, shell.dialect, shell.root) == ("Git Bash", "posix", GIT)
     argv, env = shell.launch("echo hi", {"PATH": "x"})
     assert argv == [bash, "--posix", "-c", shell_mod._RUN_COMMAND_ENV]
     assert env == {"PATH": "x", COMMAND_ENV: "echo hi"}

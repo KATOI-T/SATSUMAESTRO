@@ -1,7 +1,8 @@
-"""パスの表し方と照らし方（モデルに見せる形・名前の同値・policy と照らす形・LSP の URI）。"""
+"""パスの表し方と照らし方（モデルに見せる形・名前の同値・policy・MSYS・Windows の名前・LSP）。"""
 
 from __future__ import annotations
 
+import ntpath
 import os
 from pathlib import Path, PurePath, PureWindowsPath
 from urllib.parse import unquote, urlparse
@@ -37,6 +38,9 @@ def names_component(relative: PurePath, name: str, root: Path | None = None) -> 
 
 def resolve_from(path: str, root: Path) -> Path | None:
     """``path`` を ``root`` 起点で解決した絶対パス（リンクも辿る。解決できなければ ``None``）。"""
+    # 別の共有を指すパスは、触れるだけでそのサーバへ接続するので解決しない
+    if foreign_share(path, root):
+        return None
     try:
         candidate = Path(path)
         return (candidate if candidate.is_absolute() else root / candidate).resolve()
@@ -68,6 +72,115 @@ def _root_written_otherwise(resolved: Path, root: Path) -> Path | None:
         return head if os.path.samestat(os.stat(head), os.stat(root)) else None
     except (OSError, ValueError):
         return None
+
+
+def msys_to_windows(word: str, *, root: str | None, temp: str | None) -> str:
+    """Git Bash（MSYS）が読む形の ``/`` 始まりのパスを Windows のパスにする（ほかはそのまま）。"""
+    # /c/x はドライブ、/tmp は temp、/bin は root/usr/bin、//server/share は UNC、ほかは root の下。
+    # /cygdrive/c と /mnt/c はドライブに写さない（Git for Windows も root の下と読む）。
+    # root・temp が分からないときは、その形を書かれたまま返す
+    if not word.startswith("/"):
+        return word
+    if word.startswith("//") and not word.startswith("///"):
+        return str(PureWindowsPath(word))
+    rest = _msys_parts(word)
+    if rest and len(rest[0]) == 1 and rest[0].isalpha():
+        return ntpath.join(f"{rest[0].upper()}:\\", *rest[1:])
+    if rest and rest[0] == "tmp" and temp:
+        return ntpath.join(temp, *rest[1:])
+    if not root:
+        return word
+    if rest and rest[0] == "bin":
+        rest = ["usr", *rest]
+    return ntpath.join(root, *rest) if rest else root
+
+
+def _msys_parts(word: str) -> list[str]:
+    """``/`` 始まりの ``word`` を、根からの名前の列に畳む（``/`` の別名に来たら根に戻す）。"""
+    # .. は字面で畳む。Git Bash は無い名前の後の .. を誤りにするが、検査を外さない側に読む
+    parts: list[str] = []
+    for name in word.split("/"):
+        if name in ("", "."):
+            continue
+        if name == "..":
+            if parts:
+                parts.pop()
+            continue
+        parts.append(name)
+        if _is_root_alias(parts):
+            parts = []
+    return parts
+
+
+def _is_root_alias(parts: list[str]) -> bool:
+    # 行き先が文字列から決まる /proc の下の別名だけ（/proc/self/cwd などは決まらない）
+    if parts == ["proc", "cygdrive"]:
+        return True
+    if len(parts) != 3 or parts[0] != "proc" or parts[2] != "root":
+        return False
+    pid = parts[1]
+    return pid == "self" or (pid.isascii() and pid.isdigit())
+
+
+def foreign_share(path: str | PurePath, root: str | PurePath, host: Host | None = None) -> bool:
+    """Windows で ``path`` が ``root`` と別の共有（かデバイス）を指す ``\\\\`` 始まりのパスか。"""
+    # UNC のパスは触れる（resolve・stat・glob）だけで、そのサーバへ利用者の認証を送る
+    if not (host or current_host()).is_windows:
+        return False
+    drive = ntpath.splitdrive(str(path).replace("/", "\\"))[0]
+    if not drive.startswith("\\\\"):
+        return False
+    own = ntpath.splitdrive(str(root).replace("/", "\\"))[0]
+    return drive.lower() != own.lower()
+
+
+# 拡張子が付いても同じ（NUL.txt）。上付きの数字（COM¹）も予約名
+_RESERVED_NAMES = frozenset(
+    {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"}
+    | {f"{dev}{n}" for dev in ("COM", "LPT") for n in (*"0123456789", "¹", "²", "³")}
+)
+
+
+def windows_path_problem(path: str) -> str | None:
+    """Windows で書いた名前と別の物を指すパスなら、その理由（モデルへ返す英語）。"""
+    # 文字列だけを見る（どの OS でも同じ答え）。区切りは \ と / のどちらでもよい
+    p = path.replace("/", "\\")
+    if p.startswith(("\\\\?\\", "\\\\.\\")):
+        return "the \\\\?\\ and \\\\.\\ prefixes are not accepted"
+    drive, rest = ntpath.splitdrive(p)
+    if drive and not drive.startswith("\\\\") and not rest.startswith("\\"):
+        return (
+            "a drive-relative path (C:x) is not accepted; write C:\\x or a workspace-relative path"
+        )
+    if not drive and rest.startswith("\\"):
+        return (
+            "a path from the drive root (\\x) is not accepted; write the drive (C:\\x) or a "
+            "workspace-relative path"
+        )
+    if ":" in rest:
+        return "':' names an alternate data stream on Windows"
+    for part in rest.split("\\"):
+        if part in ("", ".", ".."):
+            continue
+        if part[-1] in ". ":
+            return f"the name {part!r} ends with a dot or a space, which Windows drops"
+        if part.split(".")[0].rstrip(" ").upper() in _RESERVED_NAMES:
+            return f"{part!r} is a reserved device name on Windows"
+    return None
+
+
+def same_file_uri(uri: str, host: Host | None = None) -> str:
+    """LSP のサーバが返した ``file:`` URI を、こちらが送った形（``Path.as_uri()``）にそろえる。"""
+    # Windows のサーバ（pyright など）は file:///c%3A/x と送り、こちらは file:///C:/x で送る
+    if not (host or current_host()).is_windows:
+        return uri
+    path = uri_to_path(uri, host)
+    if path == uri:
+        return uri
+    try:
+        return PureWindowsPath(path).as_uri()
+    except ValueError:
+        return uri
 
 
 def uri_to_path(uri: str, host: Host | None = None) -> str:
