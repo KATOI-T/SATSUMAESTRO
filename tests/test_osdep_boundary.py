@@ -105,21 +105,54 @@ def test_the_scan_names_the_file_and_skips_osdep(tmp_path: Path) -> None:
     assert uses_outside_osdep(tmp_path)["start_new_session="] == {"tools/bad.py"}
 
 
+def imported_modules(node: ast.AST, package: str) -> list[str]:
+    """``node`` が読むモジュールの名前（相対 import は ``package`` から解く）。"""
+    if isinstance(node, ast.Import):
+        return [alias.name for alias in node.names]
+    if not isinstance(node, ast.ImportFrom):
+        return []
+    if node.level == 0:
+        return [node.module] if node.module else []
+    base = package.rsplit(".", node.level - 1)[0]
+    if node.module:
+        return [f"{base}.{node.module}"]
+    return [f"{base}.{alias.name}" for alias in node.names]
+
+
+def imports_outside_osdep(source: str) -> list[str]:
+    """osdep の中の ``source`` が読む、osdep の外の satsumaestro のモジュール。"""
+    found: list[str] = []
+    for node in ast.walk(ast.parse(source)):
+        for name in imported_modules(node, "satsumaestro.osdep"):
+            inside = name == "satsumaestro.osdep" or name.startswith("satsumaestro.osdep.")
+            if name.split(".")[0] == "satsumaestro" and not inside:
+                found.append(name)
+    return found
+
+
+def test_the_import_check_resolves_relative_imports() -> None:
+    source = (
+        "from . import host\n"
+        "from .shell import Shell\n"
+        "from ..security import deletion_guard\n"
+        "from .. import util\n"
+        "import satsumaestro.config\n"
+        "from satsumaestro.osdep.host import Host\n"
+    )
+    assert imports_outside_osdep(source) == [
+        "satsumaestro.security",
+        "satsumaestro.util",
+        "satsumaestro.config",
+    ]
+
+
 def test_osdep_depends_only_on_itself() -> None:
     # osdep は土台の部品。上の層を読むと import の輪ができ、OS の分岐が外へ漏れる
-    outside: list[str] = []
-    for path in sorted(OSDEP.glob("*.py")):
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-            names: list[str] = []
-            if isinstance(node, ast.ImportFrom) and node.module:
-                names = [node.module]
-            elif isinstance(node, ast.Import):
-                names = [alias.name for alias in node.names]
-            outside += [
-                f"{path.name}: {name}"
-                for name in names
-                if name.startswith("satsumaestro") and not name.startswith("satsumaestro.osdep")
-            ]
+    outside = [
+        f"{path.name}: {name}"
+        for path in sorted(OSDEP.glob("*.py"))
+        for name in imports_outside_osdep(path.read_text(encoding="utf-8"))
+    ]
     assert outside == []
 
 

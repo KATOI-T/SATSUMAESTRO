@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from pathlib import Path, PurePosixPath, PureWindowsPath
+from pathlib import PurePosixPath, PureWindowsPath
 from types import SimpleNamespace
 from urllib.parse import unquote, urlparse
 
@@ -25,7 +25,7 @@ def test_display_separates_with_slash_on_every_os(rel: PurePosixPath | PureWindo
 
 
 def test_display_is_unchanged_on_posix() -> None:
-    rel = Path("pkg") / "sub dir" / "m.py"
+    rel = PurePosixPath("pkg") / "sub dir" / "m.py"
     assert display(rel) == str(rel)
 
 

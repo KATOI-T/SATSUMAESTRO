@@ -5,6 +5,7 @@ from __future__ import annotations
 import errno
 import json
 import locale
+import logging
 import os
 import stat
 from pathlib import Path
@@ -190,20 +191,40 @@ def test_replace_atomic_does_not_copy_the_mode_on_windows(tmp_path: Path) -> Non
     assert _mode(f) == _default_mode()
 
 
-def test_replace_atomic_writes_even_when_the_mode_cannot_be_copied(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def _refuse_chmod(path: object, mode: int) -> None:
+    raise PermissionError(errno.EPERM, "Operation not permitted")
+
+
+def test_replace_atomic_writes_and_logs_when_the_mode_cannot_be_copied(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    # chmod を受け付けない置き場でも、書き込み自体は通す。
-    f = tmp_path / "f.txt"
+    # chmod を受け付けない置き場でも書き込みは通し、権限が変わったことをログに残す
+    f = tmp_path / "tool"
     f.write_bytes(b"old")
-
-    def refuse(path: object, mode: int) -> None:
-        raise PermissionError(errno.EPERM, "Operation not permitted")
-
-    monkeypatch.setattr(textio.os, "chmod", refuse)
-    replace_atomic(f, b"new")
+    f.chmod(0o755)
+    monkeypatch.setattr(textio.os, "chmod", _refuse_chmod)
+    with caplog.at_level(logging.WARNING, logger=textio.__name__):
+        replace_atomic(f, b"new")
     assert f.read_bytes() == b"new"
+    assert _mode(f) == 0o600
     assert list(tmp_path.glob("*.tmp")) == []
+    assert [r.getMessage() for r in caplog.records] == [
+        f"{f} is written with mode 600, not 755: [Errno 1] Operation not permitted"
+    ]
+
+
+def test_replace_atomic_logs_nothing_when_a_refused_mode_is_already_there(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    f = tmp_path / "f.json"
+    f.write_bytes(b"old")
+    f.chmod(0o600)
+    monkeypatch.setattr(textio.os, "chmod", _refuse_chmod)
+    with caplog.at_level(logging.WARNING, logger=textio.__name__):
+        replace_atomic(f, b"new")
+    assert f.read_bytes() == b"new"
+    assert _mode(f) == 0o600
+    assert caplog.records == []
 
 
 def test_replace_atomic_copies_only_the_permission_bits(tmp_path: Path) -> None:

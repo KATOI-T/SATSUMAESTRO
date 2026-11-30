@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import errno
+import logging
 import os
 import secrets
 from dataclasses import dataclass
 from pathlib import Path
 
 from satsumaestro.osdep.host import Host, current_host
+
+_log = logging.getLogger(__name__)
 
 _BOM = b"\xef\xbb\xbf"
 _TMP_NAME_CHARS = 40
@@ -64,7 +67,7 @@ def replace_atomic(path: Path, data: bytes, host: Host | None = None) -> None:
         with os.fdopen(fd, "wb") as f:
             f.write(data)
         if mode is not None:
-            _chmod(tmp, mode)
+            _copy_mode(tmp, mode, path)
         os.replace(tmp, path)
     finally:
         tmp.unlink(missing_ok=True)
@@ -90,8 +93,12 @@ def _permission_bits(path: Path) -> int | None:
         return None
 
 
-def _chmod(path: Path, mode: int) -> None:
+def _copy_mode(tmp: Path, mode: int, path: Path) -> None:
+    """``tmp`` に ``mode`` を写す（写せずに権限が変わるならログに残し、書き込みは通す）。"""
     try:
-        os.chmod(path, mode)
-    except OSError:
-        pass
+        os.chmod(tmp, mode)
+    except OSError as e:
+        now = _permission_bits(tmp)
+        if now != mode:
+            shown = "unknown" if now is None else f"{now:03o}"
+            _log.warning("%s is written with mode %s, not %03o: %s", path, shown, mode, e)
