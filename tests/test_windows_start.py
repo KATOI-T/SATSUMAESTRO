@@ -215,9 +215,18 @@ def _find(
     )
 
 
-def test_env_points_to_git_bash() -> None:
-    found = _find({r"D:\tools\Git\bin\bash.exe"}, {GIT_BASH_ENV: r"D:\tools\Git\bin\bash.exe"})
-    assert (found.path, found.source) == (r"D:\tools\Git\bin\bash.exe", "env")
+@pytest.mark.parametrize(
+    ("root", "bash"),
+    [
+        (r"D:\tools\Git", r"D:\tools\Git\bin\bash.exe"),
+        # 共有の上の入れ先と、大小の違う書き方
+        (r"\\nas\tools\Git", r"\\nas\tools\Git\BIN\Bash.exe"),
+    ],
+)
+@pytest.mark.parametrize("marker", [r"\cmd\git.exe", r"\git-bash.exe"])
+def test_env_points_to_git_bash(root: str, bash: str, marker: str) -> None:
+    found = _find({bash, root + marker}, {GIT_BASH_ENV: bash})
+    assert (found.path, found.source) == (bash, "env")
 
 
 @pytest.mark.parametrize(
@@ -227,12 +236,28 @@ def test_env_points_to_git_bash() -> None:
         # WSL の入口。Git Bash ではない（パスの読み方が違う）。
         (r"C:\Windows\System32\bash.exe", True),
         (r"C:\Users\me\AppData\Local\Microsoft\WindowsApps\bash.exe", True),
+        # あるファイルでも、Git for Windows の bin\bash.exe でなければ使わない。
+        (r"D:\notes.txt", True),
+        (GIT + r"\usr\bin\bash.exe", True),
+        (GIT + r"\bin\sh.exe", True),
+        (r"C:\msys64\usr\bin\bash.exe", True),
+        (r"C:\cygwin64\bin\bash.exe", True),
     ],
 )
 def test_env_that_cannot_be_used_does_not_fall_back(configured: str, present: bool) -> None:
     # 指した場所が使えないとき、黙って既定の場所に落とさない（利用者が気づけない）。
-    files = {BASH, configured} if present else {BASH}
+    files = {BASH, GIT_CMD} | ({configured} if present else set())
     found = _find(files, {GIT_BASH_ENV: configured, "ProgramFiles": r"C:\Program Files"})
+    assert (found.path, found.rejected) == (None, configured)
+
+
+@pytest.mark.parametrize(
+    "configured", [r"Git\bin\bash.exe", r"\Git\bin\bash.exe", r"D:Git\bin\bash.exe"]
+)
+def test_env_with_a_relative_path_is_not_used(configured: str) -> None:
+    # 相対パス（根相対・ドライブ相対も）は作業場所から読まれ得る。Git の形をしていても使わない。
+    marker = configured.replace(r"bin\bash.exe", r"cmd\git.exe")
+    found = _find({configured, marker}, {GIT_BASH_ENV: configured})
     assert (found.path, found.rejected) == (None, configured)
 
 
@@ -357,9 +382,10 @@ def test_the_setting_is_read_from_the_environment_with_dotenv(
 ) -> None:
     # 呼び元が環境を渡さないときは、.env を重ねた環境（os.environ に書かない値も）から読む。
     bash = r"D:\tools\Git\bin\bash.exe"
+    files = {bash, r"D:\tools\Git\cmd\git.exe"}
     monkeypatch.setattr(host_mod, "_settings", {GIT_BASH_ENV: bash})
     monkeypatch.delenv(GIT_BASH_ENV, raising=False)
-    found = find_git_bash(WINDOWS, exists=lambda p: p == bash, registry=lambda: [])
+    found = find_git_bash(WINDOWS, exists=lambda p: p in files, registry=lambda: [])
     assert (found.path, found.source) == (bash, "env")
 
 

@@ -82,7 +82,7 @@ def find_git_bash(
     configured = written.strip().strip('"')
     if configured:
         # 指した場所が使えなければ、ほかに落とさずに返す（指定の誤りに気づけるように）
-        if exists(configured) and not _is_wsl_launcher(configured):
+        if _configured_git_bash(configured, exists):
             return GitBashLookup(configured, "env")
         return GitBashLookup(None, "env", configured)
     # PATH の絶対パスの項目だけを見る（作業場所に置かれた git.exe から辿らない）
@@ -163,6 +163,18 @@ def _system_root(env: Mapping[str, str], *parts: str) -> list[str]:
     if not root or not PureWindowsPath(root).is_absolute():
         return []
     return [ntpath.join(root, "System32", *parts)]
+
+
+def _configured_git_bash(path: str, exists: Callable[[str], bool]) -> bool:
+    """設定で指した ``path`` が、Git for Windows の入れ先の ``bin\\bash.exe`` か。"""
+    # 相対パス（ドライブ相対・根相対も）は作業場所から読まれ得るので受けない
+    if not PureWindowsPath(path).is_absolute():
+        return False
+    bin_dir = ntpath.dirname(path)
+    names = ntpath.basename(path).casefold(), ntpath.basename(bin_dir).casefold()
+    if names != ("bash.exe", "bin"):
+        return False
+    return _git_for_windows_bash(ntpath.dirname(bin_dir), exists) is not None
 
 
 def _bash_for_git(directory: str, exists: Callable[[str], bool]) -> str | None:
