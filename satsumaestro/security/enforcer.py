@@ -6,7 +6,8 @@ from enum import StrEnum
 from pathlib import Path, PurePath
 from typing import Any
 
-from satsumaestro.util.paths import inside_entry, names_component, resolve_from
+from satsumaestro.osdep.paths import names_component, resolve_from
+from satsumaestro.util.paths import inside_entry
 
 
 class PermissionMode(StrEnum):

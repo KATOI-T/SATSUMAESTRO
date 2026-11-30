@@ -11,15 +11,10 @@ from collections.abc import Callable, Generator, Iterator
 from pathlib import Path, PurePath
 from typing import NamedTuple
 
+from satsumaestro.osdep.paths import names_component
 from satsumaestro.security import command_words
 from satsumaestro.security.find_expr import FindExpression, exec_actions
-from satsumaestro.util.paths import (
-    AGENT_DIRNAME,
-    default_config_home,
-    in_state_dir,
-    inside_entry,
-    names_component,
-)
+from satsumaestro.util.paths import AGENT_DIRNAME, default_config_home, in_state_dir, inside_entry
 
 PROHIBITED_DELETION_PREFIX = "deletion prohibited:"
 

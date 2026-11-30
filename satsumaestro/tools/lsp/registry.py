@@ -7,9 +7,9 @@ import os
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote, urlparse
 
 from satsumaestro.config.models import LspConfig, SandboxConfig
+from satsumaestro.osdep.paths import display, uri_to_path
 from satsumaestro.osdep.textio import read_text_file, write_text_file
 from satsumaestro.security.sandbox import child_environment
 from satsumaestro.tools.lsp.client import LspClient
@@ -30,11 +30,6 @@ _log = logging.getLogger(__name__)
 
 _MAX_ITEMS = 100
 _DIAGNOSTICS_WAIT_S = 10.0
-
-
-def _uri_to_path(uri: str) -> str:
-    parsed = urlparse(uri)
-    return unquote(parsed.path) if parsed.scheme == "file" else uri
 
 
 _POSITION_METHODS: dict[LspRequest, str] = {
@@ -318,12 +313,12 @@ class LanguageServers:
 
     def _rel(self, path: Path) -> str:
         try:
-            return str(path.relative_to(self.root))
+            return display(path.relative_to(self.root))
         except ValueError:
-            return str(path)
+            return display(path)
 
     def _rel_uri(self, uri: str) -> str:
-        return self._rel(Path(_uri_to_path(uri))) if uri else "?"
+        return self._rel(Path(uri_to_path(uri))) if uri else "?"
 
 
 def _apply_edits(text: str, edits: list[dict[str, Any]]) -> str:

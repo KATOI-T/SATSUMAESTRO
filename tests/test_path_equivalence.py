@@ -9,6 +9,7 @@ import pytest
 
 from satsumaestro.engine.events import MessageStop, TextDelta, ToolUse
 from satsumaestro.engine.turn import PermissionOutcome
+from satsumaestro.osdep.paths import names_component, rule_form
 from satsumaestro.prompt import builder
 from satsumaestro.prompt.builder import SystemPromptBuilder
 from satsumaestro.security import PermissionMode, classify, deletion_guard, state_write_guard
@@ -25,7 +26,7 @@ from satsumaestro.security.policy_markdown import parse_policy_markdown
 from satsumaestro.security.state_write_guard import PROHIBITED_STATE_WRITE_PREFIX
 from satsumaestro.session.models import ToolResultBlock
 from satsumaestro.util.errors import StateDirError
-from satsumaestro.util.paths import in_state_dir, names_component, rule_form
+from satsumaestro.util.paths import in_state_dir
 from tests.test_p145_plan_exit_nudge import _runtime
 
 RO = PermissionMode.READ_ONLY

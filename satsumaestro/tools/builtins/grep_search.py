@@ -9,6 +9,7 @@ from typing import ClassVar, Literal
 
 from pydantic import BaseModel, Field
 
+from satsumaestro.osdep.paths import display
 from satsumaestro.osdep.textio import read_text_file
 from satsumaestro.security.auto_allow import SecretMatcher
 from satsumaestro.security.enforcer import PermissionMode
@@ -135,7 +136,7 @@ class GrepSearch(Tool):
             return None
 
         def _emit_content(
-            rel: Path, lines: list[str], linenos: list[int], results: list[str], hits: int
+            rel: str, lines: list[str], linenos: list[int], results: list[str], hits: int
         ) -> tuple[int, bool]:
             """1 ファイル分の content 出力。"""
             matched = set(linenos)
@@ -177,7 +178,7 @@ class GrepSearch(Tool):
                         found = any(regex.search(line) for line in text.splitlines())
                     if not found:
                         continue
-                    results.append(str(rel))
+                    results.append(display(rel))
                     hits += 1
                     if hits >= _MAX_HITS:
                         results.append(f"... (truncated at {_MAX_HITS} files)")
@@ -188,13 +189,13 @@ class GrepSearch(Tool):
                 if not linenos:
                     continue
                 if inp.output_mode == "count":
-                    results.append(f"{rel}:{count}")
+                    results.append(f"{display(rel)}:{count}")
                     hits += count
                     if hits >= _MAX_HITS:
                         results.append(f"... (truncated at {_MAX_HITS} matches)")
                         return results
                     continue
-                hits, truncated = _emit_content(rel, lines, linenos, results, hits)
+                hits, truncated = _emit_content(display(rel), lines, linenos, results, hits)
                 if truncated:
                     results.append(f"... (truncated at {_MAX_HITS} matches)")
                     return results
