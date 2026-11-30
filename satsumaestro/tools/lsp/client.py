@@ -10,9 +10,10 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from satsumaestro.osdep.process import isolate_kwargs, kill_tree
+from satsumaestro.osdep.textio import read_text_file
 from satsumaestro.security.secret_env import strip_secret_env
 from satsumaestro.util.errors import ToolError
-from satsumaestro.util.proc import terminate
 
 _log = logging.getLogger(__name__)
 
@@ -85,7 +86,7 @@ class LspClient:
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
-            start_new_session=True,
+            **isolate_kwargs(),
         )
         self._reader_task = asyncio.create_task(self._read_loop())
         result = await self.request(
@@ -118,7 +119,7 @@ class LspClient:
                 await self._reader_task
             except asyncio.CancelledError:
                 pass
-        await terminate(self._proc)
+        await kill_tree(self._proc)
         for fut in self._pending.values():
             if not fut.done():
                 fut.cancel()
@@ -198,7 +199,7 @@ class LspClient:
     async def open_document(self, path: Path, language_id: str) -> str:
         """ファイルを（再）オープンして uri を返す。"""
         uri = path.as_uri()
-        text = path.read_text(encoding="utf-8", errors="replace")
+        text = read_text_file(path, errors="replace").text
         if uri in self._open_uris:
             await self.notify("textDocument/didClose", {"textDocument": {"uri": uri}})
             self._open_uris.discard(uri)

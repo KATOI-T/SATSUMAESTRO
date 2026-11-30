@@ -23,6 +23,8 @@ from satsumaestro.i18n.state import LanguageState
 from satsumaestro.i18n.text import ui
 from satsumaestro.orchestration.hook import DecompositionCoordinator
 from satsumaestro.orchestration.runner import Orchestrator
+from satsumaestro.osdep.process import isolate_kwargs, kill_tree
+from satsumaestro.osdep.proctext import decode_output
 from satsumaestro.prompt.builder import SystemPromptBuilder, format_tool_catalog
 from satsumaestro.prompt.instructions import instruction_tokens
 from satsumaestro.providers.base import Provider
@@ -34,7 +36,6 @@ from satsumaestro.session.store import JSONLSessionStore, new_session
 from satsumaestro.tools import default_registry, unavailable_tools
 from satsumaestro.util.errors import ConfigError, EvalAgentError, SatsumaError
 from satsumaestro.util.lang import UNDETERMINED, detect_language, strip_non_prose
-from satsumaestro.util.proc import terminate
 
 _PROMPT_PLACEHOLDER = "{prompt}"
 DEFAULT_AGENT_TIMEOUT_S = 600.0
@@ -443,7 +444,7 @@ class CliAgent:
                 stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
-                start_new_session=True,
+                **isolate_kwargs(),
             )
         except OSError as e:
             raise EvalAgentError(
@@ -452,15 +453,15 @@ class CliAgent:
         try:
             stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=self._timeout_s)
         except TimeoutError as e:
-            await terminate(proc)
+            await kill_tree(proc)
             limit = f"{self._timeout_s:.0f}s"
             raise EvalAgentError(
                 ui("evals.agents.agent_timed_out_after", name=self._name, limit=limit)
             ) from e
         if proc.returncode != 0:
-            detail = stderr.decode(errors="replace").strip()
+            detail = decode_output(stderr).strip()
             if not detail:
-                output = stdout.decode(errors="replace").strip()
+                output = decode_output(stdout).strip()
                 try:
                     error_obj = json.loads(output)
                 except json.JSONDecodeError:
@@ -473,7 +474,7 @@ class CliAgent:
                     )
             detail = detail[:200]
             raise EvalAgentError(f"agent {self._name}: exit {proc.returncode}: {detail}")
-        text = stdout.decode(errors="replace").strip()
+        text = decode_output(stdout).strip()
         if self._parse_json:
             return _parse_agent_json(text)
         return AgentAnswer(final_text=text, empty_final=not text)

@@ -7,9 +7,10 @@ import os
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote, urlparse
 
 from satsumaestro.config.models import LspConfig, SandboxConfig
+from satsumaestro.osdep.paths import display, uri_to_path
+from satsumaestro.osdep.textio import read_text_file, write_text_file
 from satsumaestro.security.sandbox import child_environment
 from satsumaestro.tools.lsp.client import LspClient
 from satsumaestro.tools.lsp.models import (
@@ -29,11 +30,6 @@ _log = logging.getLogger(__name__)
 
 _MAX_ITEMS = 100
 _DIAGNOSTICS_WAIT_S = 10.0
-
-
-def _uri_to_path(uri: str) -> str:
-    parsed = urlparse(uri)
-    return unquote(parsed.path) if parsed.scheme == "file" else uri
 
 
 _POSITION_METHODS: dict[LspRequest, str] = {
@@ -243,9 +239,9 @@ class LanguageServers:
         )
         if not isinstance(result, list) or not result:
             return f"already formatted: {self._rel(path)}"
-        text = path.read_text(encoding="utf-8", errors="replace")
-        new_text = _apply_edits(text, result)
-        path.write_text(new_text, encoding="utf-8")
+        doc = read_text_file(path, errors="replace")
+        new_text = _apply_edits(doc.text, result)
+        write_text_file(path, new_text, doc.newline, doc.bom)
         return f"applied {len(result)} formatting edits to {self._rel(path)}"
 
     def _format_hover(self, result: object) -> str:
@@ -317,12 +313,12 @@ class LanguageServers:
 
     def _rel(self, path: Path) -> str:
         try:
-            return str(path.relative_to(self.root))
+            return display(path.relative_to(self.root))
         except ValueError:
-            return str(path)
+            return display(path)
 
     def _rel_uri(self, uri: str) -> str:
-        return self._rel(Path(_uri_to_path(uri))) if uri else "?"
+        return self._rel(Path(uri_to_path(uri))) if uri else "?"
 
 
 def _apply_edits(text: str, edits: list[dict[str, Any]]) -> str:

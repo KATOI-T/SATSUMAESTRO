@@ -14,6 +14,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from satsumaestro.orchestration.ids import UnknownIdError, make_id
+from satsumaestro.osdep.process import resolve_executable
 from satsumaestro.util.clock import now_ms
 from satsumaestro.util.errors import OrchestrationError
 from satsumaestro.util.paths import is_within
@@ -247,8 +248,11 @@ def _paths_in(prompt: str) -> list[str]:
 
 
 def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[bytes] | None:
+    git = resolve_executable("git")
+    if git is None:
+        return None
     try:
-        return subprocess.run(["git", *args], cwd=cwd, capture_output=True, check=False)
+        return subprocess.run([git, *args], cwd=cwd, capture_output=True, check=False)
     except OSError:
         return None
 

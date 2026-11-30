@@ -11,8 +11,8 @@ from typing import Any, Literal
 import regex
 from pydantic import BaseModel, Field
 
+from satsumaestro.osdep.paths import rule_form
 from satsumaestro.security.enforcer import PermissionMode, mode_le
-from satsumaestro.util.paths import rule_form
 
 _log = logging.getLogger(__name__)
 

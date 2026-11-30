@@ -11,6 +11,8 @@ from dataclasses import dataclass
 from difflib import SequenceMatcher
 from pathlib import Path
 
+from satsumaestro.osdep.proctext import decode_output
+
 FLAG_REJECT = "syntax-reject"
 FLAG_WARNING = "syntax-warning"
 
@@ -91,11 +93,6 @@ def check_syntax(path: Path, text: str) -> SyntaxVerdict | None:
     return None
 
 
-def before_text(path: Path) -> str | None:
-    """検査用に編集前の本文を読む（無ければ None＝新規ファイル）。"""
-    return path.read_text(encoding="utf-8") if path.is_file() else None
-
-
 def check_edit(path: Path, before_text: str | None, after_text: str) -> EditCheck:
     """編集前後を検査する。"""
     after = check_syntax(path, after_text)
@@ -147,20 +144,21 @@ def _node_check(node: str, text: str, suffix: str) -> SyntaxVerdict | None:
         with tempfile.TemporaryDirectory(prefix="satsuma-syntax-") as tmp:
             target = Path(tmp) / f"check{suffix}"
             target.write_text(text, encoding="utf-8")
+            # バイトで受ける。locale の文字コードで読むと、読めない出力で edit_file まで落ちる。
             proc = subprocess.run(
                 [node, "--check", str(target)],
                 capture_output=True,
-                text=True,
                 timeout=NODE_TIMEOUT_S,
             )
     except (OSError, subprocess.SubprocessError):
         return None
+    stderr = decode_output(proc.stderr)
     if proc.returncode == 0:
         return SyntaxVerdict(ok=True)
-    message = _node_message(proc.stderr)
+    message = _node_message(stderr)
     if message is None:
         return None
-    return SyntaxVerdict(ok=False, line=_node_line(proc.stderr), message=message)
+    return SyntaxVerdict(ok=False, line=_node_line(stderr), message=message)
 
 
 def _node_line(stderr: str) -> int | None:

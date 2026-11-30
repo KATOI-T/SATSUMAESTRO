@@ -11,6 +11,7 @@ from typing import ClassVar
 
 from pydantic import BaseModel, Field
 
+from satsumaestro.osdep.paths import display
 from satsumaestro.security.enforcer import PermissionMode
 from satsumaestro.tools.base import Tool, ToolContext, ToolResult, ToolSpec
 from satsumaestro.tools.schema import model_tool_schema
@@ -168,7 +169,7 @@ class GlobSearch(Tool):
                         mtime = abs_path.stat().st_mtime
                     except OSError:
                         mtime = 0.0
-                    scored.append((mtime, str(rel)))
+                    scored.append((mtime, display(rel)))
             scored.sort(key=lambda t: (-t[0], t[1]))
             hits = [path for _, path in scored]
             if len(hits) > inp.limit:

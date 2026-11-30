@@ -1,13 +1,15 @@
-"""子プロセスの確実な停止・回収。"""
+"""バックグラウンド bash の台帳（起動・増分の読み出し・終了時の停止）。"""
 
 from __future__ import annotations
 
 import asyncio
-import os
 import shutil
-import signal
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from satsumaestro.osdep.process import isolate_kwargs, terminate_tree
+from satsumaestro.osdep.proctext import decode_output
+from satsumaestro.osdep.shell import current_shell
 
 BACKGROUND_TERMINATE_GRACE_S = 2.0
 COMMAND_PREVIEW_CHARS = 80
@@ -45,22 +47,20 @@ class BackgroundProcessRegistry:
         self._seq = 0
 
     async def spawn(self, command: str, *, cwd: Path, env: dict[str, str]) -> BackgroundTask:
-        """``command`` を ``/bin/sh -c`` でデタッチ起動し、台帳へ登録して返す。"""
+        """``command`` をシェルでデタッチ起動し、台帳へ登録して返す。"""
         self._seq += 1
         task_id = f"bg-{self._seq}"
         self._log_dir.mkdir(parents=True, exist_ok=True)
         log_path = self._log_dir / f"{task_id}.log"
         with log_path.open("wb") as fh:
             proc = await asyncio.create_subprocess_exec(
-                "/bin/sh",
-                "-c",
-                command,
+                *current_shell().argv(command),
                 cwd=cwd,
                 env=env,
                 stdin=asyncio.subprocess.DEVNULL,
                 stdout=fh,
                 stderr=asyncio.subprocess.STDOUT,
-                start_new_session=True,
+                **isolate_kwargs(),
             )
         task = BackgroundTask(task_id=task_id, command=command, proc=proc, log_path=log_path)
         task.waiter = asyncio.create_task(proc.wait())
@@ -83,9 +83,9 @@ class BackgroundProcessRegistry:
             return ""
         task.read_offset += len(data)
         if len(data) <= UNREAD_TAIL_BYTES:
-            return data.decode(errors="replace")
+            return decode_output(data)
         omitted = len(data) - UNREAD_TAIL_BYTES
-        tail = data[-UNREAD_TAIL_BYTES:].decode(errors="replace")
+        tail = decode_output(data[-UNREAD_TAIL_BYTES:])
         return f"[... {omitted} bytes of earlier unread output omitted ...]\n{tail}"
 
     def take_completed_unnotified(self) -> list[BackgroundTask]:
@@ -99,42 +99,10 @@ class BackgroundProcessRegistry:
         """残存プロセスを SIGTERM（猶予後 SIGKILL）で停止し、ログ置き場を片付ける。"""
         for t in self._tasks.values():
             if t.running:
-                await terminate_graceful(t.proc, grace_s=BACKGROUND_TERMINATE_GRACE_S)
+                await terminate_tree(t.proc, grace_s=BACKGROUND_TERMINATE_GRACE_S)
             if t.waiter is not None:
                 try:
                     await t.waiter
                 except asyncio.CancelledError:
                     pass
         shutil.rmtree(self._log_dir, ignore_errors=True)
-
-
-async def terminate_graceful(proc: asyncio.subprocess.Process, *, grace_s: float) -> None:
-    """プロセスグループへ SIGTERM → ``grace_s`` 待ち → 残っていれば SIGKILL。"""
-    if proc.returncode is not None:
-        return
-    try:
-        os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
-    except (ProcessLookupError, PermissionError, AttributeError, OSError):
-        try:
-            proc.terminate()
-        except ProcessLookupError:
-            return
-    try:
-        await asyncio.wait_for(proc.wait(), timeout=grace_s)
-    except TimeoutError:
-        await terminate(proc)
-
-
-async def terminate(proc: asyncio.subprocess.Process) -> None:
-    """``proc`` とその子孫を停止し、ゾンビ化しないよう ``wait`` で回収する。"""
-    try:
-        os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-    except (ProcessLookupError, PermissionError, AttributeError, OSError):
-        try:
-            proc.kill()
-        except ProcessLookupError:
-            pass
-    try:
-        await proc.wait()
-    except ProcessLookupError:
-        pass

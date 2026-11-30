@@ -7,12 +7,12 @@ from typing import ClassVar
 
 from pydantic import BaseModel, Field
 
+from satsumaestro.osdep.textio import TextFile, read_existing, write_text_file
 from satsumaestro.security.enforcer import PermissionMode
 from satsumaestro.tools import fs_errors, overwrite_guard, related_code, syntax_check
 from satsumaestro.tools.base import Tool, ToolContext, ToolResult, ToolSpec
 from satsumaestro.tools.schema import model_tool_schema
 from satsumaestro.util import chunking
-from satsumaestro.util.jsonl import write_text_atomic
 
 
 class WriteFile(Tool):
@@ -39,7 +39,8 @@ class WriteFile(Tool):
         real = ctx.jail.resolve(inp.path)
         note = ""
         flags: list[str] = []
-        before = await asyncio.to_thread(syntax_check.before_text, real)
+        existing = await asyncio.to_thread(read_existing, real)
+        before = existing.text if existing is not None else None
         if (
             before is not None
             and ctx.reads is not None
@@ -66,7 +67,8 @@ class WriteFile(Tool):
                 if check.before_ok:
                     flags.append(syntax_check.FLAG_WARNING)
         try:
-            await asyncio.to_thread(write_text_atomic, real, inp.content)
+            form = existing or TextFile("")
+            await asyncio.to_thread(write_text_file, real, inp.content, form.newline, form.bom)
         except OSError as e:
             return fs_errors.error_result(e, inp.path)
         if ctx.reads is not None:

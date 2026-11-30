@@ -6,6 +6,8 @@ import hashlib
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from satsumaestro.osdep.textio import read_text_file
+
 FLAG_STALE = "edit-stale"
 OVERWRITE_REJECT_LIMIT = 2
 
@@ -104,7 +106,8 @@ class ReadLedger:
 
 
 def _read(path: Path) -> str | None:
+    # ファイル系のツールが見る本文（改行を \n にそろえ BOM を外したもの）で比べる。
     try:
-        return path.read_text(encoding="utf-8")
+        return read_text_file(path).text
     except (OSError, UnicodeDecodeError):
         return None

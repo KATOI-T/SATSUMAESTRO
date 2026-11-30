@@ -37,11 +37,11 @@ from satsumaestro.orchestration.worker import (
     combine_roots,
     receipt_mismatches,
 )
+from satsumaestro.osdep.process import isolate_kwargs, terminate_tree
 from satsumaestro.providers.choice import HOST_ENV
 from satsumaestro.security.secret_env import PROVIDER_KEY_VARS
 from satsumaestro.util.environ import ENVIRON, WORKER_DOTENV_ENV
 from satsumaestro.util.errors import OrchestrationError
-from satsumaestro.util.proc import terminate_graceful
 
 _log = logging.getLogger(__name__)
 
@@ -193,8 +193,8 @@ class WorkerSupervisor:
                 stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
-                start_new_session=True,
                 limit=_STREAM_LIMIT,
+                **isolate_kwargs(),
             )
         except OSError as e:
             return self.ledger.fail(
@@ -320,7 +320,7 @@ class WorkerSupervisor:
                     self._next_seq(), cause=FailureCause.INFRASTRUCTURE, detail=message
                 ),
             )
-            await terminate_graceful(proc, grace_s=self.config.terminate_grace_s)
+            await terminate_tree(proc, grace_s=self.config.terminate_grace_s)
             return
         code = await proc.wait()
         if not got_result:
@@ -359,13 +359,13 @@ class WorkerSupervisor:
                 detail=stalled.error.message if stalled.error else None,
             ),
         )
-        await terminate_graceful(proc, grace_s=self.config.terminate_grace_s)
+        await terminate_tree(proc, grace_s=self.config.terminate_grace_s)
 
     async def _on_misdelivery(
         self, worker_id: str, proc: asyncio.subprocess.Process, problem: _HandshakeProblem
     ) -> None:
         """宛先違い: 子を止めて記録し、送り直すか親に委ねる。"""
-        await terminate_graceful(proc, grace_s=self.config.terminate_grace_s)
+        await terminate_tree(proc, grace_s=self.config.terminate_grace_s)
         after = self.ledger.record_misdelivery(
             worker_id,
             problem.misdelivery,
@@ -491,7 +491,7 @@ class WorkerSupervisor:
             reader.cancel()
         proc = self._procs.pop(worker_id, None)
         if proc is not None:
-            await terminate_graceful(proc, grace_s=self.config.terminate_grace_s)
+            await terminate_tree(proc, grace_s=self.config.terminate_grace_s)
         if reader is not None:
             await asyncio.gather(reader, return_exceptions=True)
 

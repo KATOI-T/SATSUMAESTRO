@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Literal
 
 from satsumaestro.config.models import SandboxConfig
+from satsumaestro.osdep.proctext import child_env
 from satsumaestro.security.secret_env import strip_secret_env
 
 FS_MODE_VAR = "SATSUMA_FS_MODE"
@@ -88,7 +89,7 @@ def bash_environment(
             env.pop(name, None)
     env[FS_MODE_VAR] = isolation.filesystem_mode.value
     env[FS_MOUNTS_VAR] = os.pathsep.join(str(p) for p in mounts)
-    return env
+    return child_env(env)
 
 
 def child_environment(
@@ -97,11 +98,13 @@ def child_environment(
     """フック・LSP サーバなど bash 以外の子プロセスへ渡す環境（既定の元は ``os.environ``）。"""
     cfg = config if config is not None else SandboxConfig()
     source = base if base is not None else os.environ
-    return strip_secret_env(
-        source,
-        extra_strip=cfg.env_strip,
-        keep=cfg.env_keep,
-        allow_list=cfg.env_mode == "allow-list",
+    return child_env(
+        strip_secret_env(
+            source,
+            extra_strip=cfg.env_strip,
+            keep=cfg.env_keep,
+            allow_list=cfg.env_mode == "allow-list",
+        )
     )
 
 

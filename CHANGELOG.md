@@ -5,6 +5,29 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- bash, hooks, language servers, the git commands for the system prompt, workers and eval agents
+  start and stop their child processes in one place. On macOS and Linux the commands run with the
+  same arguments and are stopped the same way as before.
+
+### Fixed
+
+- `edit_file`, `append_file`, `write_file`, `notebook_edit` and language-server formatting write an
+  existing file back with its own line endings, UTF-8 BOM and permission bits. Before, CRLF became
+  LF, the BOM was dropped and an executable file lost its `x` bits. A file is written with CRLF only
+  when every line ending in it is CRLF, and the new text is brought to that style first; a new file,
+  or one with no line ending, is written as given. `read_file` and `grep_search` show a CRLF file with
+  LF and without the BOM.
+  ([#89](https://github.com/KATOI-T/SATSUMAESTRO/issues/89))
+- Files, settings and records are rewritten through a temporary file with a new random name in the
+  same directory, created only when nothing has that name, and readable only by the owner until the
+  old permission bits are copied to it. Before, the temporary file was `.<name>.tmp`: a file already
+  there was written over and moved onto the file being written, and a settings file with mode `0600`
+  became `0644`.
+
 ## [0.5.4] - 2026-11-30
 
 ### Added
