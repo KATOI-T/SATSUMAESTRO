@@ -12,10 +12,11 @@ from typing import TYPE_CHECKING, Any
 from pydantic import BaseModel
 
 from satsumaestro.config.models import HookConfig, SandboxConfig
+from satsumaestro.osdep.process import isolate_kwargs, kill_tree
+from satsumaestro.osdep.shell import current_shell
 from satsumaestro.security.policy import PermissionOutcome
 from satsumaestro.security.sandbox import child_environment
 from satsumaestro.tools.base import ToolResult
-from satsumaestro.util.proc import terminate
 
 if TYPE_CHECKING:
     from satsumaestro.engine.events import ToolUse
@@ -115,14 +116,14 @@ class HookRunner:
     async def _run(self, cmd: str, payload: dict[str, Any]) -> dict[str, Any] | None:
         """1 コマンドを実行し stdout の JSON を返す。"""
         try:
-            proc = await asyncio.create_subprocess_shell(
-                cmd,
+            proc = await asyncio.create_subprocess_exec(
+                *current_shell().argv(cmd),
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 cwd=str(self._cwd),
                 env=child_environment(self._sandbox, self._env),
-                start_new_session=True,
+                **isolate_kwargs(),
             )
         except OSError as e:
             _log.warning("hook failed to spawn (%s): %s", cmd, e)
@@ -135,7 +136,7 @@ class HookRunner:
             )
         except TimeoutError:
             _log.warning("hook timed out: %s", cmd)
-            await terminate(proc)
+            await kill_tree(proc)
             return None
 
         if proc.returncode != 0:

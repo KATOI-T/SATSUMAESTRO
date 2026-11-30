@@ -10,6 +10,8 @@ from typing import ClassVar, Literal
 
 from pydantic import BaseModel, Field
 
+from satsumaestro.osdep.process import foreground_kwargs, kill_foreground
+from satsumaestro.osdep.shell import current_shell
 from satsumaestro.security.enforcer import PermissionMode
 from satsumaestro.security.sandbox import (
     AUTO_ALLOWED_GIT_CONFIG,
@@ -153,15 +155,6 @@ def _clip_output(text: str) -> str:
     )
 
 
-async def _kill_and_reap(proc: asyncio.subprocess.Process) -> None:
-    """``proc`` を kill して回収する。"""
-    try:
-        proc.kill()
-    except ProcessLookupError:
-        pass
-    await proc.wait()
-
-
 MAX_TIMEOUT_S = 600.0
 
 
@@ -253,20 +246,19 @@ class Bash(Tool):
                 )
             )
         proc = await asyncio.create_subprocess_exec(
-            "/bin/sh",
-            "-c",
-            inp.command,
+            *current_shell().argv(inp.command),
             cwd=ctx.workspace_root,
             env=env,
             stdin=DEVNULL,
             stdout=PIPE,
             stderr=STDOUT,
+            **foreground_kwargs(),
         )
         timeout_s = min(inp.timeout_s, MAX_TIMEOUT_S)
         try:
             out, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout_s)
         except TimeoutError:
-            await _kill_and_reap(proc)
+            await kill_foreground(proc)
             capped = (
                 f" timeout_s is capped at {MAX_TIMEOUT_S:g}s; run longer commands with "
                 "run_in_background and read them with bash_output."
@@ -285,7 +277,7 @@ class Bash(Tool):
             plain = f"timeout after {timeout_s}s"
             return ToolResult(output=f"{plain}.{capped}" if capped else plain, is_error=True)
         except asyncio.CancelledError:
-            await _kill_and_reap(proc)
+            await kill_foreground(proc)
             raise
         text = _clip_output(out.decode(errors="replace"))
         if proc.returncode != 0:

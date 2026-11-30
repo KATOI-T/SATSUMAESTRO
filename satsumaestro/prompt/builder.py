@@ -10,10 +10,10 @@ from pathlib import Path
 
 from satsumaestro.config.models import RuntimeConfig
 from satsumaestro.i18n.state import LanguageState
+from satsumaestro.osdep.process import isolate_kwargs, kill_tree, resolve_executable
 from satsumaestro.prompt.instructions import discover_instructions
 from satsumaestro.util import chunking
 from satsumaestro.util.lang import language_name
-from satsumaestro.util.proc import terminate
 
 _HALF_SEPARATOR = "\n\n"
 
@@ -477,14 +477,17 @@ async def _filter_overrides(cwd: Path) -> tuple[str, ...] | None:
 
 async def _git_text(cwd: Path, *args: str) -> str | None:
     """git サブコマンドを実行し stdout を返す。"""
+    git = resolve_executable("git")
+    if git is None:
+        return None
     try:
         proc = await asyncio.create_subprocess_exec(
-            "git",
+            git,
             *args,
             cwd=str(cwd),
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
-            start_new_session=True,
+            **isolate_kwargs(),
         )
     except OSError:
         return None
@@ -492,7 +495,7 @@ async def _git_text(cwd: Path, *args: str) -> str | None:
     try:
         stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=_GIT_TIMEOUT_S)
     except TimeoutError:
-        await terminate(proc)
+        await kill_tree(proc)
         return None
     if proc.returncode != 0:
         return None

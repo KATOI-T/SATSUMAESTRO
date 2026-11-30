@@ -49,6 +49,7 @@ from satsumaestro.orchestration import (
     TeamStatus,
 )
 from satsumaestro.orchestration.runner import Orchestrator
+from satsumaestro.osdep.process import kill_foreground
 from satsumaestro.prompt.builder import SystemPromptBuilder
 from satsumaestro.providers.base import ApiRequest, ProviderKind
 from satsumaestro.security.enforcer import PermissionMode
@@ -686,7 +687,7 @@ async def test_bash_cancel_after_process_exit_keeps_cancelled() -> None:
         try:
             await asyncio.sleep(60)
         except asyncio.CancelledError:
-            await bash_mod._kill_and_reap(cast(asyncio.subprocess.Process, proc))
+            await kill_foreground(cast(asyncio.subprocess.Process, proc))
             raise
 
     run = asyncio.create_task(doomed())

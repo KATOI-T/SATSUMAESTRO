@@ -23,6 +23,7 @@ from satsumaestro.i18n.state import LanguageState
 from satsumaestro.i18n.text import ui
 from satsumaestro.orchestration.hook import DecompositionCoordinator
 from satsumaestro.orchestration.runner import Orchestrator
+from satsumaestro.osdep.process import isolate_kwargs, kill_tree
 from satsumaestro.prompt.builder import SystemPromptBuilder, format_tool_catalog
 from satsumaestro.prompt.instructions import instruction_tokens
 from satsumaestro.providers.base import Provider
@@ -34,7 +35,6 @@ from satsumaestro.session.store import JSONLSessionStore, new_session
 from satsumaestro.tools import default_registry, unavailable_tools
 from satsumaestro.util.errors import ConfigError, EvalAgentError, SatsumaError
 from satsumaestro.util.lang import UNDETERMINED, detect_language, strip_non_prose
-from satsumaestro.util.proc import terminate
 
 _PROMPT_PLACEHOLDER = "{prompt}"
 DEFAULT_AGENT_TIMEOUT_S = 600.0
@@ -443,7 +443,7 @@ class CliAgent:
                 stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
-                start_new_session=True,
+                **isolate_kwargs(),
             )
         except OSError as e:
             raise EvalAgentError(
@@ -452,7 +452,7 @@ class CliAgent:
         try:
             stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=self._timeout_s)
         except TimeoutError as e:
-            await terminate(proc)
+            await kill_tree(proc)
             limit = f"{self._timeout_s:.0f}s"
             raise EvalAgentError(
                 ui("evals.agents.agent_timed_out_after", name=self._name, limit=limit)
