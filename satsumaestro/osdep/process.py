@@ -95,13 +95,14 @@ def resolve_executable(
     if not (host or current_host()).is_windows:
         return name
     env = os.environ if environ is None else environ
-    for candidate in _windows_candidates(name, env.get("PATH", ""), env.get("PATHEXT", "")):
+    for candidate in path_candidates(name, env.get("PATH", ""), env.get("PATHEXT", "")):
         if os.path.isfile(candidate):
             return candidate
     return None
 
 
-def _windows_candidates(name: str, path: str, pathext: str) -> list[str]:
+def path_candidates(name: str, path: str, pathext: str) -> list[str]:
+    """``name`` を探す候補（PATH の項目の順 × 拡張子の順）。"""
     # 作業場所の git.exe を走らせないよう、カレントと相対の PATH の項目は探さない。
     if "/" in name or "\\" in name:
         return [name] if PureWindowsPath(name).is_absolute() else []

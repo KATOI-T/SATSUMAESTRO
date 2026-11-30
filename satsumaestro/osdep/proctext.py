@@ -1,11 +1,13 @@
-"""子プロセスの出力の復号と、子へ渡す環境。"""
+"""子プロセスの出力の復号と、子へ渡す環境。自分の標準出力の文字コード。"""
 
 from __future__ import annotations
 
 import codecs
 import ctypes
 import locale
-from collections.abc import Mapping
+import sys
+from collections.abc import Iterable, Mapping
+from typing import Any
 
 from satsumaestro.osdep.host import Host, current_host
 
@@ -50,3 +52,13 @@ def child_env(env: Mapping[str, str], host: Host | None = None) -> dict[str, str
     if (host or current_host()).is_windows:
         out.setdefault("PYTHONIOENCODING", "utf-8")
     return out
+
+
+def use_utf8_streams(host: Host | None = None, streams: Iterable[Any] | None = None) -> None:
+    """Windows では自分の標準出力と標準エラーを UTF-8 で書く（読めない字の扱いは変えない）。"""
+    if not (host or current_host()).is_windows:
+        return
+    for stream in (sys.stdout, sys.stderr) if streams is None else streams:
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(encoding="utf-8", errors=stream.errors)

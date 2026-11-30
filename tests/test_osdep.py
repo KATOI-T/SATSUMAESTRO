@@ -64,7 +64,10 @@ def _as_proc(fake: _FakeProc) -> asyncio.subprocess.Process:
 def no_group_signals(monkeypatch: pytest.MonkeyPatch) -> list[tuple[int, int]]:
     """プロセスグループへのシグナルを記録だけにする（REPL のグループを誤って止めない）。"""
     sent: list[tuple[int, int]] = []
-    monkeypatch.setattr(process_mod.os, "killpg", lambda pgid, sig: sent.append((pgid, sig)))
+    # Windows に os.killpg は無い。足してでも記録にし、Windows の分岐が使わないことを見る。
+    monkeypatch.setattr(
+        process_mod.os, "killpg", lambda pgid, sig: sent.append((pgid, sig)), raising=False
+    )
     return sent
 
 
@@ -116,6 +119,7 @@ def test_foreground_is_isolated_only_on_windows() -> None:
 # ── 止め方（POSIX は実際の子で） ──
 
 
+@pytest.mark.posix_only
 async def test_kill_tree_stops_the_grandchild() -> None:
     proc = await asyncio.create_subprocess_exec(
         *POSIX_SHELL.argv("sleep 30 & echo $!; wait"),
@@ -134,6 +138,7 @@ async def test_kill_tree_stops_the_grandchild() -> None:
     assert not _alive(grandchild)
 
 
+@pytest.mark.posix_only
 async def test_terminate_tree_asks_first_then_kills() -> None:
     polite = await asyncio.create_subprocess_exec(
         *POSIX_SHELL.argv("sleep 30"), **isolate_kwargs(POSIX)

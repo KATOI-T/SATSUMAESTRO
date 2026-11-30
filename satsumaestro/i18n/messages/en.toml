@@ -215,7 +215,6 @@ screen_language_not_saved = "Could not save the screen language: {error} (it wil
 screen_language_chosen = "{name} (language.ui in the settings)"
 screen_language_auto = "auto: follows the conversation's language (until it is decided: {name}, from the environment)"
 screen_language_not_set = "not set: the REPL asks once at startup in a terminal (until then: {name}, from the environment)"
-windows_is_not_supported = "SATSUMAESTRO does not run natively on Windows. Use it inside WSL2 (Windows Subsystem for Linux): run `wsl --install` to set up Ubuntu, then install SATSUMAESTRO there."
 upgrade_satsumaestro_with_the = "Upgrade SATSUMAESTRO with the command for the way it was installed"
 upgrade_without_asking = "Upgrade without asking"
 
@@ -452,6 +451,11 @@ choose_a_model_first = "No model is set, so nothing was sent. Choose one with /m
 not_connected_nothing_sent = "Not connected, so nothing was sent. Switch to another provider with /provider (/provider alone lists them)"
 plan_step_is_not_finished = "(Plan step {step} is not finished. Say \"continue\" to resume, or /clear to discard it)"
 stopping_background_tasks = { one = "(Stopping {n} background task)", other = "(Stopping {n} background tasks)" }
+
+[cli.startup]
+no_shell = "No shell to run commands was found. For now, commands run in Git Bash from Git for Windows. Install Git for Windows: {url}\nIf you installed it in a non-default place, set {env} (in the environment or .env) to the path of bash.exe (for example C:\\Program Files\\Git\\bin\\bash.exe)."
+shell_not_supported = "{shell} was found, but commands cannot run in it yet (only Git Bash for now). To run commands, install Git for Windows: {url}\nIf you installed it in a non-default place, set {env} (in the environment or .env) to the path of bash.exe."
+git_bash_rejected = "{path} in {env} cannot be used (the file does not exist, or it is the WSL bash). Set it to bin\\bash.exe of Git for Windows."
 
 [cli.tool_display]
 the_agent_s_state_folder = "The agent's state folder is hidden (only the plan file is allowed)"

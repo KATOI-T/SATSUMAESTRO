@@ -159,6 +159,7 @@ def test_replace_atomic_gives_up_when_every_temporary_name_is_taken(
     assert (tmp_path / ".f.txt.taken.tmp").read_bytes() == b"someone else"
 
 
+@pytest.mark.posix_only  # 権限ビットを写すのは POSIX だけ
 def test_replace_atomic_keeps_the_mode_of_the_old_file(tmp_path: Path) -> None:
     f = tmp_path / "run.sh"
     f.write_bytes(b"#!/bin/sh\n")
@@ -186,6 +187,14 @@ def test_replace_atomic_does_not_copy_the_mode_on_windows(tmp_path: Path) -> Non
     f = tmp_path / "f.txt"
     f.write_bytes(b"old")
     f.chmod(0o444)
+    if os.name == "nt":
+        # 実機の Windows は、読み取り専用のファイルを os.replace で置き換えられない。
+        # 書き込みは失敗として返り、元の中身が残り、tmp は消せている。
+        with pytest.raises(PermissionError):
+            replace_atomic(f, b"new", WINDOWS)
+        assert f.read_bytes() == b"old"
+        assert list(tmp_path.glob("*.tmp")) == []
+        return
     replace_atomic(f, b"new", WINDOWS)
     assert f.read_bytes() == b"new"
     assert _mode(f) == _default_mode()
@@ -195,6 +204,7 @@ def _refuse_chmod(path: object, mode: int) -> None:
     raise PermissionError(errno.EPERM, "Operation not permitted")
 
 
+@pytest.mark.posix_only  # 権限ビットを写すのは POSIX だけ
 def test_replace_atomic_writes_and_logs_when_the_mode_cannot_be_copied(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -213,6 +223,7 @@ def test_replace_atomic_writes_and_logs_when_the_mode_cannot_be_copied(
     ]
 
 
+@pytest.mark.posix_only  # 権限ビットを写すのは POSIX だけ
 def test_replace_atomic_logs_nothing_when_a_refused_mode_is_already_there(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -237,6 +248,7 @@ def test_replace_atomic_copies_only_the_permission_bits(tmp_path: Path) -> None:
     assert _mode(f) == 0o755
 
 
+@pytest.mark.posix_only  # 権限ビットを写すのは POSIX だけ
 def test_session_jsonl_keeps_lf_and_mode(tmp_path: Path) -> None:
     f = tmp_path / "s.jsonl"
     f.write_bytes(b"{}\n")
@@ -312,6 +324,7 @@ async def test_mixed_newlines_are_written_as_lf(tool_ctx: ToolContext) -> None:
 
 
 @pytest.mark.parametrize("tool", ["edit", "append", "write"])
+@pytest.mark.posix_only  # 実行権限は POSIX だけ
 async def test_file_tools_keep_the_executable_bit(tool_ctx: ToolContext, tool: str) -> None:
     f = tool_ctx.workspace_root / "run.sh"
     f.write_bytes(b"#!/bin/sh\necho a\n")
@@ -431,6 +444,7 @@ def test_child_env_adds_pythonioencoding_only_on_windows() -> None:
     assert child_env(mine, WINDOWS) == mine
 
 
+@pytest.mark.posix_only  # Windows の bash の環境には PYTHONIOENCODING を足す
 def test_bash_environment_on_posix_has_no_pythonioencoding() -> None:
     env = bash_environment({"PATH": "/bin"}, isolation=Isolation())
     assert "PYTHONIOENCODING" not in env

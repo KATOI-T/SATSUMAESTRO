@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import sys
 import tempfile
 from collections.abc import Iterator
 from pathlib import Path
@@ -26,6 +27,16 @@ def pytest_configure(config: pytest.Config) -> None:
     home = tempfile.mkdtemp(prefix="satsuma-config-home-")
     setattr(config, _SESSION_CONFIG_HOME, home)
     os.environ["SATSUMA_CONFIG_HOME"] = home
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """``posix_only`` の印のテストを、Windows では飛ばす。"""
+    if sys.platform != "win32":
+        return
+    skip = pytest.mark.skip(reason="POSIX only")
+    for item in items:
+        if "posix_only" in item.keywords:
+            item.add_marker(skip)
 
 
 def pytest_unconfigure(config: pytest.Config) -> None:

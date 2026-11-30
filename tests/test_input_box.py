@@ -341,6 +341,7 @@ async def _resize(console: Console, output: _SizedOutput, width: int) -> None:
 
 
 @_posix_only
+@pytest.mark.posix_only
 async def test_a_width_change_while_typing_redraws_the_screen_at_once() -> None:
     console, out = _scrollback(80)
     output = _SizedOutput(80)
@@ -361,6 +362,7 @@ async def test_a_width_change_while_typing_redraws_the_screen_at_once() -> None:
 
 
 @_posix_only
+@pytest.mark.posix_only
 async def test_a_long_history_shows_its_tail_first_and_the_rest_after_the_width_settles() -> None:
     console, out = _scrollback(80, lines=30)
     output = _SizedOutput(80, rows=10)
@@ -393,6 +395,7 @@ async def test_a_width_change_during_a_turn_is_redrawn_before_the_next_input() -
 
 
 @_posix_only
+@pytest.mark.posix_only
 async def test_a_height_change_only_redraws_the_input_box() -> None:
     console, out = _scrollback(80)
     output = _SizedOutput(80)
