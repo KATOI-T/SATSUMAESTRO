@@ -7,11 +7,11 @@ from typing import ClassVar
 
 from pydantic import BaseModel, Field
 
+from satsumaestro.osdep.textio import read_text_file, write_text_file
 from satsumaestro.security.enforcer import PermissionMode
 from satsumaestro.tools import edit_match, fs_errors, read_ledger, related_code, syntax_check
 from satsumaestro.tools.base import Tool, ToolContext, ToolResult, ToolSpec
 from satsumaestro.tools.schema import model_tool_schema
-from satsumaestro.util.jsonl import write_text_atomic
 
 
 class EditFile(Tool):
@@ -53,9 +53,10 @@ class EditFile(Tool):
             )
         real = ctx.jail.resolve(inp.path)
         try:
-            text = await asyncio.to_thread(real.read_text, encoding="utf-8")
+            doc = await asyncio.to_thread(read_text_file, real)
         except (OSError, UnicodeDecodeError) as e:
             return fs_errors.error_result(e, inp.path)
+        text = doc.text
         old, new = inp.old, inp.new
         count = text.count(old)
         note = ""
@@ -103,7 +104,7 @@ class EditFile(Tool):
                 else:
                     note += syntax_check.still_broken_note(inp.path, check.after)
         try:
-            await asyncio.to_thread(write_text_atomic, real, updated)
+            await asyncio.to_thread(write_text_file, real, updated, doc.newline, doc.bom)
         except OSError as e:
             return fs_errors.error_result(e, inp.path)
         if ctx.reads is not None:

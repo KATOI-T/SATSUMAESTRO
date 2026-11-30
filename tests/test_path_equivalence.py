@@ -578,10 +578,10 @@ async def test_only_filters_from_the_repository_config_are_turned_off(
         "plain": "filter.lfs.clean\ngit-lfs clean\0core.bare\nfalse\0",
     }
 
-    async def fake_git(cwd: Path, *args: str) -> str | None:
-        return listing["scoped"] if "--show-scope" in args else listing["plain"]
+    async def fake_git(cwd: Path, *opts: str) -> str | None:
+        return listing["scoped"] if "--show-scope" in opts else listing["plain"]
 
-    monkeypatch.setattr(builder, "_git_text", fake_git)
+    monkeypatch.setattr(builder, "_git_config", fake_git)
     off = await builder._filter_overrides(Path("."))
     assert off == (
         *("-c", "filter.Wt.clean=", "-c", "filter.Wt.process=", "-c", "filter.Wt.required=false"),
@@ -593,11 +593,24 @@ async def test_only_filters_from_the_repository_config_are_turned_off(
     listing["scoped"] = "local\0filter.bad\ufffd.clean\nx\0"
     assert await builder._filter_overrides(Path(".")) is None
 
-    async def old_git(cwd: Path, *args: str) -> str | None:
-        return None if "--show-scope" in args else listing["plain"]
+    async def old_git(cwd: Path, *opts: str) -> str | None:
+        return None if "--show-scope" in opts else listing["plain"]
 
-    monkeypatch.setattr(builder, "_git_text", old_git)
+    monkeypatch.setattr(builder, "_git_config", old_git)
     assert await builder._filter_overrides(Path(".")) == (
         *("-c", "filter.lfs.clean=", "-c", "filter.lfs.process="),
         *("-c", "filter.lfs.required=false"),
     )
+
+
+async def test_filter_names_are_read_as_utf8_even_where_output_falls_back_to_a_codepage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """名前の読めないフィルタは、出力をコードページで読む OS でも打ち消せないと分かる。"""
+
+    async def fake_bytes(cwd: Path, *args: str) -> bytes | None:
+        return b"local\0filter.bad\xff.clean\nx\0"
+
+    monkeypatch.setattr(builder, "_git_bytes", fake_bytes)
+    monkeypatch.setattr(builder, "decode_output", lambda data: data.decode("cp1252"))
+    assert await builder._filter_overrides(Path(".")) is None

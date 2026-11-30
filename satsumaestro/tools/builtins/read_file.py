@@ -8,6 +8,7 @@ from typing import ClassVar
 
 from pydantic import BaseModel, Field
 
+from satsumaestro.osdep.textio import to_lf
 from satsumaestro.security.enforcer import PermissionMode
 from satsumaestro.tools import fs_errors
 from satsumaestro.tools.base import Tool, ToolContext, ToolResult, ToolSpec
@@ -32,7 +33,7 @@ def _read_range(path: Path, offset: int, limit: int) -> tuple[str, int]:
     start = max(offset - 1, 0)
     out: list[str] = []
     seen = 0
-    with path.open(encoding="utf-8") as f:
+    with path.open(encoding="utf-8-sig") as f:
         for i, line in enumerate(f):
             seen = i + 1
             if i < start:
@@ -57,10 +58,11 @@ def _whole_text(path: Path) -> str:
     """全文読取。"""
     with path.open("rb") as f:
         data = f.read(_BYTE_CAP + 1)
+    # 範囲読みと同じく、BOM を外し改行を \n にそろえる。
     if len(data) <= _BYTE_CAP:
-        return data.decode("utf-8")
+        return to_lf(data.decode("utf-8").removeprefix("\ufeff"))
     text = data[:_BYTE_CAP].decode("utf-8", errors="ignore")
-    return text + FULL_READ_CAP_NOTE
+    return to_lf(text.removeprefix("\ufeff")) + FULL_READ_CAP_NOTE
 
 
 class ReadFile(Tool):

@@ -13,6 +13,7 @@ from pydantic import BaseModel
 
 from satsumaestro.config.models import HookConfig, SandboxConfig
 from satsumaestro.osdep.process import isolate_kwargs, kill_tree
+from satsumaestro.osdep.proctext import decode_output
 from satsumaestro.osdep.shell import current_shell
 from satsumaestro.security.policy import PermissionOutcome
 from satsumaestro.security.sandbox import child_environment
@@ -140,11 +141,9 @@ class HookRunner:
             return None
 
         if proc.returncode != 0:
-            _log.warning(
-                "hook exited %s: %s (%s)", proc.returncode, cmd, stderr.decode(errors="replace")
-            )
+            _log.warning("hook exited %s: %s (%s)", proc.returncode, cmd, decode_output(stderr))
             return None
-        body = stdout.decode(errors="replace").strip()
+        body = decode_output(stdout).strip()
         if not body:
             return None
         try:

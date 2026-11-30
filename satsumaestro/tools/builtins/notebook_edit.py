@@ -9,12 +9,12 @@ from typing import Any, ClassVar, Literal
 
 from pydantic import BaseModel, Field
 
+from satsumaestro.osdep.textio import read_text_file, write_text_file
 from satsumaestro.security.enforcer import PermissionMode
 from satsumaestro.tools import fs_errors
 from satsumaestro.tools.base import Tool, ToolContext, ToolResult, ToolSpec
 from satsumaestro.tools.schema import model_tool_schema
 from satsumaestro.util.errors import ToolError
-from satsumaestro.util.jsonl import write_text_atomic
 
 
 def _find_cell(cells: list[Any], cell_id: str) -> int:
@@ -93,13 +93,13 @@ class NotebookEdit(Tool):
         if real.suffix != ".ipynb":
             raise ToolError(f"notebook_edit only edits .ipynb files: {inp.notebook_path}")
         try:
-            raw = await asyncio.to_thread(real.read_text, encoding="utf-8")
+            doc = await asyncio.to_thread(read_text_file, real)
         except FileNotFoundError as e:
             raise ToolError(f"notebook not found: {inp.notebook_path}") from e
         except (OSError, UnicodeDecodeError) as e:
             raise ToolError(fs_errors.describe(e, inp.notebook_path)) from e
         try:
-            nb = json.loads(raw)
+            nb = json.loads(doc.text)
         except json.JSONDecodeError as e:
             raise ToolError(f"invalid notebook JSON: {e}") from e
         cells = nb.get("cells") if isinstance(nb, dict) else None
@@ -121,5 +121,5 @@ class NotebookEdit(Tool):
             summary = f"deleted cell {inp.cell_id}"
 
         text = json.dumps(nb, ensure_ascii=False, indent=1) + "\n"
-        await asyncio.to_thread(write_text_atomic, real, text)
+        await asyncio.to_thread(write_text_file, real, text, doc.newline, doc.bom)
         return ToolResult(output=f"{summary}; notebook now has {len(cells)} cells")

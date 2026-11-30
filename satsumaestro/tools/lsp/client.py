@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from satsumaestro.osdep.process import isolate_kwargs, kill_tree
+from satsumaestro.osdep.textio import read_text_file
 from satsumaestro.security.secret_env import strip_secret_env
 from satsumaestro.util.errors import ToolError
 
@@ -198,7 +199,7 @@ class LspClient:
     async def open_document(self, path: Path, language_id: str) -> str:
         """ファイルを（再）オープンして uri を返す。"""
         uri = path.as_uri()
-        text = path.read_text(encoding="utf-8", errors="replace")
+        text = read_text_file(path, errors="replace").text
         if uri in self._open_uris:
             await self.notify("textDocument/didClose", {"textDocument": {"uri": uri}})
             self._open_uris.discard(uri)

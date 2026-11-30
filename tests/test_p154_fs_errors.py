@@ -9,6 +9,7 @@ import pytest
 
 from satsumaestro.config.models import RuntimeConfig
 from satsumaestro.engine.events import MessageStop, TextDelta, ToolUse
+from satsumaestro.osdep import textio
 from satsumaestro.security.jail import WorkspaceJail
 from satsumaestro.session.models import ToolResultBlock
 from satsumaestro.tools import fs_errors
@@ -163,7 +164,7 @@ def test_write_text_atomic_removes_tmp_when_replace_fails(
     def boom(src: object, dst: object) -> None:
         raise OSError(errno.EIO, "Input/output error")
 
-    monkeypatch.setattr(jsonl.os, "replace", boom)
+    monkeypatch.setattr(textio.os, "replace", boom)
     with pytest.raises(OSError):
         write_text_atomic(target, "x")
     assert list(tmp_path.rglob("*.tmp")) == [] and not target.exists()

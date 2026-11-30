@@ -7,12 +7,12 @@ from typing import ClassVar
 
 from pydantic import BaseModel, Field
 
+from satsumaestro.osdep.textio import TextFile, read_existing, write_text_file
 from satsumaestro.security.enforcer import PermissionMode
 from satsumaestro.tools import fs_errors, related_code, syntax_check
 from satsumaestro.tools.base import Tool, ToolContext, ToolResult, ToolSpec
 from satsumaestro.tools.schema import model_tool_schema
 from satsumaestro.util import chunking
-from satsumaestro.util.jsonl import write_text_atomic
 
 
 class AppendFile(Tool):
@@ -42,8 +42,10 @@ class AppendFile(Tool):
     async def run(self, inp: BaseModel, ctx: ToolContext) -> ToolResult:
         assert isinstance(inp, AppendFile.Input)
         real = ctx.jail.resolve(inp.path)
-        current = await asyncio.to_thread(syntax_check.before_text, real)
+        existing = await asyncio.to_thread(read_existing, real)
+        current = existing.text if existing is not None else None
         updated = (current or "") + inp.content
+        form = existing or TextFile("")
         note = ""
         flags: list[str] = []
         if ctx.config.tools.syntax_check:
@@ -55,7 +57,7 @@ class AppendFile(Tool):
                 else:
                     note = syntax_check.append_note(inp.path, check.after)
         try:
-            await asyncio.to_thread(write_text_atomic, real, updated)
+            await asyncio.to_thread(write_text_file, real, updated, form.newline, form.bom)
         except OSError as e:
             return fs_errors.error_result(e, inp.path)
         if ctx.reads is not None:

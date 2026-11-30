@@ -10,6 +10,7 @@ from typing import Any
 from urllib.parse import unquote, urlparse
 
 from satsumaestro.config.models import LspConfig, SandboxConfig
+from satsumaestro.osdep.textio import read_text_file, write_text_file
 from satsumaestro.security.sandbox import child_environment
 from satsumaestro.tools.lsp.client import LspClient
 from satsumaestro.tools.lsp.models import (
@@ -243,9 +244,9 @@ class LanguageServers:
         )
         if not isinstance(result, list) or not result:
             return f"already formatted: {self._rel(path)}"
-        text = path.read_text(encoding="utf-8", errors="replace")
-        new_text = _apply_edits(text, result)
-        path.write_text(new_text, encoding="utf-8")
+        doc = read_text_file(path, errors="replace")
+        new_text = _apply_edits(doc.text, result)
+        write_text_file(path, new_text, doc.newline, doc.bom)
         return f"applied {len(result)} formatting edits to {self._rel(path)}"
 
     def _format_hover(self, result: object) -> str:

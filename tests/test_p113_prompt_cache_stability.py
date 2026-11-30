@@ -213,11 +213,11 @@ async def test_git_calls_use_no_optional_locks(tmp_path: Path, monkeypatch) -> N
     """``--no-optional-locks`` 付きで呼ぶ。"""
     seen: list[tuple[str, ...]] = []
 
-    async def fake_run_git(cwd: Path, *args: str) -> str | None:
+    async def fake_run_git(cwd: Path, *args: str) -> bytes | None:
         seen.append(args)
-        return " M x.py" if "status" in args else ""
+        return b" M x.py" if "status" in args else b""
 
-    monkeypatch.setattr("satsumaestro.prompt.builder._git_text", fake_run_git)
+    monkeypatch.setattr("satsumaestro.prompt.builder._git_bytes", fake_run_git)
     await SystemPromptBuilder().snapshot(tmp_path)
 
     opts = ("--no-optional-locks", "-c", "core.quotePath=false", "-c", "core.fsmonitor=false")

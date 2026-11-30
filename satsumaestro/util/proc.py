@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from satsumaestro.osdep.process import isolate_kwargs, terminate_tree
+from satsumaestro.osdep.proctext import decode_output
 from satsumaestro.osdep.shell import current_shell
 
 BACKGROUND_TERMINATE_GRACE_S = 2.0
@@ -82,9 +83,9 @@ class BackgroundProcessRegistry:
             return ""
         task.read_offset += len(data)
         if len(data) <= UNREAD_TAIL_BYTES:
-            return data.decode(errors="replace")
+            return decode_output(data)
         omitted = len(data) - UNREAD_TAIL_BYTES
-        tail = data[-UNREAD_TAIL_BYTES:].decode(errors="replace")
+        tail = decode_output(data[-UNREAD_TAIL_BYTES:])
         return f"[... {omitted} bytes of earlier unread output omitted ...]\n{tail}"
 
     def take_completed_unnotified(self) -> list[BackgroundTask]:

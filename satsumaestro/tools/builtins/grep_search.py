@@ -9,6 +9,7 @@ from typing import ClassVar, Literal
 
 from pydantic import BaseModel, Field
 
+from satsumaestro.osdep.textio import read_text_file
 from satsumaestro.security.auto_allow import SecretMatcher
 from satsumaestro.security.enforcer import PermissionMode
 from satsumaestro.tools.base import Tool, ToolContext, ToolResult, ToolSpec
@@ -166,7 +167,7 @@ class GrepSearch(Tool):
                     skipped.append(secret)
                     continue
                 try:
-                    text = p.read_text(encoding="utf-8")
+                    text = read_text_file(p).text
                 except (UnicodeDecodeError, OSError):
                     continue
                 if inp.output_mode == "files_with_matches":

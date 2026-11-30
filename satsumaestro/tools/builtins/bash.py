@@ -11,6 +11,7 @@ from typing import ClassVar, Literal
 from pydantic import BaseModel, Field
 
 from satsumaestro.osdep.process import foreground_kwargs, kill_foreground
+from satsumaestro.osdep.proctext import decode_output
 from satsumaestro.osdep.shell import current_shell
 from satsumaestro.security.enforcer import PermissionMode
 from satsumaestro.security.sandbox import (
@@ -279,7 +280,7 @@ class Bash(Tool):
         except asyncio.CancelledError:
             await kill_foreground(proc)
             raise
-        text = _clip_output(out.decode(errors="replace"))
+        text = _clip_output(decode_output(out))
         if proc.returncode != 0:
             suffix = f"(exit code {proc.returncode})"
             text = f"{text}\n{suffix}" if text and not text.endswith("\n") else f"{text}{suffix}"
