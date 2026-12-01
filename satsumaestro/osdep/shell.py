@@ -78,13 +78,14 @@ def current_shell(host: Host | None = None) -> Shell:
     return git_bash_shell(found.path)
 
 
-def _git_bash() -> GitBashLookup:
-    """Windows の Git Bash（見つけたものは覚え、ファイルが消えたら探し直す）。"""
+def _git_bash(exists: Callable[[str], bool] = os.path.isfile) -> GitBashLookup:
+    """Windows の Git Bash（見つけたものは覚え、入れ先が欠けたら探し直す）。"""
     key = (setting(GIT_BASH_ENV), os.environ.get("PATH", ""))
     path = _found_git_bash.get(key)
-    if path is not None and os.path.isfile(path):
+    # 覚えた入れ先も、探したときと同じ確かめを通す
+    if path is not None and _git_for_windows_bash(_install_root(path), exists):
         return GitBashLookup(path, None)
-    found = find_git_bash(WINDOWS_HOST)
+    found = find_git_bash(WINDOWS_HOST, exists=exists)
     if found.path is not None:
         _found_git_bash[key] = found.path
     return found
@@ -92,8 +93,12 @@ def _git_bash() -> GitBashLookup:
 
 def git_bash_shell(path: str) -> Shell:
     """``path``（Git for Windows の ``bin\\bash.exe``）で動かす Git Bash（根は Git の入れ先）。"""
-    root = ntpath.dirname(ntpath.dirname(path))
-    return Shell(path, "posix", "Git Bash", root, command_in_env=True)
+    return Shell(path, "posix", "Git Bash", _install_root(path), command_in_env=True)
+
+
+def _install_root(bash: str) -> str:
+    """``<入れ先>\\bin\\bash.exe`` の入れ先。"""
+    return ntpath.dirname(ntpath.dirname(bash))
 
 
 def shell_root(host: Host | None = None) -> str | None:
@@ -109,7 +114,9 @@ def host_path(word: str, host: Host | None = None) -> str:
     # Git Bash が無いときは /c/x の形だけを写す（コマンドは動かないので、ほかは書かれたまま）
     if not (host or current_host()).is_windows or not word.startswith("/"):
         return word
-    temp = os.environ.get("TEMP") or os.environ.get("TMP") or None
+    # Git Bash の /tmp は GetTempPathW の場所（TMP → TEMP → USERPROFILE → Windows のフォルダ）
+    names = ("TMP", "TEMP", "USERPROFILE", "SystemRoot")
+    temp = next((value for name in names if (value := os.environ.get(name))), None)
     return msys_to_windows(word, root=shell_root(WINDOWS_HOST), temp=temp)
 
 
@@ -126,7 +133,8 @@ def _no_git_bash_reason(found: GitBashLookup) -> str:
             "bash.exe."
         )
     other = find_windows_shell(WINDOWS_HOST)
-    if other.kind is not None:
+    # 探し直す間に Git Bash が入っても、使えないシェルとしては出さない
+    if other.kind is not None and other.kind != "git-bash":
         name = WINDOWS_SHELL_NAMES[other.kind]
         return (
             f"Commands run only in Git Bash on Windows for now; found {name} ({other.path}) but "
@@ -283,7 +291,10 @@ def _git_for_windows_bash(root: str, exists: Callable[[str], bool]) -> str | Non
 
 
 def _usable(bash: str, exists: Callable[[str], bool]) -> bool:
-    return exists(bash) and not _is_wsl_launcher(bash)
+    """入れ先の ``bin\\bash.exe`` が使えるか（WSL の入口でなく、中で起こす実体もある）。"""
+    # bin\bash.exe は usr\bin\bash.exe を起こすだけなので、実体が無いと起動の失敗に見えない
+    inner = ntpath.join(_install_root(bash), "usr", "bin", "bash.exe")
+    return exists(bash) and not _is_wsl_launcher(bash) and exists(inner)
 
 
 def _is_wsl_launcher(path: str) -> bool:

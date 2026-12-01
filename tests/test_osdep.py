@@ -375,7 +375,9 @@ def _env_shell() -> Shell:
 def _run_in_env(
     command: str, *, stdin: bytes = b"", extra: dict[str, str] | None = None
 ) -> subprocess.CompletedProcess[bytes]:
-    argv, env = _env_shell().launch(command, {**os.environ, **(extra or {})})
+    # 開発者の BASH_ENV（中の bash が読む）を持ち込まない。渡すのは extra のときだけ
+    base = {k: v for k, v in os.environ.items() if k.upper() != "BASH_ENV"}
+    argv, env = _env_shell().launch(command, {**base, **(extra or {})})
     return subprocess.run(argv, input=stdin, capture_output=True, env=env, check=False)
 
 

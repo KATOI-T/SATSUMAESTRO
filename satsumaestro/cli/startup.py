@@ -45,10 +45,11 @@ def hooks_row(hooks: HookConfig) -> tuple[str, str]:
     count = hook_count(hooks)
     if count == 0:
         return "-", ui("cli.app.not_set")
-    warning = hooks_warning(hooks)
-    if warning is not None:
-        return "ERROR", warning
-    return "ok", ui("cli.startup.hooks_run_in", count=count, shell=current_shell().name)
+    try:
+        shell = current_shell()
+    except ShellNotFoundError:
+        return "ERROR", _no_shell_warning(hooks, count)
+    return "ok", ui("cli.startup.hooks_run_in", count=count, shell=shell.name)
 
 
 def hooks_warning(hooks: HookConfig) -> str | None:
@@ -59,11 +60,15 @@ def hooks_warning(hooks: HookConfig) -> str | None:
     try:
         current_shell()
     except ShellNotFoundError:
-        # PreToolUse は呼び出しを拒否し、ほかは素通りする。どちらも警告はログにしか出ない
-        if hooks.pre_tool_use:
-            return ui("cli.startup.hooks_block_tools", count=count)
-        return ui("cli.startup.hooks_cannot_run", count=count)
+        return _no_shell_warning(hooks, count)
     return None
+
+
+def _no_shell_warning(hooks: HookConfig, count: int) -> str:
+    # PreToolUse は呼び出しを拒否し、ほかは素通りする。どちらも警告はログにしか出ない
+    if hooks.pre_tool_use:
+        return ui("cli.startup.hooks_block_tools", count=count)
+    return ui("cli.startup.hooks_cannot_run", count=count)
 
 
 def hook_count(hooks: HookConfig) -> int:

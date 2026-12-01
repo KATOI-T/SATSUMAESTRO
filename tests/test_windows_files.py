@@ -128,11 +128,33 @@ def test_windows_reads_shell_paths_under_the_git_bash_it_found(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(shell_mod, "shell_root", lambda host=None: GIT)
+    monkeypatch.delenv("TMP", raising=False)
     monkeypatch.setenv("TEMP", TEMP)
     assert host_path("/c/Users/me", WINDOWS) == r"C:\Users\me"
     assert host_path("/etc/x", WINDOWS) == GIT + r"\etc\x"
     assert host_path("/tmp/x", WINDOWS) == TEMP + r"\x"
     assert host_path("rel/x", WINDOWS) == "rel/x"
+
+
+@pytest.mark.parametrize(
+    ("environ", "expected"),
+    [
+        ({"TMP": r"D:\scratch", "TEMP": TEMP}, r"D:\scratch\x"),
+        ({"TEMP": TEMP}, TEMP + r"\x"),
+        ({"USERPROFILE": r"C:\Users\me"}, r"C:\Users\me\x"),
+        ({"SystemRoot": r"C:\Windows"}, r"C:\Windows\x"),
+    ],
+)
+def test_tmp_is_where_git_bash_mounts_it(
+    monkeypatch: pytest.MonkeyPatch, environ: dict[str, str], expected: str
+) -> None:
+    # Git Bash の /tmp は GetTempPathW の場所（TMP → TEMP → USERPROFILE → Windows のフォルダ）
+    monkeypatch.setattr(shell_mod, "shell_root", lambda host=None: GIT)
+    for name in ("TMP", "TEMP", "USERPROFILE", "SystemRoot"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in environ.items():
+        monkeypatch.setenv(name, value)
+    assert host_path("/tmp/x", WINDOWS) == expected
 
 
 # ── Windows で使えないパス（文字列だけ。どの OS でも） ──

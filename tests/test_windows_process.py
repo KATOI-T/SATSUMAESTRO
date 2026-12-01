@@ -118,6 +118,20 @@ def test_without_git_bash_the_reason_is_told_apart(
     assert all(word in str(caught.value) for word in words), str(caught.value)
 
 
+@pytest.mark.usefixtures("no_cached_shell")
+def test_a_git_bash_found_while_telling_why_is_not_called_unsupported(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 1 回目で見つからず、理由を作る間に入っても「Git Bash を見つけたが Git Bash が無い」と書かない
+    monkeypatch.setattr(shell_mod, "find_git_bash", lambda *a, **k: GitBashLookup(None, None))
+    late = WindowsShellLookup("git-bash", GIT + r"\bin\bash.exe")
+    monkeypatch.setattr(shell_mod, "find_windows_shell", lambda *a, **k: late)
+    with pytest.raises(ShellNotFoundError) as caught:
+        current_shell(WINDOWS)
+    assert "Git Bash was not found" in str(caught.value)
+    assert "found Git Bash" not in str(caught.value)
+
+
 # ── 増分読みの持ち越し（Windows は行ごとに文字コードを決めるので、書きかけの行を切らない） ──
 
 
@@ -607,6 +621,26 @@ def test_hooks_without_a_shell_are_reported(monkeypatch: pytest.MonkeyPatch) -> 
         assert startup.hooks_warning(HookConfig()) is None
 
 
+def test_the_doctor_hook_row_looks_for_the_shell_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    # 2 度探すと、間に Git Bash が消えたとき doctor が表を出す前に落ちる
+    from satsumaestro.cli import startup
+    from satsumaestro.i18n.text import pinned_ui_language
+
+    looks: list[int] = []
+
+    def shell() -> object:
+        looks.append(1)
+        if len(looks) > 1:
+            raise ShellNotFoundError("gone")
+        return git_bash_shell(GIT + r"\bin\bash.exe")
+
+    monkeypatch.setattr(startup, "current_shell", shell)
+    with pinned_ui_language("en"):
+        row = startup.hooks_row(HookConfig(pre_tool_use=["guard"]))
+    assert row == ("ok", "1 hook(s) (run in Git Bash)")
+    assert looks == [1]
+
+
 def test_hooks_with_a_shell_name_it(monkeypatch: pytest.MonkeyPatch) -> None:
     from satsumaestro.cli import startup
     from satsumaestro.i18n.text import pinned_ui_language
@@ -780,18 +814,21 @@ async def test_closing_the_registry_after_the_command_ended_removes_the_logs(
 @on_windows
 async def test_background_output_is_read_line_by_line(tmp_path: Path) -> None:
     registry = BackgroundProcessRegistry(tmp_path / "logs")
-    task = await registry.spawn(
-        "printf '一行目\\n二行'; sleep 2; printf '目\\n'", cwd=tmp_path, env=dict(os.environ)
-    )
-    for _ in range(100):
-        if task.log_path.stat().st_size >= len("一行目\n二行".encode()):
-            break
-        await asyncio.sleep(0.05)
-    first = registry.read_new_output(task)
-    await task.proc.wait()
-    second = registry.read_new_output(task)
-    assert (first, second) == ("一行目\n", "二行目\n")
-    await registry.aclose()
+    # 1 回目を読み終えて合図するまで、書きかけの行のまま待つ
+    command = "printf '一行目\\n二行'; until [ -e release ]; do sleep 0.05; done; printf '目\\n'"
+    try:
+        task = await registry.spawn(command, cwd=tmp_path, env=dict(os.environ))
+        for _ in range(100):
+            if task.log_path.stat().st_size >= len("一行目\n二行".encode()):
+                break
+            await asyncio.sleep(0.05)
+        first = registry.read_new_output(task)
+        (tmp_path / "release").touch()
+        await asyncio.wait_for(task.proc.wait(), timeout=30)
+        second = registry.read_new_output(task)
+        assert (first, second) == ("一行目\n", "二行目\n")
+    finally:
+        await registry.aclose()
 
 
 # 検査が読んだ文のとおりに Git Bash が動くこと。逆斜線の数が変わると、検査の読んだ文には無い

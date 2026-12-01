@@ -32,6 +32,7 @@ from satsumaestro.cli.input_box import InputBox
 from satsumaestro.cli.key_protocol import NEWLINE_KEY, LegacyKeyParser, install
 from satsumaestro.i18n.text import pinned_ui_language
 from satsumaestro.osdep import host as host_mod
+from satsumaestro.osdep import shell as shell_mod
 from satsumaestro.osdep.host import Host
 from satsumaestro.osdep.proctext import use_utf8_streams
 from satsumaestro.osdep.shell import (
@@ -200,8 +201,15 @@ def test_posix_leaves_the_streams_alone() -> None:
 
 GIT = r"C:\Program Files\Git"
 BASH = GIT + r"\bin\bash.exe"
+# bin\bash.exe が起こす実体
+INNER = GIT + r"\usr\bin\bash.exe"
 GIT_CMD = GIT + r"\cmd\git.exe"
 POWERSHELL = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
+
+
+def _inner(bash: str) -> str:
+    """``<入れ先>\\bin\\bash.exe`` の入れ先の ``usr\\bin\\bash.exe``。"""
+    return bash.rsplit("\\", 2)[0] + r"\usr\bin\bash.exe"
 
 
 def _find(
@@ -225,7 +233,7 @@ def _find(
 )
 @pytest.mark.parametrize("marker", [r"\cmd\git.exe", r"\git-bash.exe"])
 def test_env_points_to_git_bash(root: str, bash: str, marker: str) -> None:
-    found = _find({bash, root + marker}, {GIT_BASH_ENV: bash})
+    found = _find({bash, _inner(bash), root + marker}, {GIT_BASH_ENV: bash})
     assert (found.path, found.source) == (bash, "env")
 
 
@@ -246,7 +254,7 @@ def test_env_points_to_git_bash(root: str, bash: str, marker: str) -> None:
 )
 def test_env_that_cannot_be_used_does_not_fall_back(configured: str, present: bool) -> None:
     # 指した場所が使えないとき、黙って既定の場所に落とさない（利用者が気づけない）。
-    files = {BASH, GIT_CMD} | ({configured} if present else set())
+    files = {BASH, INNER, GIT_CMD} | ({configured} if present else set())
     found = _find(files, {GIT_BASH_ENV: configured, "ProgramFiles": r"C:\Program Files"})
     assert (found.path, found.rejected) == (None, configured)
 
@@ -268,7 +276,7 @@ def test_env_with_a_relative_path_is_not_used(configured: str) -> None:
 @pytest.mark.parametrize("marker", [GIT_CMD, GIT + r"\git-bash.exe"])
 def test_git_on_path_leads_to_its_bash(git_exe: str, marker: str) -> None:
     path = r"C:\Windows\System32;" + git_exe.rsplit("\\", 1)[0]
-    found = _find({git_exe, BASH, marker}, {"PATH": path, "PATHEXT": ".COM;.EXE"})
+    found = _find({git_exe, BASH, INNER, marker}, {"PATH": path, "PATHEXT": ".COM;.EXE"})
     assert (found.path, found.source) == (BASH, "path")
 
 
@@ -285,7 +293,8 @@ def test_another_bash_next_to_git_is_not_git_bash(git_exe: str, bash: str) -> No
     directory = git_exe.rsplit("\\", 1)[0]
     assert _find({git_exe, bash}, {"PATH": directory}).path is None
     # PATH の後ろに Git for Windows があれば、そちらを使う。
-    found = _find({git_exe, bash, GIT_CMD, BASH}, {"PATH": directory + ";" + GIT + r"\cmd"})
+    files = {git_exe, bash, GIT_CMD, BASH, INNER}
+    found = _find(files, {"PATH": directory + ";" + GIT + r"\cmd"})
     assert (found.path, found.source) == (BASH, "path")
     # Git Bash が無ければ、次の PowerShell に落ちる（別の bash を Git Bash として出さない）。
     shell = find_windows_shell(
@@ -302,6 +311,7 @@ def test_scoop_shim_leads_to_the_scoop_git() -> None:
     scoop = r"C:\Users\me\scoop"
     root = scoop + r"\apps\git\current"
     files = {scoop + r"\shims\git.exe", root + r"\bin\bash.exe", root + r"\cmd\git.exe"}
+    files.add(root + r"\usr\bin\bash.exe")
     found = _find(files, {"PATH": scoop + r"\shims"})
     assert (found.path, found.source) == (root + r"\bin\bash.exe", "path")
 
@@ -313,7 +323,7 @@ def test_git_in_the_current_directory_is_not_followed() -> None:
 
 
 def test_registry_install_path() -> None:
-    found = _find({r"E:\Git\bin\bash.exe"}, registry=[r"E:\Git"])
+    found = _find({r"E:\Git\bin\bash.exe", r"E:\Git\usr\bin\bash.exe"}, registry=[r"E:\Git"])
     assert (found.path, found.source) == (r"E:\Git\bin\bash.exe", "registry")
 
 
@@ -352,7 +362,8 @@ def test_registry_is_read_in_both_views(
     monkeypatch: pytest.MonkeyPatch, where: tuple[str, int]
 ) -> None:
     monkeypatch.setitem(sys.modules, "winreg", _FakeWinreg({where: r"E:\Git"}))
-    found = find_git_bash(WINDOWS, {}, exists=lambda p: p == r"E:\Git\bin\bash.exe")
+    files = {r"E:\Git\bin\bash.exe", r"E:\Git\usr\bin\bash.exe"}
+    found = find_git_bash(WINDOWS, {}, exists=lambda p: p in files)
     assert (found.path, found.source) == (r"E:\Git\bin\bash.exe", "registry")
 
 
@@ -373,7 +384,7 @@ def test_registry_is_read_in_both_views(
     ],
 )
 def test_default_install_places(environ: dict[str, str], bash: str) -> None:
-    found = _find({bash}, environ)
+    found = _find({bash, _inner(bash)}, environ)
     assert (found.path, found.source) == (bash, "default")
 
 
@@ -382,7 +393,7 @@ def test_the_setting_is_read_from_the_environment_with_dotenv(
 ) -> None:
     # 呼び元が環境を渡さないときは、.env を重ねた環境（os.environ に書かない値も）から読む。
     bash = r"D:\tools\Git\bin\bash.exe"
-    files = {bash, r"D:\tools\Git\cmd\git.exe"}
+    files = {bash, _inner(bash), r"D:\tools\Git\cmd\git.exe"}
     monkeypatch.setattr(host_mod, "_settings", {GIT_BASH_ENV: bash})
     monkeypatch.delenv(GIT_BASH_ENV, raising=False)
     found = find_git_bash(WINDOWS, exists=lambda p: p in files, registry=lambda: [])
@@ -396,6 +407,29 @@ def test_settings_are_read_through_the_dotenv_view() -> None:
 def test_nothing_found() -> None:
     found = _find(set(), {"PATH": r"C:\Windows\System32", "ProgramFiles": r"C:\Program Files"})
     assert (found.path, found.source, found.rejected) == (None, None, None)
+
+
+def test_an_install_without_its_inner_bash_is_not_used() -> None:
+    # bin\bash.exe は usr\bin\bash.exe を起こすだけ。実体が無いと、起こせない失敗に見えない
+    files = {BASH, GIT_CMD}
+    assert _find(files, {GIT_BASH_ENV: BASH}).rejected == BASH
+    assert _find(files, {"PATH": GIT + r"\cmd"}).path is None
+    assert _find(files, registry=[GIT]).path is None
+    assert _find(files, {"ProgramFiles": r"C:\Program Files"}).path is None
+    assert _find(files | {INNER}, {GIT_BASH_ENV: BASH}).path == BASH
+
+
+def test_a_remembered_git_bash_is_checked_like_a_new_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 覚えた入れ先から Git for Windows の目印が消えたら、覚えたものを使わずに探し直す
+    monkeypatch.setattr(shell_mod, "_found_git_bash", {})
+    monkeypatch.setattr(shell_mod, "setting", lambda name: BASH)
+    files = {BASH, INNER, GIT_CMD}
+    assert shell_mod._git_bash(exists=lambda p: p in files).path == BASH
+    files.discard(GIT_CMD)
+    found = shell_mod._git_bash(exists=lambda p: p in files)
+    assert (found.path, found.rejected) == (None, BASH)
 
 
 # ── 使うシェルの順（Git Bash → PowerShell → cmd → WSL） ──
@@ -424,7 +458,9 @@ def _shell(files: set[str], environ: dict[str, str] | None = None) -> WindowsShe
 @pytest.mark.parametrize(
     ("files", "kind", "path"),
     [
-        pytest.param({BASH, PWSH, POWERSHELL, CMD, WSL}, "git-bash", BASH, id="git-bash-first"),
+        pytest.param(
+            {BASH, INNER, PWSH, POWERSHELL, CMD, WSL}, "git-bash", BASH, id="git-bash-first"
+        ),
         pytest.param({PWSH, POWERSHELL, CMD, WSL}, "powershell", PWSH, id="pwsh-before-5.1"),
         pytest.param({POWERSHELL, CMD, WSL}, "powershell", POWERSHELL, id="powershell-5.1"),
         pytest.param({CMD, WSL}, "cmd", CMD, id="cmd"),

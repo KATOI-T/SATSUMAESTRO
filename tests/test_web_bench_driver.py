@@ -352,6 +352,7 @@ def test_undetermined_task_is_not_a_failure_of_the_model() -> None:
     ]
 
 
+@pytest.mark.posix_only
 def test_a_timeout_stops_the_grandchildren_too(tmp_path: Path) -> None:
     """``uv run`` の下のエージェントや、その bash の計算が親を失って居残らない。"""
     mod = _load()
@@ -363,6 +364,7 @@ def test_a_timeout_stops_the_grandchildren_too(tmp_path: Path) -> None:
     assert not late.exists()
 
 
+@pytest.mark.posix_only
 def test_leftovers_are_stopped_after_a_normal_end(tmp_path: Path) -> None:
     """バックグラウンドで起動したものを残したまま終わっても、次の試行まで居残らない。"""
     mod = _load()
