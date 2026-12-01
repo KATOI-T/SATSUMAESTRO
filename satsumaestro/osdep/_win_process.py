@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import ctypes
+import functools
 import threading
 import time
-from ctypes import c_int, c_int64, c_size_t, c_uint32, c_uint64, c_void_p
+from ctypes import c_int, c_int32, c_int64, c_size_t, c_uint32, c_uint64, c_void_p
 from typing import Any
 
 _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
@@ -14,11 +15,15 @@ _JOB_OBJECT_BASIC_PROCESS_ID_LIST = 3
 _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
 _PROCESS_TERMINATE = 0x0001
 _PROCESS_SET_QUOTA = 0x0100
+_PROCESS_SUSPEND_RESUME = 0x0800
 _SYNCHRONIZE = 0x00100000
 # taskkill /F と同じ終了コード
 _KILLED_EXIT_CODE = 1
 # TerminateJobObject は止め終わるのを待たない。待たないと子孫が掴んだログを消せない
 _STOP_WAIT_S = 2.0
+# Job の中の pid を読む枠の、最初の大きさと上限
+_PID_LIST_SIZE = 256
+_PID_LIST_MAX = 65536
 
 
 class _BasicLimit(ctypes.Structure):
@@ -73,12 +78,18 @@ class _Accounting(ctypes.Structure):
     ]
 
 
-class _PidList(ctypes.Structure):
-    _fields_ = [
-        ("NumberOfAssignedProcesses", c_uint32),
-        ("NumberOfProcessIdsInList", c_uint32),
-        ("ProcessIdList", c_size_t * 256),
-    ]
+@functools.cache
+def _pid_list_type(size: int) -> Any:
+    """``size`` 個の pid が入る JOBOBJECT_BASIC_PROCESS_ID_LIST の型。"""
+
+    class _PidList(ctypes.Structure):
+        _fields_ = [
+            ("NumberOfAssignedProcesses", c_uint32),
+            ("NumberOfProcessIdsInList", c_uint32),
+            ("ProcessIdList", c_size_t * size),
+        ]
+
+    return _PidList
 
 
 class Job:
@@ -95,6 +106,7 @@ class Job:
 _open: list[Job] = []
 _lock = threading.Lock()
 _kernel32: Any = None
+_ntdll: Any = None
 
 
 def _k32() -> Any:
@@ -121,10 +133,37 @@ def _k32() -> Any:
     return _kernel32
 
 
+def _nt() -> Any:
+    global _ntdll
+    if _ntdll is None:
+        n = ctypes.WinDLL("ntdll")  # type: ignore[attr-defined]
+        n.NtResumeProcess.argtypes = [c_void_p]
+        n.NtResumeProcess.restype = c_int32
+        _ntdll = n
+    return _ntdll
+
+
 def adopt(pid: int) -> Job | None:
-    """``pid`` の子を新しい Job に入れる。入れられなければ None（止めるときは taskkill だけ）。"""
+    """止めて起こした ``pid`` の子を新しい Job に入れてから動かす（入れられなくても動かす）。"""
     k = _k32()
     _close_empty_jobs(k)
+    access = _PROCESS_SET_QUOTA | _PROCESS_TERMINATE | _PROCESS_SUSPEND_RESUME
+    proc = k.OpenProcess(access, 0, pid)
+    if not proc:
+        raise OSError(f"cannot open process {pid}")
+    try:
+        job = _new_job(k, proc)
+    finally:
+        # 動き出す前に Job に入れたので、子が起こす孫もすべて Job に入る
+        resumed = _nt().NtResumeProcess(proc) == 0
+        k.CloseHandle(proc)
+    if not resumed:
+        raise OSError(f"cannot resume process {pid}")
+    return job
+
+
+def _new_job(k: Any, proc: int) -> Job | None:
+    """``proc`` を入れた新しい Job（作れなければ None。止めるときは taskkill だけ）。"""
     job = k.CreateJobObjectW(None, None)
     if not job:
         return None
@@ -133,12 +172,8 @@ def adopt(pid: int) -> Job | None:
     info.BasicLimitInformation.LimitFlags = _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
     ok = k.SetInformationJobObject(
         job, _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION, ctypes.byref(info), ctypes.sizeof(info)
-    )
-    proc = k.OpenProcess(_PROCESS_SET_QUOTA | _PROCESS_TERMINATE, 0, pid) if ok else None
-    if proc:
-        ok = k.AssignProcessToJobObject(job, proc)
-        k.CloseHandle(proc)
-    if not (ok and proc):
+    ) and k.AssignProcessToJobObject(job, proc)
+    if not ok:
         k.CloseHandle(job)
         return None
     made = Job(job)
@@ -178,14 +213,25 @@ def _take(job: Job) -> bool:
 
 def _open_members(k: Any, job: int) -> list[int]:
     """``job`` の中のプロセスを、終わるのを待てる権限で開く（開けないものは飛ばす）。"""
-    info = _PidList()
-    # 入り切らずに失敗しても入った分は埋まる。ほかの失敗では数が 0 のまま
-    k.QueryInformationJobObject(
-        job, _JOB_OBJECT_BASIC_PROCESS_ID_LIST, ctypes.byref(info), ctypes.sizeof(info), None
-    )
-    count = min(info.NumberOfProcessIdsInList, len(info.ProcessIdList))
-    handles = (k.OpenProcess(_SYNCHRONIZE, 0, info.ProcessIdList[i]) for i in range(count))
+    handles = (k.OpenProcess(_SYNCHRONIZE, 0, pid) for pid in _member_pids(k, job))
     return [h for h in handles if h]
+
+
+def _member_pids(k: Any, job: int) -> list[int]:
+    """``job`` の中のプロセスの pid（枠に入り切らなければ広げて読み直す）。"""
+    size = _PID_LIST_SIZE
+    while True:
+        info = _pid_list_type(size)()
+        # 入り切らずに失敗しても入った分は埋まる。ほかの失敗では数が 0 のまま
+        k.QueryInformationJobObject(
+            job, _JOB_OBJECT_BASIC_PROCESS_ID_LIST, ctypes.byref(info), ctypes.sizeof(info), None
+        )
+        assigned = info.NumberOfAssignedProcesses
+        if assigned <= size or size >= _PID_LIST_MAX:
+            count = min(info.NumberOfProcessIdsInList, size)
+            return [info.ProcessIdList[i] for i in range(count)]
+        # 読む間にも増えるので、少し大きめに取る
+        size = min(assigned + 64, _PID_LIST_MAX)
 
 
 def _close_empty_jobs(k: Any) -> None:

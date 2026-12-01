@@ -49,7 +49,8 @@ def tail_start(data: bytes, size: int, host: Host | None = None) -> int:
     if start == 0 or not (host or current_host()).is_windows:
         return start
     cut = data.find(b"\n", start)
-    return cut + 1 if cut != -1 else start
+    # 最後の 1 行が長くて何も残らないときは、行の途中から読む
+    return cut + 1 if cut != -1 and cut + 1 < len(data) else start
 
 
 def console_codepage() -> str:

@@ -101,8 +101,8 @@ class BackgroundProcessRegistry:
     async def aclose(self) -> None:
         """残存プロセスを SIGTERM（猶予後 SIGKILL）で停止し、ログ置き場を片付ける。"""
         for t in self._tasks.values():
-            if t.running:
-                await terminate_tree(t.proc, grace_s=BACKGROUND_TERMINATE_GRACE_S)
+            # 終わった子も渡す（Windows は Job に残った孫を止める。POSIX は何もしない）
+            await terminate_tree(t.proc, grace_s=BACKGROUND_TERMINATE_GRACE_S)
             if t.waiter is not None:
                 try:
                     await t.waiter

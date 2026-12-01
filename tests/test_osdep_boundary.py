@@ -167,9 +167,36 @@ def test_tools_delete_through_osdep() -> None:
     assert uses_outside_osdep().get("tools: .rmtree", set()) == set()
 
 
+_SPAWN_KWARGS = frozenset({"isolate_kwargs", "foreground_kwargs"})
+
+
+def adoption_gap(source: str) -> int:
+    """``source`` で、切り離して起こす引数を作る呼び出しの数から ``adopt`` の呼び出しの数を引く。"""
+    spawns = adopts = 0
+    for node in ast.walk(ast.parse(source)):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        name = func.id if isinstance(func, ast.Name) else getattr(func, "attr", None)
+        spawns += name in _SPAWN_KWARGS
+        adopts += name == "adopt"
+    return spawns - adopts
+
+
+def test_the_adoption_check_counts_calls_not_imports() -> None:
+    imported_only = (
+        "from satsumaestro.osdep.process import adopt, isolate_kwargs\n"
+        "async def run(spawn):\n"
+        "    proc = await spawn(**isolate_kwargs())\n"
+    )
+    assert adoption_gap(imported_only) == 1
+    assert adoption_gap(imported_only + "    adopt(proc)\n") == 0
+    assert adoption_gap(imported_only + "    process.adopt(proc)\n") == 0
+
+
 def test_isolated_children_are_adopted() -> None:
-    # 切り離して起こした子は、起こした直後に adopt する（忘れると、Windows では孫が残る）
+    # Windows は止めて起こすので、起こした直後に adopt しないと子が動かない（孫も Job に入らない）
     uses = uses_outside_osdep()
     spawners = uses.get(".isolate_kwargs", set()) | uses.get(".foreground_kwargs", set())
-    adopters = uses.get(".adopt", set())
-    assert spawners and spawners <= adopters, sorted(spawners - adopters)
+    gaps = {rel: adoption_gap((PACKAGE / rel).read_text(encoding="utf-8")) for rel in spawners}
+    assert spawners and all(gap <= 0 for gap in gaps.values()), gaps

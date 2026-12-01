@@ -21,6 +21,7 @@ from satsumaestro.osdep import shell as shell_mod
 from satsumaestro.osdep.host import Host, current_host
 from satsumaestro.osdep.process import (
     CREATE_NEW_PROCESS_GROUP,
+    CREATE_SUSPENDED,
     foreground_kwargs,
     isolate_kwargs,
     kill_foreground,
@@ -127,13 +128,16 @@ def test_windows_shell_is_not_found_as_a_spawn_failure(monkeypatch: pytest.Monke
 
 def test_isolate_kwargs_per_host() -> None:
     assert isolate_kwargs(POSIX) == {"start_new_session": True}
-    assert isolate_kwargs(WINDOWS) == {"creationflags": CREATE_NEW_PROCESS_GROUP}
-    assert CREATE_NEW_PROCESS_GROUP == 0x200
+    # Windows は止めて起こし、adopt が Job に入れてから動かす
+    started = CREATE_NEW_PROCESS_GROUP | CREATE_SUSPENDED
+    assert isolate_kwargs(WINDOWS) == {"creationflags": started}
+    assert (CREATE_NEW_PROCESS_GROUP, CREATE_SUSPENDED) == (0x200, 0x4)
 
 
 def test_foreground_is_isolated_only_on_windows() -> None:
     assert foreground_kwargs(POSIX) == {}
-    assert foreground_kwargs(WINDOWS) == {"creationflags": CREATE_NEW_PROCESS_GROUP}
+    started = CREATE_NEW_PROCESS_GROUP | CREATE_SUSPENDED
+    assert foreground_kwargs(WINDOWS) == {"creationflags": started}
 
 
 # ── 止め方（POSIX は実際の子で） ──

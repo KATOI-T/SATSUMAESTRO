@@ -19,6 +19,7 @@ from satsumaestro.osdep.proctext import has_console
 if TYPE_CHECKING:
     from satsumaestro.osdep._win_process import Job
 
+CREATE_SUSPENDED = 0x00000004
 CREATE_NEW_PROCESS_GROUP = 0x00000200
 CREATE_NO_WINDOW = 0x08000000
 _DEFAULT_PATHEXT = ".COM;.EXE;.BAT;.CMD"
@@ -30,12 +31,17 @@ _jobs: weakref.WeakKeyDictionary[asyncio.subprocess.Process, Job] = weakref.Weak
 
 
 def isolate_kwargs(host: Host | None = None) -> dict[str, Any]:
-    """子を親から切り離して起こす引数（:func:`kill_tree` の前提）。"""
+    """子を親から切り離して起こす引数（:func:`kill_tree` の前提。起こした直後に :func:`adopt`）。"""
     if (host or current_host()).is_windows:
-        # コンソールの無い親（IDE など）からは、子の窓を出さない
-        flags = CREATE_NEW_PROCESS_GROUP | (0 if has_console() else CREATE_NO_WINDOW)
+        # 止めて起こし、adopt が Job に入れてから動かす。コンソールの無い親からは窓を出さない
+        flags = CREATE_NEW_PROCESS_GROUP | CREATE_SUSPENDED | _no_window_flag()
         return {"creationflags": flags}
     return {"start_new_session": True}
+
+
+def _no_window_flag() -> int:
+    # コンソールの無い親（IDE など）から起こす子は、新しい窓を開く
+    return 0 if has_console() else CREATE_NO_WINDOW
 
 
 def foreground_kwargs(host: Host | None = None) -> dict[str, Any]:
@@ -51,8 +57,13 @@ def adopt(proc: asyncio.subprocess.Process, host: Host | None = None) -> None:
     try:
         job = _win().adopt(proc.pid)
     except OSError:
-        return  # Job に入れられなくても、止めるときは taskkill /T で止める
-    if job is not None:
+        # 動かせなかった子を、止まったまま残さない
+        try:
+            proc.kill()
+        except ProcessLookupError:
+            pass
+        return
+    if job is not None:  # Job に入れられなくても、止めるときは taskkill /T で止める
         _jobs[proc] = job
 
 
@@ -126,14 +137,25 @@ async def _kill_tree_windows(proc: asyncio.subprocess.Process) -> None:
         # 終わった子の pid は使い回され得るので、taskkill は子が生きている間だけ
         if proc.returncode is None:
             await _taskkill_tree(proc.pid)
-        job = _jobs.pop(proc, None)
-        if job is not None:
-            # 中が終わり切るまで待つので別のスレッドで（終了中の実行器は RuntimeError）
-            await asyncio.to_thread(_win().terminate, job)
-    except (OSError, RuntimeError):
+    except OSError:
         pass
     finally:
-        await _kill_child(proc)  # 待ちの途中で取り消されても、子は回収する
+        # どちらの待ちの途中で取り消されても、Job は終わらせ、子は回収する
+        try:
+            await _end_job(proc)
+        finally:
+            await _kill_child(proc)
+
+
+async def _end_job(proc: asyncio.subprocess.Process) -> None:
+    job = _jobs.pop(proc, None)
+    if job is None:
+        return
+    try:
+        # 中が終わり切るまで待つので別のスレッドで（終了中の実行器は RuntimeError）
+        await asyncio.to_thread(_win().terminate, job)
+    except (OSError, RuntimeError):
+        pass
 
 
 async def _taskkill_tree(pid: int) -> None:
@@ -152,6 +174,7 @@ async def _taskkill_tree(pid: int) -> None:
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.DEVNULL,
+            creationflags=_no_window_flag(),
         )
     except OSError:
         return

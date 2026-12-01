@@ -10,7 +10,7 @@ import sys
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from types import SimpleNamespace
-from typing import cast
+from typing import Any, cast
 
 import pytest
 
@@ -25,6 +25,7 @@ from satsumaestro.osdep.host import Host
 from satsumaestro.osdep.process import (
     CREATE_NEW_PROCESS_GROUP,
     CREATE_NO_WINDOW,
+    CREATE_SUSPENDED,
     adopt,
     isolate_kwargs,
     kill_tree,
@@ -45,7 +46,8 @@ from satsumaestro.security.sandbox import Isolation, bash_environment
 from satsumaestro.security.secret_env import strip_secret_env
 from satsumaestro.tools.base import ToolContext, ToolResult
 from satsumaestro.tools.builtins.bash import Bash
-from satsumaestro.util.proc import BackgroundProcessRegistry
+from satsumaestro.util import proc as proc_mod
+from satsumaestro.util.proc import BackgroundProcessRegistry, BackgroundTask
 
 WINDOWS = Host("windows", "AMD64")
 POSIX = Host("posix", "arm64")
@@ -139,6 +141,12 @@ def test_windows_tail_starts_at_a_line() -> None:
     assert tail_start(data, 100, WINDOWS) == 0
 
 
+def test_a_long_last_line_is_read_from_the_middle() -> None:
+    # 行の頭へ進めると何も残らないときは、切り出した位置から読む（空の出力にしない）
+    data = b"x" * 20 + b"\n"
+    assert tail_start(data, 8, WINDOWS) == len(data) - 8
+
+
 # ── コンソールの無い親（IDE など）から起こす子 ──
 
 
@@ -165,8 +173,8 @@ def test_has_console_is_true_off_windows(monkeypatch: pytest.MonkeyPatch) -> Non
 @pytest.mark.parametrize(
     ("console", "flags"),
     [
-        (True, CREATE_NEW_PROCESS_GROUP),
-        (False, CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW),
+        (True, CREATE_NEW_PROCESS_GROUP | CREATE_SUSPENDED),
+        (False, CREATE_NEW_PROCESS_GROUP | CREATE_SUSPENDED | CREATE_NO_WINDOW),
     ],
 )
 def test_children_open_no_window_without_a_console(
@@ -175,6 +183,23 @@ def test_children_open_no_window_without_a_console(
     monkeypatch.setattr(process_mod, "has_console", lambda: console)
     assert isolate_kwargs(WINDOWS) == {"creationflags": flags}
     assert isolate_kwargs(POSIX) == {"start_new_session": True}  # POSIX は今と同じ
+
+
+@pytest.mark.parametrize(("console", "flags"), [(True, 0), (False, CREATE_NO_WINDOW)])
+async def test_taskkill_opens_no_window_without_a_console(
+    monkeypatch: pytest.MonkeyPatch, console: bool, flags: int
+) -> None:
+    monkeypatch.setattr(process_mod, "has_console", lambda: console)
+    monkeypatch.setenv("SystemRoot", r"C:\Windows")
+    seen: dict[str, object] = {}
+
+    async def spawn(*args: object, **kwargs: object) -> object:
+        seen.update(kwargs)
+        raise OSError("not started")
+
+    monkeypatch.setattr(process_mod.asyncio, "create_subprocess_exec", spawn)
+    await process_mod._taskkill_tree(100)
+    assert seen["creationflags"] == flags
 
 
 # ── 子の環境（Windows は名前の大小を区別しない） ──
@@ -256,7 +281,12 @@ class _FakeKernel:
         return 1
 
     def AssignProcessToJobObject(self, job: int, process: int) -> int:
+        self.calls.append(("assign", job))
         return 1
+
+    def NtResumeProcess(self, process: int) -> int:
+        self.calls.append(("resume", process))
+        return 0
 
     def TerminateJobObject(self, job: int, code: int) -> int:
         self.calls.append(("terminate", job))
@@ -276,6 +306,7 @@ def test_ending_a_job_waits_for_the_processes_in_it(monkeypatch: pytest.MonkeyPa
     # Job の中の数は、ハンドルを閉じ終わる前に減る。終わらせる前に掴んだプロセスの終わりを待つ
     kernel = _FakeKernel()
     monkeypatch.setattr(win_process, "_k32", lambda: kernel)
+    monkeypatch.setattr(win_process, "_nt", lambda: kernel)
     monkeypatch.setattr(win_process, "_open_members", lambda k, job: [11, 12])
     job = win_process.Job(7)
     monkeypatch.setattr(win_process, "_open", [job])
@@ -295,6 +326,7 @@ def test_ending_a_job_waits_for_the_processes_in_it(monkeypatch: pytest.MonkeyPa
 def test_ending_a_job_does_not_wait_past_the_limit(monkeypatch: pytest.MonkeyPatch) -> None:
     kernel = _FakeKernel()
     monkeypatch.setattr(win_process, "_k32", lambda: kernel)
+    monkeypatch.setattr(win_process, "_nt", lambda: kernel)
     monkeypatch.setattr(win_process, "_open_members", lambda k, job: [11])
     job = win_process.Job(7)
     monkeypatch.setattr(win_process, "_open", [job])
@@ -314,6 +346,7 @@ def test_a_job_closed_as_empty_is_not_ended_again(monkeypatch: pytest.MonkeyPatc
     # 閉じた Job のハンドルの値は、別の物に使い回され得る。閉じた後は触らない
     kernel = _EmptyJobsKernel()
     monkeypatch.setattr(win_process, "_k32", lambda: kernel)
+    monkeypatch.setattr(win_process, "_nt", lambda: kernel)
     monkeypatch.setattr(win_process, "_open", [])
     job = win_process.adopt(100)
     win_process.adopt(200)  # 次に入れるとき、空の Job を閉じる
@@ -329,9 +362,10 @@ class _Child:
     def __init__(self, pid: int) -> None:
         self.pid = pid
         self.returncode: int | None = None
+        self.killed = False
 
     def kill(self) -> None:
-        pass
+        self.killed = True
 
     async def wait(self) -> int:
         return 0
@@ -363,6 +397,7 @@ async def test_stopping_an_exited_child_leaves_the_next_childs_job_alone(
     # 終わった子の pid は、次の子にすぐ使い回される。止めるのは、その子を入れた Job だけ
     kernel = _FakeKernel()
     monkeypatch.setattr(win_process, "_k32", lambda: kernel)
+    monkeypatch.setattr(win_process, "_nt", lambda: kernel)
     monkeypatch.setattr(win_process, "_open", [])
     first, second = _Child(100), _Child(100)
     adopt(cast(asyncio.subprocess.Process, first), WINDOWS)
@@ -397,6 +432,7 @@ async def test_the_child_is_reaped_even_if_ending_its_job_breaks_off(
     # Job を終わらせる待ちの途中で取り消されても、終了中の実行器で落ちても、子は回収する
     kernel = _FakeKernel()
     monkeypatch.setattr(win_process, "_k32", lambda: kernel)
+    monkeypatch.setattr(win_process, "_nt", lambda: kernel)
     monkeypatch.setattr(win_process, "_open", [])
     child = _Reaped(100)
     adopt(cast(asyncio.subprocess.Process, child), WINDOWS)
@@ -425,6 +461,7 @@ async def test_a_child_left_out_of_a_job_is_stopped_by_taskkill(
 ) -> None:
     kernel = _NoJobsKernel()
     monkeypatch.setattr(win_process, "_k32", lambda: kernel)
+    monkeypatch.setattr(win_process, "_nt", lambda: kernel)
     monkeypatch.setattr(win_process, "_open", [])
     assert win_process.adopt(100) is None
     child = cast(asyncio.subprocess.Process, _Child(100))
@@ -432,6 +469,115 @@ async def test_a_child_left_out_of_a_job_is_stopped_by_taskkill(
     await kill_tree(child, WINDOWS)
     assert taskkilled == [100]
     assert kernel.made("terminate") == []
+
+
+def test_a_child_starts_only_after_it_is_in_its_job(monkeypatch: pytest.MonkeyPatch) -> None:
+    # 止めて起こした子を動かすのは Job に入れた後（動き出してすぐ起こす孫も Job に入る）
+    kernel = _FakeKernel()
+    monkeypatch.setattr(win_process, "_k32", lambda: kernel)
+    monkeypatch.setattr(win_process, "_nt", lambda: kernel)
+    monkeypatch.setattr(win_process, "_open", [])
+    job = win_process.adopt(100)
+    assert job is not None
+    order = [call for call, _ in kernel.calls if call in ("assign", "resume")]
+    assert order == ["assign", "resume"]
+
+
+def test_a_child_left_out_of_a_job_still_starts(monkeypatch: pytest.MonkeyPatch) -> None:
+    kernel = _NoJobsKernel()
+    monkeypatch.setattr(win_process, "_k32", lambda: kernel)
+    monkeypatch.setattr(win_process, "_nt", lambda: kernel)
+    monkeypatch.setattr(win_process, "_open", [])
+    assert win_process.adopt(100) is None
+    assert kernel.made("resume") == [1]
+
+
+class _UnopenableKernel(_FakeKernel):
+    def OpenProcess(self, access: int, inherit: int, pid: int) -> int:
+        return 0
+
+
+class _UnresumableKernel(_FakeKernel):
+    def NtResumeProcess(self, process: int) -> int:
+        return -1
+
+
+@pytest.mark.parametrize("kernel_type", [_UnopenableKernel, _UnresumableKernel])
+def test_a_child_that_cannot_be_started_is_not_left_stopped(
+    monkeypatch: pytest.MonkeyPatch, kernel_type: type[_FakeKernel]
+) -> None:
+    kernel = kernel_type()
+    monkeypatch.setattr(win_process, "_k32", lambda: kernel)
+    monkeypatch.setattr(win_process, "_nt", lambda: kernel)
+    monkeypatch.setattr(win_process, "_open", [])
+    child = _Child(100)
+    adopt(cast(asyncio.subprocess.Process, child), WINDOWS)
+    assert child.killed
+    assert cast(asyncio.subprocess.Process, child) not in process_mod._jobs
+
+
+async def test_a_cancel_while_taskkill_runs_still_ends_the_job(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    kernel = _FakeKernel()
+    monkeypatch.setattr(win_process, "_k32", lambda: kernel)
+    monkeypatch.setattr(win_process, "_nt", lambda: kernel)
+    monkeypatch.setattr(win_process, "_open", [])
+
+    async def cancelled(pid: int) -> None:
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(process_mod, "_taskkill_tree", cancelled)
+    child = _Reaped(100)
+    adopt(cast(asyncio.subprocess.Process, child), WINDOWS)
+    with pytest.raises(asyncio.CancelledError):
+        await kill_tree(cast(asyncio.subprocess.Process, child), WINDOWS)
+    assert kernel.made("terminate") == kernel.made("create")
+    assert child.reaped
+
+
+class _ManyMembersKernel(_FakeKernel):
+    """Job に 300 のプロセスがいると答える（枠が足りなければ入った分だけ埋めて失敗する）。"""
+
+    members = 300
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.sizes: list[int] = []
+
+    def QueryInformationJobObject(self, job: int, kind: int, ref: Any, *rest: object) -> int:
+        info = ref._obj  # ctypes.byref の指す構造体
+        room = len(info.ProcessIdList)
+        self.sizes.append(room)
+        info.NumberOfAssignedProcesses = self.members
+        info.NumberOfProcessIdsInList = min(room, self.members)
+        for i in range(info.NumberOfProcessIdsInList):
+            info.ProcessIdList[i] = 5000 + i
+        return int(room >= self.members)
+
+
+def test_every_process_in_a_large_job_is_read() -> None:
+    kernel = _ManyMembersKernel()
+    assert win_process._member_pids(kernel, 7) == list(range(5000, 5300))
+    assert kernel.sizes[0] == 256 and kernel.sizes[-1] >= 300
+
+
+async def test_closing_the_registry_passes_exited_commands_too(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # 親が先に終わっても Windows では Job に孫が残り得るので、止める側へ渡す
+    stopped: list[object] = []
+
+    async def stop(proc: object, *, grace_s: float) -> None:
+        stopped.append(proc)
+
+    monkeypatch.setattr(proc_mod, "terminate_tree", stop)
+    registry = BackgroundProcessRegistry(tmp_path / "logs")
+    ended = cast(asyncio.subprocess.Process, _Child(100))
+    ended.returncode = 0
+    registry._tasks["bg-1"] = BackgroundTask("bg-1", "true", ended, tmp_path / "x.log")
+    await registry.aclose()
+    assert stopped == [ended]
 
 
 # ── フックを動かすシェルが無いとき ──
@@ -571,24 +717,18 @@ async def test_cancel_stops_the_grandchildren(tool_ctx: ToolContext) -> None:
 @on_windows
 async def test_stopping_an_exited_child_stops_only_its_own_grandchildren(tmp_path: Path) -> None:
     pid_file = tmp_path / "pid.txt"
-    # 孫は Job に入れた後に起こす（入れる前に生まれた孫は Job に入らない）
-    spawn = (
-        "import subprocess,sys;sys.stdin.readline();"
-        f"subprocess.Popen([sys.executable,'-c',{_sleeper_code(pid_file)!r}])"
-    )
+    # 子は動き出してすぐ孫を起こす。止めて起こし Job に入れてから動かすので、孫も Job に入る
+    grandchild = _sleeper_code(pid_file)
+    spawn = f"import subprocess,sys;subprocess.Popen([sys.executable,'-c',{grandchild!r}])"
     first = await asyncio.create_subprocess_exec(
         sys.executable,
         "-c",
         spawn,
-        stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.DEVNULL,
         stderr=asyncio.subprocess.DEVNULL,
         **isolate_kwargs(WINDOWS),
     )
     adopt(first, WINDOWS)
-    assert first.stdin is not None
-    first.stdin.write(b"\n")
-    first.stdin.close()
     await first.wait()
     left = await _pid_from(pid_file)
     other = await asyncio.create_subprocess_exec(
@@ -621,6 +761,18 @@ async def test_closing_the_background_registry_removes_the_logs(tmp_path: Path) 
     registry = BackgroundProcessRegistry(tmp_path / "logs")
     await registry.spawn("sleep 30; echo done", cwd=tmp_path, env=dict(os.environ))
     await asyncio.sleep(0.3)
+    await registry.aclose()
+    assert not (tmp_path / "logs").exists()
+
+
+@on_windows
+async def test_closing_the_registry_after_the_command_ended_removes_the_logs(
+    tmp_path: Path,
+) -> None:
+    # 親の bash が終わった後も、孫がログを掴んでいる
+    registry = BackgroundProcessRegistry(tmp_path / "logs")
+    task = await registry.spawn("sleep 30 & echo started", cwd=tmp_path, env=dict(os.environ))
+    await task.proc.wait()
     await registry.aclose()
     assert not (tmp_path / "logs").exists()
 
