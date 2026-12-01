@@ -49,6 +49,7 @@ from satsumaestro.engine.repetition import RepetitionVerdict
 from satsumaestro.i18n.text import ui
 from satsumaestro.osdep.files import is_link
 from satsumaestro.osdep.paths import foreign_share
+from satsumaestro.osdep.shell import host_path
 from satsumaestro.providers.detect import LocalKind
 from satsumaestro.providers.notices import ProviderNotice
 from satsumaestro.providers.notices import describe as describe_notice
@@ -1474,6 +1475,7 @@ def _read_current(cwd: Path | None, path: str) -> str | object | None:
     """変更前の内容。"""
     if cwd is None or not path:
         return None
+    path = host_path(path)  # Windows は jail と同じく Git Bash の形を写す
     target = Path(path) if Path(path).is_absolute() else cwd / path
     try:
         # 別の共有を指すパスは解決もしない（触れると接続する）
@@ -1495,6 +1497,7 @@ def _delete_preview(path: str, cwd: Path | None) -> RenderableType | None:
     """削除されるディレクトリの中身（先頭 10 件＋件数）。"""
     if cwd is None or not path:
         return None
+    path = host_path(path)  # Windows は jail と同じく Git Bash の形を写す
     target = Path(path) if Path(path).is_absolute() else cwd / path
     try:
         if foreign_share(path, cwd) or is_link(target) or not target.is_dir():

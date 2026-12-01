@@ -12,6 +12,7 @@ import regex
 from pydantic import BaseModel, Field
 
 from satsumaestro.osdep.paths import rule_form
+from satsumaestro.osdep.shell import host_path
 from satsumaestro.security.enforcer import PermissionMode, mode_le
 
 _log = logging.getLogger(__name__)
@@ -88,7 +89,8 @@ def rule_input(tool_input: Mapping[str, Any], root: Path) -> RuleInput:
         value = resolved.get(key)
         if isinstance(value, str):
             written[key] = value
-            resolved[key] = rule_form(value, root)
+            # Windows は jail と同じく Git Bash の形（/c/x）を写してから照らす
+            resolved[key] = rule_form(host_path(value), root)
     return RuleInput(resolved, written)
 
 

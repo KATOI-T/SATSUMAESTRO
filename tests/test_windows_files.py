@@ -12,6 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from satsumaestro.cli import render as render_mod
 from satsumaestro.config.models import RuntimeConfig
 from satsumaestro.osdep import files
 from satsumaestro.osdep import paths as paths_mod
@@ -28,7 +29,11 @@ from satsumaestro.osdep.paths import (
 from satsumaestro.osdep.process import launch_argv, which
 from satsumaestro.osdep.shell import POSIX_SHELL, current_shell, host_path
 from satsumaestro.osdep.textio import ReadOnlyFileError, replace_atomic, write_text_file
+from satsumaestro.security import enforcer as enforcer_mod
+from satsumaestro.security import policy as policy_mod
+from satsumaestro.security.enforcer import PermissionMode, classify
 from satsumaestro.security.jail import WorkspaceJail
+from satsumaestro.security.policy import rule_input
 from satsumaestro.tools import fs_errors
 from satsumaestro.tools.base import ToolContext
 from satsumaestro.tools.builtins.append_file import AppendFile
@@ -269,7 +274,8 @@ def test_a_path_on_another_share_is_refused_without_touching_it(
     quoted = "'" + path + "'"  # bash の中では、逆斜線が剥がれないように引用する
 
     # ファイル系のツール: policy → enforcer → カードの下書き → jail
-    assert rule_input({"path": path}, ws)["path"] == path  # 解決せず、書かれたまま
+    # 解決せず、Git Bash の読む形（UNC）のまま
+    assert rule_input({"path": path}, ws)["path"] == r"\\evilhost\share\x"
     classify("write_file", {"path": path, "content": "x"}, PermissionMode.WORKSPACE_WRITE, ws)
     assert render._read_current(ws, path) is None
     assert render._delete_preview(path, ws) is None
@@ -472,6 +478,50 @@ def test_posix_lsp_uris_are_kept_as_sent() -> None:
     assert same_file_uri("untitled:x", WINDOWS) == "untitled:x"
 
 
+# ── 権限の判定・policy・画面も、jail と同じく Git Bash の形を写す ──
+
+
+@pytest.fixture
+def msys_ws(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """``/m/…`` を ``tmp_path`` の下と読む写し方に差し替えた作業場所。"""
+    base = tmp_path.resolve()
+    ws = base / "ws"
+    ws.mkdir()
+
+    def fake(word: str, host: Host | None = None) -> str:
+        return str(base / word.removeprefix("/m/")) if word.startswith("/m/") else word
+
+    for module in (enforcer_mod, policy_mod, render_mod):
+        monkeypatch.setattr(module, "host_path", fake)
+    return ws
+
+
+def test_writing_into_git_through_a_link_by_its_shell_path_needs_full_access(
+    msys_ws: Path,
+) -> None:
+    (msys_ws / ".git").mkdir()
+    (msys_ws / "alias").symlink_to(msys_ws / ".git", target_is_directory=True)
+    default = PermissionMode.WORKSPACE_WRITE
+    into_git = classify("write_file", {"path": "/m/ws/alias/config"}, default, msys_ws)
+    elsewhere = classify("write_file", {"path": "/m/ws/src/a.py"}, default, msys_ws)
+    assert (into_git, elsewhere) == (PermissionMode.DANGER_FULL_ACCESS, default)
+
+
+def test_policy_rules_see_shell_paths_as_workspace_paths(msys_ws: Path) -> None:
+    got = rule_input({"path": "/m/ws/secrets/key.txt"}, msys_ws)
+    assert got["path"] == "secrets/key.txt"
+    assert got.written["path"] == "/m/ws/secrets/key.txt"
+
+
+def test_previews_read_shell_paths_like_the_jail(msys_ws: Path) -> None:
+    (msys_ws / "a.txt").write_text("before\n", encoding="utf-8")
+    (msys_ws / "d").mkdir()
+    (msys_ws / "d" / "x.txt").write_bytes(b"x")
+    assert render_mod._read_current(msys_ws, "/m/ws/a.txt") == "before\n"
+    shown = render_mod._delete_preview("/m/ws/d", msys_ws)
+    assert shown is not None and "x.txt" in str(shown)
+
+
 # ── Windows の実機: jail ──
 
 
@@ -510,6 +560,21 @@ def test_msys_paths_outside_the_workspace_stay_outside(tmp_path: Path) -> None:
     (tmp_path / "ws").mkdir()
     with pytest.raises(PathEscapeError, match="not under the workspace: /c/Windows"):
         jail.resolve("/c/Windows/win.ini")
+
+
+@windows_only
+def test_shell_paths_through_a_junction_are_judged_like_the_jail_reads_them(
+    tmp_path: Path,
+) -> None:
+    ws = tmp_path.resolve()
+    (ws / ".git").mkdir()
+    _junction(ws / ".git", ws / "alias")
+    default = PermissionMode.WORKSPACE_WRITE
+    inp = {"path": _msys(ws / "alias" / "config")}
+    assert classify("write_file", inp, default, ws) == PermissionMode.DANGER_FULL_ACCESS
+    assert rule_input({"path": _msys(ws / "secrets" / "k.txt")}, ws)["path"] == "secrets/k.txt"
+    (ws / "a.txt").write_text("before\n", encoding="utf-8")
+    assert render_mod._read_current(ws, _msys(ws / "a.txt")) == "before\n"
 
 
 @windows_only
