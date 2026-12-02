@@ -126,6 +126,13 @@ def test_windows_shell_is_not_found_as_a_spawn_failure(monkeypatch: pytest.Monke
 # ── 起こす引数 ──
 
 
+@pytest.fixture
+def console(monkeypatch: pytest.MonkeyPatch) -> None:
+    """コンソールのある親として起こす（無い親は窓を出さない旗が足される）。"""
+    monkeypatch.setattr(process_mod, "has_console", lambda: True)
+
+
+@pytest.mark.usefixtures("console")
 def test_isolate_kwargs_per_host() -> None:
     assert isolate_kwargs(POSIX) == {"start_new_session": True}
     # Windows は止めて起こし、adopt が Job に入れてから動かす
@@ -134,6 +141,7 @@ def test_isolate_kwargs_per_host() -> None:
     assert (CREATE_NEW_PROCESS_GROUP, CREATE_SUSPENDED) == (0x200, 0x4)
 
 
+@pytest.mark.usefixtures("console")
 def test_foreground_is_isolated_only_on_windows() -> None:
     assert foreground_kwargs(POSIX) == {}
     started = CREATE_NEW_PROCESS_GROUP | CREATE_SUSPENDED

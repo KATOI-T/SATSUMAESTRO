@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import errno
 import os
 import stat
@@ -9,6 +10,7 @@ import sys
 import threading
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -142,7 +144,6 @@ def test_windows_reads_shell_paths_under_the_git_bash_it_found(
         ({"TMP": r"D:\scratch", "TEMP": TEMP}, r"D:\scratch\x"),
         ({"TEMP": TEMP}, TEMP + r"\x"),
         ({"USERPROFILE": r"C:\Users\me"}, r"C:\Users\me\x"),
-        ({"SystemRoot": r"C:\Windows"}, r"C:\Windows\x"),
     ],
 )
 def test_tmp_is_where_git_bash_mounts_it(
@@ -155,6 +156,30 @@ def test_tmp_is_where_git_bash_mounts_it(
     for name, value in environ.items():
         monkeypatch.setenv(name, value)
     assert host_path("/tmp/x", WINDOWS) == expected
+
+
+@pytest.mark.parametrize(("answer", "expected"), [(r"C:\WINDOWS", r"C:\WINDOWS\x"), ("", None)])
+def test_tmp_without_temp_variables_is_in_the_windows_directory(
+    monkeypatch: pytest.MonkeyPatch, answer: str, expected: str | None
+) -> None:
+    # 最後は環境変数の SystemRoot でなく、GetTempPathW と同じく Windows の API に聞く
+    monkeypatch.setattr(shell_mod, "shell_root", lambda host=None: GIT)
+    for name in ("TMP", "TEMP", "USERPROFILE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("SystemRoot", r"D:\elsewhere")
+
+    def windows_directory(buffer: Any, size: int) -> int:
+        buffer.value = answer
+        return len(answer)
+
+    kernel32 = SimpleNamespace(GetWindowsDirectoryW=windows_directory)
+    fake = SimpleNamespace(
+        windll=SimpleNamespace(kernel32=kernel32),
+        create_unicode_buffer=ctypes.create_unicode_buffer,
+    )
+    monkeypatch.setattr(shell_mod, "ctypes", fake)
+    # 取れなければ、Git の入れ先の下の tmp（Git Bash が temp を持たないときと同じ）
+    assert host_path("/tmp/x", WINDOWS) == (expected or GIT + r"\tmp\x")
 
 
 # ── Windows で使えないパス（文字列だけ。どの OS でも） ──

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import importlib
 import ntpath
 import os
@@ -65,7 +66,9 @@ class Shell:
 POSIX_SHELL = Shell("/bin/sh", "posix", "sh")
 
 # 見つけた Git Bash（設定と PATH の組ごと）。呼び出しのたびにファイルとレジストリを探さない
-_found_git_bash: dict[tuple[str, str], str] = {}
+_found_git_bash: dict[tuple[str, str], GitBashLookup] = {}
+# GetWindowsDirectoryW に渡す枠の文字数
+_MAX_PATH = 260
 
 
 def current_shell(host: Host | None = None) -> Shell:
@@ -81,14 +84,22 @@ def current_shell(host: Host | None = None) -> Shell:
 def _git_bash(exists: Callable[[str], bool] = os.path.isfile) -> GitBashLookup:
     """Windows の Git Bash（見つけたものは覚え、入れ先が欠けたら探し直す）。"""
     key = (setting(GIT_BASH_ENV), os.environ.get("PATH", ""))
-    path = _found_git_bash.get(key)
-    # 覚えた入れ先も、探したときと同じ確かめを通す
-    if path is not None and _git_for_windows_bash(_install_root(path), exists):
-        return GitBashLookup(path, None)
+    known = _found_git_bash.get(key)
+    if known is not None and _still_found(known, exists):
+        return known
     found = find_git_bash(WINDOWS_HOST, exists=exists)
     if found.path is not None:
-        _found_git_bash[key] = found.path
+        _found_git_bash[key] = found
     return found
+
+
+def _still_found(found: GitBashLookup, exists: Callable[[str], bool]) -> bool:
+    """覚えた ``found`` が、見つけた所で求めた確かめを今も通るか。"""
+    path = found.path or ""
+    # レジストリと既定の入れ先は Git for Windows の物と分かっているので、目印を求めない
+    if found.source in ("registry", "default"):
+        return _usable(path, exists)
+    return _git_for_windows_bash(_install_root(path), exists) is not None
 
 
 def git_bash_shell(path: str) -> Shell:
@@ -115,9 +126,20 @@ def host_path(word: str, host: Host | None = None) -> str:
     if not (host or current_host()).is_windows or not word.startswith("/"):
         return word
     # Git Bash の /tmp は GetTempPathW の場所（TMP → TEMP → USERPROFILE → Windows のフォルダ）
-    names = ("TMP", "TEMP", "USERPROFILE", "SystemRoot")
+    names = ("TMP", "TEMP", "USERPROFILE")
     temp = next((value for name in names if (value := os.environ.get(name))), None)
+    temp = temp or _windows_directory()
     return msys_to_windows(word, root=shell_root(WINDOWS_HOST), temp=temp)
+
+
+def _windows_directory() -> str | None:
+    """GetWindowsDirectoryW の答え（Windows でないか取れなければ None）。"""
+    windll = getattr(ctypes, "windll", None)
+    if windll is None:
+        return None
+    buffer = ctypes.create_unicode_buffer(_MAX_PATH)
+    size = int(windll.kernel32.GetWindowsDirectoryW(buffer, _MAX_PATH))
+    return buffer.value if 0 < size < _MAX_PATH else None
 
 
 def _no_git_bash_reason(found: GitBashLookup) -> str:

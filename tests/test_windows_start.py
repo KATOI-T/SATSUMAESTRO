@@ -16,6 +16,7 @@ from contextlib import contextmanager
 from importlib.util import find_spec
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from prompt_toolkit.data_structures import Size
@@ -430,6 +431,32 @@ def test_a_remembered_git_bash_is_checked_like_a_new_one(
     files.discard(GIT_CMD)
     found = shell_mod._git_bash(exists=lambda p: p in files)
     assert (found.path, found.rejected) == (None, BASH)
+
+
+def test_a_git_bash_found_in_the_registry_is_remembered_without_markers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # レジストリは目印を求めない。覚えた物にだけ求めると、呼ぶたびに探し直す
+    monkeypatch.setattr(shell_mod, "_found_git_bash", {})
+    monkeypatch.setattr(shell_mod, "setting", lambda name: "")
+    monkeypatch.setenv("PATH", "")
+    lookups: list[GitBashLookup] = []
+    find = shell_mod.find_git_bash
+
+    def counted(*args: Any, **kwargs: Any) -> GitBashLookup:
+        lookups.append(found := find(*args, registry=lambda: [GIT], **kwargs))
+        return found
+
+    monkeypatch.setattr(shell_mod, "find_git_bash", counted)
+    files = {BASH, INNER}
+    for _ in range(3):
+        found = shell_mod._git_bash(exists=lambda p: p in files)
+        assert (found.path, found.source) == (BASH, "registry")
+    assert len(lookups) == 1
+    # 入れ先が欠けたら探し直す
+    files.discard(INNER)
+    assert shell_mod._git_bash(exists=lambda p: p in files).path is None
+    assert len(lookups) == 2
 
 
 # ── 使うシェルの順（Git Bash → PowerShell → cmd → WSL） ──
