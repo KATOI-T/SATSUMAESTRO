@@ -213,6 +213,31 @@ def test_windows_background_output_keeps_the_last_line_until_the_job_is_empty(
     assert registry.read_new_output(task) == "二行目"
 
 
+def test_windows_background_output_checks_the_job_before_reading(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # 読んだ後に見ると、その間に孫が字の残りを書いて終わったとき、字の前半だけを読み切る
+    log = tmp_path / "bg-1.log"
+    char = "行".encode()
+    log.write_bytes(b"x" + char[:1])
+
+    def ends_after_writing(job: object) -> bool:
+        with log.open("ab") as fh:
+            fh.write(char[1:] + b"\n")
+        return False
+
+    monkeypatch.setattr(process_mod, "_win", lambda: SimpleNamespace(running=ends_after_writing))
+    monkeypatch.setattr(process_mod, "current_host", lambda: WINDOWS)
+    monkeypatch.setattr(proctext_mod, "current_host", lambda: WINDOWS)
+    child = _Child(100)
+    child.returncode = 0
+    proc = cast(asyncio.subprocess.Process, child)
+    monkeypatch.setitem(process_mod._jobs, proc, object())
+    registry = BackgroundProcessRegistry(tmp_path / "logs")
+    task = BackgroundTask("bg-1", "sleep 1 &", proc, log)
+    assert registry.read_new_output(task) == "x行\n"
+
+
 # ── コンソールの無い親（IDE など）から起こす子 ──
 
 
@@ -437,11 +462,11 @@ class _ActiveKernel(_FakeKernel):
     def __init__(self, active: int | None) -> None:
         super().__init__()
         self.active = active
-        self.queries = 0
+        self.kinds: list[int] = []
 
     def QueryInformationJobObject(self, job: int, kind: int, ref: Any, *rest: object) -> int:
-        self.queries += 1
-        if self.active is None:
+        self.kinds.append(kind)
+        if self.active is None or kind != win_process._JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION:
             return 0
         ref._obj.ActiveProcesses = self.active
         return 1
@@ -458,7 +483,8 @@ def test_a_job_runs_while_a_process_in_it_does(
     assert win_process.running(job) is expected
     job.closed = True
     assert not win_process.running(job)
-    assert kernel.queries == 1  # 閉じた Job のハンドルには触らない
+    # 動いている数を問い合わせ、閉じた Job のハンドルには触らない
+    assert kernel.kinds == [win_process._JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION]
 
 
 def test_a_job_closed_as_empty_is_not_ended_again(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -627,6 +653,7 @@ class _UnopenableKernel(_FakeKernel):
 
 class _UnresumableKernel(_FakeKernel):
     def NtResumeProcess(self, process: int) -> int:
+        super().NtResumeProcess(process)
         return -1
 
 
@@ -664,6 +691,8 @@ async def test_a_pre_tool_use_hook_that_cannot_start_denies_the_call(
     runner = HookRunner(HookConfig(pre_tool_use=["true"]), tmp_path)
     call = ToolUse(id="1", name="bash", input={})
     result = await runner.pre_tool_use(call, Bash.Input(command="ls"))
+    # シェルを探す所や起こす所で断ったのでなく、起こした子を動かせずに断った
+    assert kernel.made("resume") == [1]
     assert result.deny and "could not start" in result.reason
 
 
@@ -751,7 +780,9 @@ def test_a_job_that_does_not_say_how_many_is_read_with_a_larger_list(
     assert kernel.sizes == [256, 512]
     # ほかの失敗では広げない（数が 0 のまま）
     monkeypatch.setattr(win_process, "_last_error", lambda: 5)
-    assert win_process._member_pids(_UncountedKernel(), 7) == []
+    other = _UncountedKernel()
+    assert win_process._member_pids(other, 7) == []
+    assert other.sizes == [256]
 
 
 async def test_closing_the_registry_passes_exited_commands_too(
