@@ -16,6 +16,7 @@ import pytest
 
 from satsumaestro.config.models import HookConfig
 from satsumaestro.engine.events import ToolUse
+from satsumaestro.hooks import runner as runner_mod
 from satsumaestro.hooks.runner import HookRunner
 from satsumaestro.osdep import _win_process as win_process
 from satsumaestro.osdep import process as process_mod
@@ -321,7 +322,8 @@ def test_ending_a_job_waits_for_the_processes_in_it(monkeypatch: pytest.MonkeyPa
     kernel = _FakeKernel()
     monkeypatch.setattr(win_process, "_k32", lambda: kernel)
     monkeypatch.setattr(win_process, "_nt", lambda: kernel)
-    monkeypatch.setattr(win_process, "_open_members", lambda k, job: [11, 12])
+    listed = iter([{101: 11, 102: 12}, {}])
+    monkeypatch.setattr(win_process, "_open_members", lambda k, job, seen: next(listed))
     job = win_process.Job(7)
     monkeypatch.setattr(win_process, "_open", [job])
     assert win_process.terminate(job)
@@ -331,6 +333,7 @@ def test_ending_a_job_waits_for_the_processes_in_it(monkeypatch: pytest.MonkeyPa
         ("wait", 12),
         ("close", 11),
         ("close", 12),
+        ("terminate", 7),
         ("close", 7),
     ]
     assert 0 < kernel.waited_ms <= win_process._STOP_WAIT_S * 1000
@@ -341,12 +344,33 @@ def test_ending_a_job_does_not_wait_past_the_limit(monkeypatch: pytest.MonkeyPat
     kernel = _FakeKernel()
     monkeypatch.setattr(win_process, "_k32", lambda: kernel)
     monkeypatch.setattr(win_process, "_nt", lambda: kernel)
-    monkeypatch.setattr(win_process, "_open_members", lambda k, job: [11])
+    monkeypatch.setattr(win_process, "_open_members", lambda k, job, seen: {101: 11})
     job = win_process.Job(7)
     monkeypatch.setattr(win_process, "_open", [job])
     monkeypatch.setattr(win_process, "_STOP_WAIT_S", 0)
     assert win_process.terminate(job)
     assert kernel.waited_ms == 0
+
+
+class _PidKernel(_FakeKernel):
+    """プロセスのハンドルの値を pid にする。"""
+
+    def OpenProcess(self, access: int, inherit: int, pid: int) -> int:
+        return pid
+
+
+def test_a_child_born_while_a_job_ends_is_waited_for(monkeypatch: pytest.MonkeyPatch) -> None:
+    # 中を読んだ後に生まれた孫もログを掴み得る。新しい物が無くなるまで読み直して待つ
+    kernel = _PidKernel()
+    monkeypatch.setattr(win_process, "_k32", lambda: kernel)
+    listed = iter([[101, 102], [101, 102, 103], [101, 102, 103]])
+    monkeypatch.setattr(win_process, "_member_pids", lambda k, job: next(listed))
+    job = win_process.Job(7)
+    monkeypatch.setattr(win_process, "_open", [job])
+    assert win_process.terminate(job)
+    assert kernel.made("wait") == [101, 102, 103]
+    assert kernel.made("terminate") == [7, 7, 7]
+    assert kernel.calls[-1] == ("close", 7)
 
 
 class _EmptyJobsKernel(_FakeKernel):
@@ -463,6 +487,16 @@ async def test_the_child_is_reaped_even_if_ending_its_job_breaks_off(
     assert child.reaped
 
 
+class _Hanging(_Reaped):
+    """kill されるまで終わらない子。"""
+
+    async def wait(self) -> int:
+        if not self.killed:
+            await asyncio.Event().wait()
+        self.reaped = True
+        return 1
+
+
 class _NoJobsKernel(_FakeKernel):
     """Job を作れない。"""
 
@@ -470,19 +504,27 @@ class _NoJobsKernel(_FakeKernel):
         return 0
 
 
-async def test_a_child_left_out_of_a_job_is_stopped_by_taskkill(
-    monkeypatch: pytest.MonkeyPatch, taskkilled: list[int]
+class _UnassignableKernel(_FakeKernel):
+    """Job は作れるが、子を入れられない。"""
+
+    def AssignProcessToJobObject(self, job: int, process: int) -> int:
+        return 0
+
+
+@pytest.mark.parametrize("kernel_type", [_NoJobsKernel, _UnassignableKernel])
+def test_a_child_that_cannot_join_a_job_does_not_start(
+    monkeypatch: pytest.MonkeyPatch, kernel_type: type[_FakeKernel]
 ) -> None:
-    kernel = _NoJobsKernel()
+    # Job の外で動いた子の孫は、親が先に終わると taskkill でも止められない
+    kernel = kernel_type()
     monkeypatch.setattr(win_process, "_k32", lambda: kernel)
     monkeypatch.setattr(win_process, "_nt", lambda: kernel)
     monkeypatch.setattr(win_process, "_open", [])
-    assert win_process.adopt(100) is None
-    child = cast(asyncio.subprocess.Process, _Child(100))
-    adopt(child, WINDOWS)
-    await kill_tree(child, WINDOWS)
-    assert taskkilled == [100]
-    assert kernel.made("terminate") == []
+    with pytest.raises(OSError, match="Job Object"):
+        win_process.adopt(100)
+    assert kernel.made("resume") == []
+    assert win_process._open == []
+    assert kernel.made("close").count(1) == 1  # 子のハンドルは閉じる
 
 
 def test_a_child_starts_only_after_it_is_in_its_job(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -497,15 +539,6 @@ def test_a_child_starts_only_after_it_is_in_its_job(monkeypatch: pytest.MonkeyPa
     assert order == ["assign", "resume"]
 
 
-def test_a_child_left_out_of_a_job_still_starts(monkeypatch: pytest.MonkeyPatch) -> None:
-    kernel = _NoJobsKernel()
-    monkeypatch.setattr(win_process, "_k32", lambda: kernel)
-    monkeypatch.setattr(win_process, "_nt", lambda: kernel)
-    monkeypatch.setattr(win_process, "_open", [])
-    assert win_process.adopt(100) is None
-    assert kernel.made("resume") == [1]
-
-
 class _UnopenableKernel(_FakeKernel):
     def OpenProcess(self, access: int, inherit: int, pid: int) -> int:
         return 0
@@ -516,18 +549,41 @@ class _UnresumableKernel(_FakeKernel):
         return -1
 
 
-@pytest.mark.parametrize("kernel_type", [_UnopenableKernel, _UnresumableKernel])
-def test_a_child_that_cannot_be_started_is_not_left_stopped(
+@pytest.mark.parametrize(
+    "kernel_type", [_UnopenableKernel, _UnresumableKernel, _NoJobsKernel, _UnassignableKernel]
+)
+def test_a_child_that_cannot_be_started_is_stopped_and_reported(
     monkeypatch: pytest.MonkeyPatch, kernel_type: type[_FakeKernel]
 ) -> None:
+    # 呼び元は起こせなかったのと同じに扱う（止めた子の終了コードを、動いた結果と読まない）
     kernel = kernel_type()
     monkeypatch.setattr(win_process, "_k32", lambda: kernel)
     monkeypatch.setattr(win_process, "_nt", lambda: kernel)
     monkeypatch.setattr(win_process, "_open", [])
     child = _Child(100)
-    adopt(cast(asyncio.subprocess.Process, child), WINDOWS)
+    with pytest.raises(OSError):
+        adopt(cast(asyncio.subprocess.Process, child), WINDOWS)
     assert child.killed
     assert cast(asyncio.subprocess.Process, child) not in process_mod._jobs
+    # 作った Job は閉じる（子を入れた後なら中ごと終わらせる）
+    assert set(kernel.made("create")) <= set(kernel.made("close"))
+    assert win_process._open == []
+    if kernel_type is _UnresumableKernel:
+        assert kernel.made("terminate") == kernel.made("create")
+
+
+async def test_a_pre_tool_use_hook_that_cannot_start_denies_the_call(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    kernel = _UnresumableKernel()
+    monkeypatch.setattr(win_process, "_k32", lambda: kernel)
+    monkeypatch.setattr(win_process, "_nt", lambda: kernel)
+    monkeypatch.setattr(win_process, "_open", [])
+    monkeypatch.setattr(runner_mod, "adopt", lambda proc: adopt(proc, WINDOWS))
+    runner = HookRunner(HookConfig(pre_tool_use=["true"]), tmp_path)
+    call = ToolUse(id="1", name="bash", input={})
+    result = await runner.pre_tool_use(call, Bash.Input(command="ls"))
+    assert result.deny and "could not start" in result.reason
 
 
 async def test_a_cancel_while_taskkill_runs_still_ends_the_job(
@@ -548,6 +604,25 @@ async def test_a_cancel_while_taskkill_runs_still_ends_the_job(
         await kill_tree(cast(asyncio.subprocess.Process, child), WINDOWS)
     assert kernel.made("terminate") == kernel.made("create")
     assert child.reaped
+
+
+async def test_taskkill_is_stopped_and_reaped_when_its_wait_is_cancelled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SystemRoot", r"C:\Windows")
+    killer = _Hanging(200)
+
+    async def spawn(*args: object, **kwargs: object) -> object:
+        return killer
+
+    monkeypatch.setattr(process_mod.asyncio, "create_subprocess_exec", spawn)
+    stopping = asyncio.create_task(process_mod._taskkill_tree(100))
+    for _ in range(5):
+        await asyncio.sleep(0)
+    stopping.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await stopping
+    assert killer.killed and killer.reaped
 
 
 class _ManyMembersKernel(_FakeKernel):
@@ -574,6 +649,28 @@ def test_every_process_in_a_large_job_is_read() -> None:
     kernel = _ManyMembersKernel()
     assert win_process._member_pids(kernel, 7) == list(range(5000, 5300))
     assert kernel.sizes[0] == 256 and kernel.sizes[-1] >= 300
+
+
+class _UncountedKernel(_ManyMembersKernel):
+    """枠が足りないと、数を埋めずに失敗する（ERROR_MORE_DATA）。"""
+
+    def QueryInformationJobObject(self, job: int, kind: int, ref: Any, *rest: object) -> int:
+        if len(ref._obj.ProcessIdList) >= self.members:
+            return super().QueryInformationJobObject(job, kind, ref, *rest)
+        self.sizes.append(len(ref._obj.ProcessIdList))
+        return 0
+
+
+def test_a_job_that_does_not_say_how_many_is_read_with_a_larger_list(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    kernel = _UncountedKernel()
+    monkeypatch.setattr(win_process, "_last_error", lambda: win_process._ERROR_MORE_DATA)
+    assert win_process._member_pids(kernel, 7) == list(range(5000, 5300))
+    assert kernel.sizes == [256, 512]
+    # ほかの失敗では広げない（数が 0 のまま）
+    monkeypatch.setattr(win_process, "_last_error", lambda: 5)
+    assert win_process._member_pids(_UncountedKernel(), 7) == []
 
 
 async def test_closing_the_registry_passes_exited_commands_too(

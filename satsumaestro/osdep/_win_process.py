@@ -6,6 +6,7 @@ import ctypes
 import functools
 import threading
 import time
+from collections.abc import Container, Iterable
 from ctypes import c_int, c_int32, c_int64, c_size_t, c_uint32, c_uint64, c_void_p
 from typing import Any
 
@@ -17,6 +18,7 @@ _PROCESS_TERMINATE = 0x0001
 _PROCESS_SET_QUOTA = 0x0100
 _PROCESS_SUSPEND_RESUME = 0x0800
 _SYNCHRONIZE = 0x00100000
+_ERROR_MORE_DATA = 234
 # taskkill /F と同じ終了コード
 _KILLED_EXIT_CODE = 1
 # TerminateJobObject は止め終わるのを待たない。待たないと子孫が掴んだログを消せない
@@ -143,8 +145,8 @@ def _nt() -> Any:
     return _ntdll
 
 
-def adopt(pid: int) -> Job | None:
-    """止めて起こした ``pid`` の子を新しい Job に入れてから動かす（入れられなくても動かす）。"""
+def adopt(pid: int) -> Job:
+    """止めて起こした ``pid`` の子を新しい Job に入れてから動かす（できなければ OSError）。"""
     k = _k32()
     _close_empty_jobs(k)
     access = _PROCESS_SET_QUOTA | _PROCESS_TERMINATE | _PROCESS_SUSPEND_RESUME
@@ -153,17 +155,32 @@ def adopt(pid: int) -> Job | None:
         raise OSError(f"cannot open process {pid}")
     try:
         job = _new_job(k, proc)
-    finally:
+        # Job の外では動かさない（親が先に終わった孫を止める手立てが無くなる）
+        if job is None:
+            raise OSError(f"cannot put process {pid} in a Job Object (error {_last_error()})")
         # 動き出す前に Job に入れたので、子が起こす孫もすべて Job に入る
-        resumed = _nt().NtResumeProcess(proc) == 0
+        if _nt().NtResumeProcess(proc) != 0:
+            _discard(k, job)
+            raise OSError(f"cannot resume process {pid}")
+    finally:
         k.CloseHandle(proc)
-    if not resumed:
-        raise OSError(f"cannot resume process {pid}")
     return job
 
 
+def _last_error() -> int:
+    # ctypes.get_last_error は Windows にだけある
+    return int(getattr(ctypes, "get_last_error", lambda: 0)())
+
+
+def _discard(k: Any, job: Job) -> None:
+    """``job`` を中ごと終わらせて閉じる（終わり切るのは待たない）。"""
+    if _take(job):
+        k.TerminateJobObject(job.handle, _KILLED_EXIT_CODE)
+        k.CloseHandle(job.handle)
+
+
 def _new_job(k: Any, proc: int) -> Job | None:
-    """``proc`` を入れた新しい Job（作れなければ None。止めるときは taskkill だけ）。"""
+    """``proc`` を入れた新しい Job（作れなければ None）。"""
     job = k.CreateJobObjectW(None, None)
     if not job:
         return None
@@ -187,18 +204,34 @@ def terminate(job: Job) -> bool:
     if not _take(job):
         return False
     k = _k32()
-    # Job の中の数は閉じ終わる前に減るので、終わり切ったかはプロセスそのもので見る
-    members = _open_members(k, job.handle)
+    deadline = time.monotonic() + _STOP_WAIT_S
+    seen: set[int] = set()
     try:
-        k.TerminateJobObject(job.handle, _KILLED_EXIT_CODE)
-        deadline = time.monotonic() + _STOP_WAIT_S
-        for handle in members:
-            k.WaitForSingleObject(handle, max(0, int((deadline - time.monotonic()) * 1000)))
+        # 開いた後に生まれた孫は待てないので、新しい物が無くなるまで読み直す
+        while True:
+            # Job の中の数は閉じ終わる前に減るので、終わり切ったかはプロセスそのもので見る
+            members = _open_members(k, job.handle, seen)
+            k.TerminateJobObject(job.handle, _KILLED_EXIT_CODE)
+            if not members:
+                break
+            _wait_all(k, members.values(), deadline)
+            seen.update(members)
+            if time.monotonic() >= deadline:
+                break
     finally:
-        for handle in members:
-            k.CloseHandle(handle)
         k.CloseHandle(job.handle)
     return True
+
+
+def _wait_all(k: Any, handles: Iterable[int], deadline: float) -> None:
+    """``handles`` のプロセスが終わるのを ``deadline`` まで待ち、ハンドルを閉じる。"""
+    handles = list(handles)
+    try:
+        for handle in handles:
+            k.WaitForSingleObject(handle, max(0, int((deadline - time.monotonic()) * 1000)))
+    finally:
+        for handle in handles:
+            k.CloseHandle(handle)
 
 
 def _take(job: Job) -> bool:
@@ -211,10 +244,13 @@ def _take(job: Job) -> bool:
     return True
 
 
-def _open_members(k: Any, job: int) -> list[int]:
-    """``job`` の中のプロセスを、終わるのを待てる権限で開く（開けないものは飛ばす）。"""
-    handles = (k.OpenProcess(_SYNCHRONIZE, 0, pid) for pid in _member_pids(k, job))
-    return [h for h in handles if h]
+def _open_members(k: Any, job: int, seen: Container[int] = ()) -> dict[int, int]:
+    """``job`` の中の ``seen`` に無いプロセスを、終わるのを待てる権限で開く（pid → ハンドル）。"""
+    opened: dict[int, int] = {}
+    for pid in _member_pids(k, job):
+        if pid not in seen and (handle := k.OpenProcess(_SYNCHRONIZE, 0, pid)):
+            opened[pid] = handle
+    return opened
 
 
 def _member_pids(k: Any, job: int) -> list[int]:
@@ -223,15 +259,16 @@ def _member_pids(k: Any, job: int) -> list[int]:
     while True:
         info = _pid_list_type(size)()
         # 入り切らずに失敗しても入った分は埋まる。ほかの失敗では数が 0 のまま
-        k.QueryInformationJobObject(
+        got = k.QueryInformationJobObject(
             job, _JOB_OBJECT_BASIC_PROCESS_ID_LIST, ctypes.byref(info), ctypes.sizeof(info), None
         )
+        more = not got and _last_error() == _ERROR_MORE_DATA
         assigned = info.NumberOfAssignedProcesses
-        if assigned <= size or size >= _PID_LIST_MAX:
+        if size >= _PID_LIST_MAX or (assigned <= size and not more):
             count = min(info.NumberOfProcessIdsInList, size)
             return [info.ProcessIdList[i] for i in range(count)]
-        # 読む間にも増えるので、少し大きめに取る
-        size = min(assigned + 64, _PID_LIST_MAX)
+        # 読む間にも増えるので大きめに。数を埋めずに足りないと答える環境でも広げる
+        size = min(max(assigned + 64, size * 2), _PID_LIST_MAX)
 
 
 def _close_empty_jobs(k: Any) -> None:

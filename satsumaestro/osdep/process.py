@@ -51,7 +51,7 @@ def foreground_kwargs(host: Host | None = None) -> dict[str, Any]:
 
 
 def adopt(proc: asyncio.subprocess.Process, host: Host | None = None) -> None:
-    """起こした直後の ``proc`` を子孫ごと止められるようにする（Windows は子ごとの Job へ）。"""
+    """起こした直後の ``proc`` を Windows では Job に入れて動かす（できなければ止めて OSError）。"""
     if not (host or current_host()).is_windows:
         return
     try:
@@ -62,9 +62,8 @@ def adopt(proc: asyncio.subprocess.Process, host: Host | None = None) -> None:
             proc.kill()
         except ProcessLookupError:
             pass
-        return
-    if job is not None:  # Job に入れられなくても、止めるときは taskkill /T で止める
-        _jobs[proc] = job
+        raise
+    _jobs[proc] = job
 
 
 def _win() -> Any:
@@ -181,8 +180,11 @@ async def _taskkill_tree(pid: int) -> None:
     try:
         await asyncio.wait_for(killer.wait(), timeout=_TASKKILL_TIMEOUT_S)
     except TimeoutError:
-        killer.kill()
-        await killer.wait()
+        pass
+    finally:
+        # 時間切れでも取り消されても、taskkill を残さない
+        if killer.returncode is None:
+            await _kill_child(killer)
 
 
 def resolve_executable(
