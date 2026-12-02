@@ -7,7 +7,7 @@ import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from satsumaestro.osdep.process import adopt, isolate_kwargs, terminate_tree
+from satsumaestro.osdep.process import adopt, isolate_kwargs, terminate_tree, tree_running
 from satsumaestro.osdep.proctext import decode_output, readable_length, tail_start
 from satsumaestro.osdep.shell import current_shell
 
@@ -83,7 +83,8 @@ class BackgroundProcessRegistry:
                 data = fh.read()
         except OSError:
             return ""
-        data = data[: readable_length(data, finished=not task.running)]
+        # Windows では親が終わっても孫が書き足し得るので、Job が空になるまで書きかけを持ち越す
+        data = data[: readable_length(data, finished=not tree_running(task.proc))]
         task.read_offset += len(data)
         if len(data) <= UNREAD_TAIL_BYTES:
             return decode_output(data)

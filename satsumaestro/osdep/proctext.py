@@ -48,6 +48,9 @@ def tail_start(data: bytes, size: int, host: Host | None = None) -> int:
     start = max(len(data) - size, 0)
     if start == 0 or not (host or current_host()).is_windows:
         return start
+    # 読み始めがすでに行の頭なら、その行から読む
+    if data[start - 1 : start] == b"\n":
+        return start
     cut = data.find(b"\n", start)
     # 最後の 1 行が長くて何も残らないときは、行の途中から読む
     return cut + 1 if cut != -1 and cut + 1 < len(data) else start

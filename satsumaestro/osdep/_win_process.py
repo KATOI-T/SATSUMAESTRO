@@ -271,19 +271,26 @@ def _member_pids(k: Any, job: int) -> list[int]:
         size = min(max(assigned + 64, size * 2), _PID_LIST_MAX)
 
 
+def running(job: Job) -> bool:
+    """``job`` の中にまだ動いているプロセスがあるか（閉じたか読めなければ偽）。"""
+    # 閉じる役を引き受けた側がハンドルを閉じるのは、この錠の外
+    with _lock:
+        return not job.closed and bool(_active_processes(_k32(), job.handle))
+
+
 def _close_empty_jobs(k: Any) -> None:
     """中のプロセスが無くなった Job を閉じる（ハンドルを溜めない）。"""
     with _lock:
         jobs = list(_open)
     for job in jobs:
-        if _empty(k, job.handle) and _take(job):
+        if _active_processes(k, job.handle) == 0 and _take(job):
             k.CloseHandle(job.handle)
 
 
-def _empty(k: Any, job: int) -> bool:
-    """``job`` の中に動いているプロセスが無いか。"""
+def _active_processes(k: Any, job: int) -> int | None:
+    """``job`` の中で動いているプロセスの数（読めなければ None）。"""
     info = _Accounting()
     got = k.QueryInformationJobObject(
         job, _JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION, ctypes.byref(info), ctypes.sizeof(info), None
     )
-    return bool(got) and info.ActiveProcesses == 0
+    return int(info.ActiveProcesses) if got else None

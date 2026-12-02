@@ -66,6 +66,16 @@ def adopt(proc: asyncio.subprocess.Process, host: Host | None = None) -> None:
     _jobs[proc] = job
 
 
+def tree_running(proc: asyncio.subprocess.Process, host: Host | None = None) -> bool:
+    """``proc`` か、Windows では同じ Job に入った子孫が、まだ動いているか。"""
+    if proc.returncode is None:
+        return True
+    if not (host or current_host()).is_windows:
+        return False
+    job = _jobs.get(proc)
+    return job is not None and bool(_win().running(job))
+
+
 def _win() -> Any:
     # Windows の実装は別のファイル。POSIX の分岐からは読まない
     return importlib.import_module("satsumaestro.osdep._win_process")

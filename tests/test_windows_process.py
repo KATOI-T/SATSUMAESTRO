@@ -156,10 +156,61 @@ def test_windows_tail_starts_at_a_line() -> None:
     assert tail_start(data, 100, WINDOWS) == 0
 
 
+def test_a_tail_cut_just_after_a_line_break_keeps_the_next_line() -> None:
+    data = b"aaaa\nbbbb\ncccc\n"
+    assert tail_start(data, 10, WINDOWS) == data.index(b"bbbb")
+
+
 def test_a_long_last_line_is_read_from_the_middle() -> None:
     # 行の頭へ進めると何も残らないときは、切り出した位置から読む（空の出力にしない）
     data = b"x" * 20 + b"\n"
     assert tail_start(data, 8, WINDOWS) == len(data) - 8
+
+
+def _job_running(monkeypatch: pytest.MonkeyPatch, state: dict[str, bool]) -> None:
+    """Job の中が動いているかを ``state["running"]`` のとおりに答えさせる。"""
+    fake = SimpleNamespace(running=lambda job: state["running"])
+    monkeypatch.setattr(process_mod, "_win", lambda: fake)
+
+
+def test_a_windows_command_runs_until_its_job_is_empty(monkeypatch: pytest.MonkeyPatch) -> None:
+    state = {"running": True}
+    _job_running(monkeypatch, state)
+    child = _Child(100)
+    proc = cast(asyncio.subprocess.Process, child)
+    assert process_mod.tree_running(proc, WINDOWS)
+    child.returncode = 0
+    assert not process_mod.tree_running(proc, WINDOWS)  # Job が無い
+    monkeypatch.setitem(process_mod._jobs, proc, object())
+    assert process_mod.tree_running(proc, WINDOWS)
+    assert not process_mod.tree_running(proc, POSIX)  # POSIX は親が終われば終わり
+    state["running"] = False
+    assert not process_mod.tree_running(proc, WINDOWS)
+
+
+def test_windows_background_output_keeps_the_last_line_until_the_job_is_empty(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # 親の bash が終わった後も、Job に残った孫が同じ行に書き足し得る
+    state = {"running": True}
+    _job_running(monkeypatch, state)
+    monkeypatch.setattr(process_mod, "current_host", lambda: WINDOWS)
+    monkeypatch.setattr(proctext_mod, "current_host", lambda: WINDOWS)
+    child = _Child(100)
+    child.returncode = 0
+    proc = cast(asyncio.subprocess.Process, child)
+    monkeypatch.setitem(process_mod._jobs, proc, object())
+    log = tmp_path / "bg-1.log"
+    char = "行".encode()
+    log.write_bytes("一行目\n二".encode() + char[:1])
+    registry = BackgroundProcessRegistry(tmp_path / "logs")
+    task = BackgroundTask("bg-1", "sleep 1 &", proc, log)
+    assert registry.read_new_output(task) == "一行目\n"
+    with log.open("ab") as fh:
+        fh.write(char[1:] + "目".encode())
+    assert registry.read_new_output(task) == ""
+    state["running"] = False
+    assert registry.read_new_output(task) == "二行目"
 
 
 # ── コンソールの無い親（IDE など）から起こす子 ──
@@ -378,6 +429,36 @@ class _EmptyJobsKernel(_FakeKernel):
 
     def QueryInformationJobObject(self, *args: object) -> int:
         return 1
+
+
+class _ActiveKernel(_FakeKernel):
+    """Job の中で動いているプロセスの数を ``active`` で答える（None は問い合わせの失敗）。"""
+
+    def __init__(self, active: int | None) -> None:
+        super().__init__()
+        self.active = active
+        self.queries = 0
+
+    def QueryInformationJobObject(self, job: int, kind: int, ref: Any, *rest: object) -> int:
+        self.queries += 1
+        if self.active is None:
+            return 0
+        ref._obj.ActiveProcesses = self.active
+        return 1
+
+
+@pytest.mark.parametrize(("active", "expected"), [(2, True), (0, False), (None, False)])
+def test_a_job_runs_while_a_process_in_it_does(
+    monkeypatch: pytest.MonkeyPatch, active: int | None, expected: bool
+) -> None:
+    # 読めない Job を動いているとみなすと、最後の行をいつまでも出さない
+    kernel = _ActiveKernel(active)
+    monkeypatch.setattr(win_process, "_k32", lambda: kernel)
+    job = win_process.Job(7)
+    assert win_process.running(job) is expected
+    job.closed = True
+    assert not win_process.running(job)
+    assert kernel.queries == 1  # 閉じた Job のハンドルには触らない
 
 
 def test_a_job_closed_as_empty_is_not_ended_again(monkeypatch: pytest.MonkeyPatch) -> None:
