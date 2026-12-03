@@ -32,15 +32,32 @@ def decode_output(data: bytes, host: Host | None = None, codepage: str | None = 
 _MAX_HELD_BYTES = 4096
 
 
-def readable_length(data: bytes, *, finished: bool, host: Host | None = None) -> int:
+def readable_length(
+    data: bytes, *, shell_running: bool, finished: bool, host: Host | None = None
+) -> int:
     """途中の出力の ``data`` のうち、今読んでよいバイト数（残りは次の読みへ持ち越す）。"""
     if finished or not (host or current_host()).is_windows:
         return len(data)
-    # Windows は行ごとに文字コードを決めるので、動いている子の書きかけの行は切らない
-    cut = max(data.rfind(b"\n"), data.rfind(b"\r")) + 1
-    if cut == 0 and len(data) > _MAX_HELD_BYTES:
-        return len(data)
-    return cut
+    # Windows は行ごとに文字コードを決めるので、シェルが動く間は書きかけの行を切らない。
+    # シェルが終わった後（孫が残る）と長すぎる行は、書きかけの字だけを残す
+    if shell_running:
+        cut = max(data.rfind(b"\n"), data.rfind(b"\r")) + 1
+        if cut or len(data) <= _MAX_HELD_BYTES:
+            return cut
+    return _without_partial_char(data)
+
+
+def _without_partial_char(data: bytes) -> int:
+    """``data`` の末尾に書きかけの UTF-8 の字があれば、その手前までの長さ。"""
+    for back in range(1, min(4, len(data)) + 1):
+        byte = data[-back]
+        if byte & 0xC0 != 0x80:
+            size = 2 if byte & 0xE0 == 0xC0 else 3 if byte & 0xF0 == 0xE0 else 4
+            # 先頭のバイトでない（ASCII など）か、字が揃っていれば、全部読める
+            if byte < 0xC0 or byte >= 0xF8 or back >= size:
+                return len(data)
+            return len(data) - back
+    return len(data)
 
 
 def tail_start(data: bytes, size: int, host: Host | None = None) -> int:

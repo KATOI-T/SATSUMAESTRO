@@ -79,6 +79,7 @@ class BackgroundProcessRegistry:
         """ログファイルの未読分を読み、既読オフセットを進める。"""
         # Windows では親が終わっても孫が書き足し得るので、Job が空になるまで書きかけを持ち越す。
         # 空かは読む前に見る（後に見ると、その間に書き終えて終わった字の前半だけを読み切る）
+        shell_running = task.running
         finished = not tree_running(task.proc)
         try:
             with task.log_path.open("rb") as fh:
@@ -86,7 +87,7 @@ class BackgroundProcessRegistry:
                 data = fh.read()
         except OSError:
             return ""
-        data = data[: readable_length(data, finished=finished)]
+        data = data[: readable_length(data, shell_running=shell_running, finished=finished)]
         task.read_offset += len(data)
         if len(data) <= UNREAD_TAIL_BYTES:
             return decode_output(data)

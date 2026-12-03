@@ -136,17 +136,44 @@ def test_a_git_bash_found_while_telling_why_is_not_called_unsupported(
 # ── 増分読みの持ち越し（Windows は行ごとに文字コードを決めるので、書きかけの行を切らない） ──
 
 
+def _readable(data: bytes, state: str, host: Host = WINDOWS) -> int:
+    """``state`` はシェルが動く ``shell``・孫だけ残る ``job``・すべて終わった ``done``。"""
+    return readable_length(
+        data, shell_running=state == "shell", finished=state == "done", host=host
+    )
+
+
 def test_windows_keeps_the_unfinished_line_for_the_next_read() -> None:
     data = "一行目\n二行".encode()
-    assert readable_length(data, finished=False, host=WINDOWS) == len("一行目\n".encode())
-    assert readable_length(data, finished=True, host=WINDOWS) == len(data)
-    assert readable_length(data, finished=False, host=POSIX) == len(data)  # POSIX は今と同じ
+    assert _readable(data, "shell") == len("一行目\n".encode())
+    assert _readable(data, "job") == len(data)
+    assert _readable(data, "done") == len(data)
+    assert _readable(data, "shell", POSIX) == len(data)  # POSIX は今と同じ
 
 
 def test_windows_reads_a_long_line_without_a_break() -> None:
     progress = b"#" * 5000
-    assert readable_length(progress, finished=False, host=WINDOWS) == len(progress)
-    assert readable_length(b"50%\r60%\r7", finished=False, host=WINDOWS) == len(b"50%\r60%\r")
+    assert _readable(progress, "shell") == len(progress)
+    assert _readable(b"50%\r60%\r7", "shell") == len(b"50%\r60%\r")
+
+
+@pytest.mark.parametrize("char", ["é", "行", "😀"])
+@pytest.mark.parametrize("state", ["shell", "job"])
+def test_windows_keeps_a_split_character_for_the_next_read(char: str, state: str) -> None:
+    # 長い行の途中か、シェルが終わった後に読むとき、書きかけの字は次の読みへ回す
+    head = ("行" * 1366 + "x").encode() if state == "shell" else b"done"
+    whole = char.encode()
+    for written in range(1, len(whole)):
+        assert _readable(head + whole[:written], state) == len(head)
+    assert _readable(head + whole, state) == len(head + whole)
+    assert _readable(head + whole[:1], "done") == len(head) + 1
+    assert _readable(head + whole[:1], state, POSIX) == len(head) + 1  # POSIX は今と同じ
+
+
+def test_windows_reads_bytes_that_are_not_a_split_character() -> None:
+    # 先頭のバイトの無い続きのバイトや、UTF-8 に無いバイトは字の書きかけとみなさない
+    for data in (b"a\x82", b"\x82\x82\x82\x82", b"a\xf8", b"a\xff"):
+        assert _readable(data, "job") == len(data)
 
 
 def test_windows_tail_starts_at_a_line() -> None:
@@ -188,10 +215,10 @@ def test_a_windows_command_runs_until_its_job_is_empty(monkeypatch: pytest.Monke
     assert not process_mod.tree_running(proc, WINDOWS)
 
 
-def test_windows_background_output_keeps_the_last_line_until_the_job_is_empty(
+def test_windows_background_output_after_the_shell_keeps_only_a_split_character(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    # 親の bash が終わった後も、Job に残った孫が同じ行に書き足し得る
+    # 親の bash が終わった後も Job に残った孫が書き足し得るが、終わったと出す読みで行は止めない
     state = {"running": True}
     _job_running(monkeypatch, state)
     monkeypatch.setattr(process_mod, "current_host", lambda: WINDOWS)
@@ -205,12 +232,12 @@ def test_windows_background_output_keeps_the_last_line_until_the_job_is_empty(
     log.write_bytes("一行目\n二".encode() + char[:1])
     registry = BackgroundProcessRegistry(tmp_path / "logs")
     task = BackgroundTask("bg-1", "sleep 1 &", proc, log)
-    assert registry.read_new_output(task) == "一行目\n"
+    assert registry.read_new_output(task) == "一行目\n二"
     with log.open("ab") as fh:
         fh.write(char[1:] + "目".encode())
-    assert registry.read_new_output(task) == ""
+    assert registry.read_new_output(task) == "行目"
     state["running"] = False
-    assert registry.read_new_output(task) == "二行目"
+    assert registry.read_new_output(task) == ""
 
 
 def test_windows_background_output_checks_the_job_before_reading(
