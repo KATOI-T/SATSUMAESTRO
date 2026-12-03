@@ -16,6 +16,7 @@ from satsumaestro.osdep.host import effective_uid
 from satsumaestro.osdep.paths import (
     foreign_share,
     names_component,
+    shell_link,
     windows_anchored,
     windows_system_dirs,
 )
@@ -148,11 +149,7 @@ def check_bash(command: str, cwd: Path) -> str | None:
     workspace = cwd.resolve()
     for found in _deletions(command, workspace):
         if found.unplaced:
-            return (
-                f"{PROHIBITED_DELETION_PREFIX} cannot tell which path {found.unplaced!r} names: "
-                "it is read from a directory the command does not name (find -execdir or "
-                "-okdir, or a cd, pushd or popd whose destination is not written out)"
-            )
+            return _unplaced_reason(found.unplaced, found.base)
         for target in found.targets:
             reason = _forbidden(target, workspace, allow_workspace=found.name == "find")
             if reason is not None:
@@ -166,6 +163,20 @@ def check_bash(command: str, cwd: Path) -> str | None:
             if hit is not None:
                 return _state_reason(hit)
     return None
+
+
+def _unplaced_reason(raw: str, base: _Place) -> str:
+    if _as_read(raw, base) != (raw, base):
+        why = (
+            "the shell reads it through a link under /proc or /dev, and the command does not "
+            "show where that link leads"
+        )
+    else:
+        why = (
+            "it is read from a directory the command does not name (find -execdir or "
+            "-okdir, or a cd, pushd or popd whose destination is not written out)"
+        )
+    return f"{PROHIBITED_DELETION_PREFIX} cannot tell which path {raw!r} names: {why}"
 
 
 def path_targets(path: str, cwd: Path) -> list[Path]:
@@ -208,19 +219,37 @@ def _placed(
     raws: list[str], base: _Place, workspace: Path, *, roots: bool = False
 ) -> tuple[list[Path], str]:
     """削除の対象の絶対パスと、どこを指すか決められない書き方（あれば）。"""
-    if base is not None:
-        return [t for raw in raws for t in _expand(raw, base)], ""
     # 場所の分からない相対パスは、上へ辿るか . なら決められない。状態ディレクトリの名前を
     # 通るなら、その状態ディレクトリとみなす。find の起点は _find_reaches_state が見る
     targets: list[Path] = []
-    for raw in raws:
-        if _absolute(raw) or "$" in raw:
+    for written in raws:
+        read = _as_read(written, base)
+        if read is None:
+            return [], written
+        raw, here = read
+        if here is not None:
+            targets += _expand(raw, here)
+        elif _absolute(raw) or "$" in raw:
             targets += _expand(raw, workspace)
         elif not roots and (_climbs(raw) or os.path.normpath(raw) == "."):
-            return [], raw
+            return [], written
         else:
             targets += _named_state_dirs([raw], workspace)
     return targets, ""
+
+
+def _as_read(raw: str, here: _Place) -> tuple[str, _Place] | None:
+    """リンクを通して読まれる書き方を、同じ所を指す（書き方, 場所）に直す。読めなければ None。"""
+    # Windows の /proc/self/cwd/x は、その場所からの x。ほかのプロセスの cwd は場所が分からない
+    roots = [str(root) for root in _shell_roots()]
+    spot = None if here is None else str(here)
+    while (link := shell_link(raw, here=spot, roots=roots)) is not None:
+        if link.rest is None:
+            return None
+        raw = link.rest
+        if not link.here:
+            here = spot = None
+    return raw, here
 
 
 def _named_state_dirs(raws: list[str], workspace: Path) -> list[Path]:
@@ -366,7 +395,16 @@ def _cd_places(
         to = _cd(operands, here, cdpath)
         sure = to is not None and len(operands) <= 1 and to.is_dir()
         after += [to] if sure else [here, to]
+        if operands and _climbs_from_link(operands[0], here):
+            after += [here, None]
     return _settled(heres, after, conditional)
+
+
+def _climbs_from_link(raw: str, here: _Place) -> bool:
+    """リンクの先から上へ辿る行き先か（``/proc/self/cwd/..`` など）。"""
+    # cd は .. を字面で畳んでから移るので、リンクの先の親でなく /proc の中へ移ることがある
+    read = _as_read(raw, here)
+    return read is not None and read != (raw, here) and _climbs(read[0])
 
 
 def _cd_operands(args: list[str]) -> list[str]:
@@ -529,10 +567,14 @@ def _find_reaches_state(
         return None
     states = _state_dirs(workspace)
     for raw in parts.roots or ["."]:
+        # 行き先の読めない起点は、場所の分からない . と同じに読む。リンクを通る起点は、
+        # find が出すパスの頭が読み替えた形と違うので、パスの型は照らさない
+        read = _as_read(raw, base)
+        seen, place = (".", None) if read is None else read
+        exact = _shown_as_written(raw) and (seen, place) == (raw, base)
         for state in states:
-            for written, root in _find_roots(raw, base, state):
+            for written, root in _find_roots(seen, place, state):
                 if state != root and state.is_relative_to(root):
-                    exact = _shown_as_written(raw)
                     hit = expression.first_changed(written, root, state, exact=exact)
                     if hit is not None:
                         return hit
@@ -622,11 +664,13 @@ def _forbidden(target: Path, workspace: Path, *, allow_workspace: bool = False) 
 def _roots(target: Path) -> set[Path]:
     """削除を断る根（ファイルシステムの根と、シェルが ``/`` と読む場所）。"""
     # Windows の Git Bash は Git の入れ先を / と読むので、rm -rf / はそこを消す
-    roots = {Path(target.anchor or "/")}
+    return {Path(target.anchor or "/"), *_shell_roots()}
+
+
+def _shell_roots() -> list[Path]:
+    """シェルが ``/`` と読む場所（リンクなら指す先も。無ければ空）。"""
     shell = shell_root()
-    if shell is not None:
-        roots.update({Path(shell), _real(shell)})
-    return roots
+    return [] if shell is None else [Path(shell), _real(shell)]
 
 
 @functools.lru_cache(maxsize=8)
@@ -992,6 +1036,10 @@ def _cd(operands: list[str], here: _Place, cdpath: bool) -> _Place:
 
 def _destination(raw: str, here: _Place) -> _Place:
     """移り先の絶対パス。分からない場所からの相対・変数・決まらないグロブなら None。"""
+    read = _as_read(raw, here)
+    if read is None:
+        return None
+    raw, here = read
     if here is None and not _absolute(raw):
         return None
     base = Path("/") if here is None else here

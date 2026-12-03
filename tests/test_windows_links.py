@@ -1,0 +1,483 @@
+"""Git Bash が ``/proc``・``/dev/fd`` のリンクを通して読むパスを、守りが読む。"""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from satsumaestro.osdep import paths as paths_mod
+from satsumaestro.osdep import shell as shell_mod
+from satsumaestro.osdep.host import Host
+from satsumaestro.osdep.paths import LinkRead, shell_link
+from satsumaestro.osdep.shell import find_git_bash, shell_root
+from satsumaestro.security import deletion_guard, state_write_guard
+from satsumaestro.security.deletion_guard import PROHIBITED_DELETION_PREFIX, check_bash, check_path
+
+WINDOWS = Host("windows", "AMD64")
+POSIX = Host("posix", "arm64")
+GIT = "C:\\Program Files\\Git"
+
+windows_only = pytest.mark.skipif(sys.platform != "win32", reason="Windows の実物で確かめる")
+
+
+@pytest.fixture
+def ws(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Windows と見せた作業場所。``/`` は隣の ``git``、``/m`` は作業場所の親に写す。"""
+    monkeypatch.setattr(shell_mod, "current_host", lambda: WINDOWS)
+    monkeypatch.setattr(paths_mod, "current_host", lambda: WINDOWS)
+    top = tmp_path.resolve()
+    root = top / "ws"
+    (root / ".satsuma").mkdir(parents=True)
+    (root / ".satsuma" / "policy.md").write_text("x")
+    (root / ".satsuma" / "cache.pyc").write_text("x")
+    (root / "build" / "sub").mkdir(parents=True)
+    git = top / "git"
+    (git / "usr").mkdir(parents=True)
+
+    def host_path(word: str, host: Host | None = None) -> str:
+        # 本物の Windows では、写した後のパスは / で始まらない（もう一度は写さない）
+        if not word.startswith("/") or word.startswith(str(top)):
+            return word
+        if word == "/m" or word.startswith("/m/"):
+            return str(top) + word[2:]
+        return str(git) + word.rstrip("/")
+
+    monkeypatch.setattr(deletion_guard, "host_path", host_path)
+    monkeypatch.setattr(deletion_guard, "shell_root", lambda: str(git))
+    return root
+
+
+def _prohibited(reason: str | None) -> bool:
+    return reason is not None and reason.startswith(PROHIBITED_DELETION_PREFIX)
+
+
+def _unread(reason: str | None) -> bool:
+    return _prohibited(reason) and "through a link under /proc or /dev" in str(reason)
+
+
+def _write(command: str, ws: Path) -> str | None:
+    return state_write_guard.check_bash(command, ws)
+
+
+# ── 読み方 ──
+
+
+@pytest.mark.parametrize(
+    "word",
+    [
+        "/c/Users/me",
+        "/usr/bin",
+        "/tmp/x",
+        "/proc",
+        "/proc/self",
+        "/proc/1234",
+        "/proc/cpuinfo",
+        "/proc/self/../cpuinfo",
+        "/proc/cygdrive/c/x",
+        "/proc/self/root/c/x",
+        "/proc/1234/root",
+        "/dev/null",
+        "/dev/shm/x",
+        "/dev/fd",
+        "/dev/fd/..",
+        "//server/share/proc/self/cwd",
+        "C:/Program Files/Git/proc/self/cwd/x",
+        "proc/self/cwd/..",
+        "x/y",
+        "",
+    ],
+)
+def test_ordinary_paths_are_not_read_through_a_link(word: str) -> None:
+    assert shell_link(word, host=WINDOWS) is None
+
+
+@pytest.mark.parametrize(
+    ("word", "rest"),
+    [
+        ("/proc/self/cwd", "."),
+        ("/proc/self/cwd/", "."),
+        ("/proc/self/cwd/x/y", "x/y"),
+        ("/proc/self/cwd/../x", "../x"),
+        ("/proc/self/cwd/./x//y/", "x/y"),
+        ("/usr/../proc/self/cwd/x", "x"),
+        ("/proc/self/root/proc/self/cwd/x", "x"),
+        ("/proc/cygdrive/../proc/self/cwd/x", "x"),
+        ("///proc/self/cwd/x", "x"),
+        ("\\proc\\self\\cwd\\x", "x"),
+        ("/proc/self/cwd/*", "*"),
+    ],
+)
+def test_proc_self_cwd_is_the_place_the_command_runs_in(word: str, rest: str) -> None:
+    assert shell_link(word, host=WINDOWS) == LinkRead(rest, True)
+
+
+@pytest.mark.parametrize(
+    ("word", "rest"),
+    [("/proc/1234/cwd", "."), ("/proc/1/cwd/x", "x"), ("/proc/1234/cwd/../x", "../x")],
+)
+def test_the_cwd_of_another_process_is_a_place_the_command_does_not_show(
+    word: str, rest: str
+) -> None:
+    assert shell_link(word, host=WINDOWS) == LinkRead(rest, False)
+
+
+@pytest.mark.parametrize(
+    "word",
+    [
+        "/proc/self/fd/3",
+        "/proc/self/exe",
+        "/proc/1234/fd/3/x",
+        "/proc/sys/Device/HarddiskVolume3/Users",
+        "/proc/registry/HKEY_LOCAL_MACHINE",
+        "/proc/self/cwdx/..",
+        "/proc/１２３４/cwd/..",
+        # 大小の違う名前を Git Bash がどう読むかは分からない
+        "/PROC/self/cwd/x",
+        "/proc/SELF/cwd",
+        "/proc/self/Cwd/x",
+        "/PROC/cygdrive",
+        "/proc/Cygdrive/c/x",
+        "/proc/self/ROOT/c",
+        # グロブは、リンクの名前に当たり得る
+        "/pro?/cygdrive/c/x",
+        "/*/cygdrive/c",
+        "/[p]roc/self/cwd/..",
+        "/proc/cygdriv?",
+        "/proc/*/root/c",
+        "/proc/sel?/cwd/..",
+        "/proc/self/cw*/..",
+        # 開いているファイルへのリンク
+        "/dev/fd/3",
+        "/dev/fd/3/x",
+        "/dev/fd/3/..",
+        "/dev/stdin",
+        "/dev/stdout/..",
+        "/dev/stderr/x",
+        "/DEV/FD/3/x",
+        "/dev/f?/3/x",
+        "/dev/std*",
+        "/d*/fd/3",
+    ],
+)
+def test_other_links_lead_somewhere_the_string_does_not_show(word: str) -> None:
+    assert shell_link(word, host=WINDOWS) == LinkRead(None, False)
+
+
+@pytest.mark.parametrize(
+    ("here", "word", "read"),
+    [
+        (GIT, "proc/self/cwd/..", LinkRead("..", True)),
+        (GIT, "./proc/self/cwd", LinkRead(".", True)),
+        (GIT, "proc/1234/cwd/x", LinkRead("x", False)),
+        (GIT, "proc/cygdrive/c/Users", LinkRead("/c/Users", True)),
+        (GIT, "proc/self/root", LinkRead("/", True)),
+        (GIT, "proc/self/fd/3", LinkRead(None, False)),
+        (GIT, "dev/fd/3/x", LinkRead(None, False)),
+        (GIT, "usr/../proc/self/cwd/x", LinkRead("x", True)),
+        ("c:\\program files\\git", "proc/self/cwd/x", LinkRead("x", True)),
+        (GIT + "\\proc", "self/cwd/x", LinkRead("x", True)),
+        (GIT + "\\proc\\self", "cwd/..", LinkRead("..", True)),
+        (GIT + "\\proc\\1234", "cwd", LinkRead(".", False)),
+        (GIT + "\\dev", "fd/3/x", LinkRead(None, False)),
+        (GIT + "\\dev\\fd\\3", "x", LinkRead(None, False)),
+        (GIT + "\\dev\\stdout", ".", LinkRead(None, False)),
+        (GIT + "\\usr", "../proc/self/cwd/x", LinkRead("x", True)),
+        (GIT, "usr/bin", None),
+        (GIT, "proc/cpuinfo", None),
+        (GIT, "~/proc/self/cwd", None),
+        (GIT, "$X/proc/self/cwd", None),
+        (GIT, "C:proc/self/cwd", None),
+        ("C:\\Users\\me\\proj", "proc/self/cwd/..", None),
+        ("C:\\Program Files\\GitHub", "proc/self/cwd/..", None),
+    ],
+)
+def test_a_relative_word_reaches_a_link_only_from_under_the_shell_root(
+    here: str, word: str, read: LinkRead | None
+) -> None:
+    assert shell_link(word, here=here, roots=[GIT], host=WINDOWS) == read
+
+
+def test_the_shell_root_may_be_written_in_more_than_one_way() -> None:
+    roots = ["C:\\PROGRA~1\\Git", GIT]
+    assert shell_link("proc/self/cwd", here=GIT, roots=roots, host=WINDOWS) == LinkRead(".", True)
+
+
+@pytest.mark.parametrize("word", ["/proc/self/cwd/..", "/proc/1234/cwd/x", "/dev/fd/3/x"])
+def test_posix_reads_no_link_from_the_string(word: str) -> None:
+    assert shell_link(word, host=POSIX) is None
+    assert shell_link(word.lstrip("/"), here="/", roots=["/"], host=POSIX) is None
+
+
+# ── 削除 ──
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "rm -rf /proc/self/cwd",
+        "rm -rf /proc/self/cwd/",
+        "rm -rf /proc/self/cwd/..",
+        "rm -rf /proc/self/cwd/.satsuma",
+        "rm -rf /proc/self/cwd/.satsuma/policy.md",
+        "rm -rf /proc/self/cwd/.sat*",
+        "RM.exe -rf /proc/self/cwd/..",
+        "cd build && rm -rf /proc/self/cwd/..",
+        "cd build && rm -rf /proc/self/cwd/../.satsuma",
+        "cd build/sub && rm -rf /proc/self/cwd/../../.satsuma",
+        "cd /proc/self/cwd && rm -rf .satsuma",
+        "cd /proc/self/cwd/build && rm -rf ../.satsuma",
+        "cd /proc/self/cwd/build && rm -rf ..",
+        "env -C /proc/self/cwd/build rm -rf ../.satsuma",
+        "bash -c 'rm -rf /proc/self/cwd/..'",
+        "find /proc/self/cwd -delete",
+        "find /proc/self/cwd/.satsuma -name policy.md -delete",
+        "find . -name x -exec rm -rf /proc/self/cwd/.. ';'",
+    ],
+)
+def test_a_deletion_through_proc_self_cwd_is_read_where_it_runs(ws: Path, command: str) -> None:
+    assert _prohibited(check_bash(command, ws)), command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "rm -rf /proc/self/cwd/build",
+        "rm -rf /proc/self/cwd/build/../build/sub",
+        "cd build && rm -rf /proc/self/cwd/sub",
+        "cd /proc/self/cwd/build && rm -rf sub",
+        "find /proc/self/cwd/build -delete",
+        "find /proc/self/cwd -name '*.tmp' -delete",
+    ],
+)
+def test_an_ordinary_deletion_through_proc_self_cwd_still_passes(ws: Path, command: str) -> None:
+    assert check_bash(command, ws) is None, command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "rm -rf /proc/1234/cwd/..",
+        "rm -rf /proc/1234/cwd",
+        "rm -rf /proc/self/fd/3/ws",
+        "rm -rf /proc/sys/Device/HarddiskVolume3/Users/me",
+        "rm -rf /PROC/self/cwd/..",
+        "rm -rf /pro?/cygdrive/m/ws",
+        "rm -rf /proc/cygdriv?",
+        "rm -rf /proc/sel?/cwd/..",
+        "rm -rf /dev/fd/3/ws",
+        "rm -rf /dev/stdout",
+        "cd build && rm -rf /proc/1234/cwd/..",
+        "find /proc/self/fd/3 -delete",
+        "find /pro?/cygdrive/m/ws -delete",
+        "find . -name x -exec rm -rf /proc/1234/cwd/.. ';'",
+    ],
+)
+def test_a_deletion_through_a_link_that_cannot_be_read_is_refused(ws: Path, command: str) -> None:
+    assert _unread(check_bash(command, ws)), command
+
+
+def test_a_name_under_the_cwd_of_another_process_is_read_like_an_unknown_place(ws: Path) -> None:
+    assert _prohibited(check_bash("rm -rf /proc/1234/cwd/.satsuma", ws))
+    assert _prohibited(check_bash("find /proc/1234/cwd -name policy.md -delete", ws))
+    assert check_bash("rm -rf /proc/1234/cwd/build", ws) is None
+    assert check_bash("find /proc/1234/cwd -name '*.tmp' -delete", ws) is None
+
+
+def test_find_does_not_compare_path_tests_with_a_root_read_through_a_link(ws: Path) -> None:
+    # find は起点を /proc/self/cwd/… のまま出すので、読み替えた形とは照らせない
+    kept = "find . -path ./.satsuma -prune -o -name '*.pyc' -exec rm {} +"
+    linked = "find /proc/self/cwd -path ./.satsuma -prune -o -name '*.pyc' -exec rm {} +"
+    assert check_bash(kept, ws) is None
+    assert _prohibited(check_bash(linked, ws))
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cd / && rm -rf proc/self/cwd/..",
+        "cd / && rm -rf proc/cygdrive/m/ws",
+        "cd / && rm -rf proc/self/root/m/ws/.satsuma",
+        "cd /proc && rm -rf self/root/m/ws",
+        "cd /proc/self && rm -rf cwd/..",
+        "cd /usr && rm -rf ../proc/cygdrive/m/ws",
+    ],
+)
+def test_a_relative_word_from_under_the_shell_root_is_read_through_the_link(
+    ws: Path, command: str
+) -> None:
+    assert _prohibited(check_bash(command, ws)), command
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["cd / && rm -rf proc/1234/cwd/..", "cd / && rm -rf dev/fd/3/ws", "cd /dev && rm -rf fd/3/ws"],
+)
+def test_a_relative_word_into_a_link_that_cannot_be_read_is_refused(ws: Path, command: str) -> None:
+    assert _unread(check_bash(command, ws)), command
+
+
+def test_a_relative_word_is_read_from_a_linked_shell_root(
+    ws: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 入れ先がリンクの Git。cd / の後の場所は、リンクを辿った先になる
+    link = ws.parent / "current"
+    link.symlink_to(ws.parent / "git", target_is_directory=True)
+    monkeypatch.setattr(deletion_guard, "shell_root", lambda: str(link))
+    assert _prohibited(check_bash("cd / && rm -rf proc/cygdrive/m/ws", ws))
+    assert _unread(check_bash("cd / && rm -rf proc/1234/cwd/..", ws))
+
+
+def test_a_relative_word_from_the_workspace_is_not_read_through_a_link(ws: Path) -> None:
+    (ws / "proc" / "self" / "cwd").mkdir(parents=True)
+    assert check_bash("rm -rf proc/self/cwd", ws) is None
+    assert check_bash("rm -rf dev/fd/3/x", ws) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cd /proc/self/cwd/.. && rm -rf ws",
+        "cd /proc/self/cwd/build/.. && rm -rf .satsuma",
+        "cd /proc/self/cwd/../ws/build && rm -rf ..",
+        "pushd /proc/self/cwd/.. && rm -rf ws",
+        "env -C /proc/self/cwd/.. rm -rf ws",
+        "cd /proc/1234/cwd && rm -rf ..",
+        "cd /proc/self/fd/3 && rm -rf .",
+        "cd /pro?/cygdrive/m/ws && rm -rf .satsuma",
+        "cd /pro?/cygdrive/m && rm -rf ws/..",
+    ],
+)
+def test_a_deletion_after_a_cd_through_a_link_is_refused(ws: Path, command: str) -> None:
+    assert _prohibited(check_bash(command, ws)), command
+
+
+def test_a_cd_through_a_link_is_read_where_the_link_leads(ws: Path) -> None:
+    assert deletion_guard._destination("/proc/self/cwd", ws) == ws
+    assert deletion_guard._destination("/proc/self/cwd/build", ws) == ws / "build"
+    assert deletion_guard._destination("/proc/self/cwd/..", ws) == ws.parent
+    assert deletion_guard._destination("/proc/1234/cwd", ws) is None
+    assert deletion_guard._destination("/proc/self/exe", ws) is None
+    assert deletion_guard._destination("/pro?/cygdrive/m", ws) is None
+
+
+def test_a_cd_above_a_link_may_also_end_inside_proc(ws: Path) -> None:
+    # bash は .. を字面で畳んでから移る（/proc/self/cwd/.. は /proc/self かもしれない）
+    places = deletion_guard._cd_places(["/proc/self/cwd/.."], [ws], False, False)
+    assert places == [ws.parent, ws, None]
+    sure = deletion_guard._cd_places(["/proc/self/cwd/build"], [ws], False, False)
+    assert sure == [ws / "build"]
+    # 分からない場所では、上へ辿る書き方と . を断る
+    assert _prohibited(check_bash("cd /proc/self/cwd/.. && rm -rf ../x", ws))
+    assert check_bash("cd /proc/self/cwd/build && rm -rf ../x", ws) is None
+
+
+def test_a_tool_path_is_not_read_through_a_link(ws: Path) -> None:
+    # ファイルのツールはシェルを通さないので、/proc の下も Git の入れ先の下のパスとして読む
+    assert check_path("/proc/self/cwd/.satsuma", ws) is None
+    assert state_write_guard.check_tool("write_file", "/proc/self/cwd/.satsuma/x", ws) is None
+
+
+@pytest.mark.parametrize("command", ["rm -rf /proc/self/cwd/..", "rm -rf /proc/1234/cwd/x"])
+def test_posix_deletions_are_read_as_before(
+    ws: Path, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    monkeypatch.setattr(shell_mod, "current_host", lambda: POSIX)
+    monkeypatch.setattr(paths_mod, "current_host", lambda: POSIX)
+    assert check_bash(command, ws) is None
+
+
+# ── 状態ディレクトリへの書き込み ──
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cp x /proc/self/cwd/.satsuma/policy.md",
+        "echo x > /proc/self/cwd/.satsuma/policy.md",
+        "cd build && cp x /proc/self/cwd/../.satsuma/policy.md",
+        "cd /proc/self/cwd/.satsuma && cp x policy.md",
+        "cd /proc/self/cwd && cp x .satsuma/policy.md",
+        "env -C /proc/self/cwd/.satsuma cp x policy.md",
+        "find /proc/self/cwd -name policy.md -exec chmod 600 {} +",
+        "find /proc/self/fd/3 -name policy.md -exec chmod 600 {} +",
+        "find /proc/1234/cwd -name policy.md -exec chmod 600 {} +",
+        "cp x /proc/1234/cwd/.satsuma/policy.md",
+        "cp x /proc/sys/Device/HarddiskVolume3/Users/me/ws/.satsuma/policy.md",
+        "cp x /pro?/cygdrive/m/ws/.satsuma/policy.md",
+        "cp x /pro?/cygdrive/m/ws/.sat*/policy.md",
+        "cd / && cp x proc/cygdrive/m/ws/.satsuma/policy.md",
+        "cd / && cp x proc/self/root/m/ws/.satsuma/policy.md",
+    ],
+)
+def test_a_state_write_through_a_link_is_refused(ws: Path, command: str) -> None:
+    assert _write(command, ws) is not None, command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cp x /proc/self/cwd/b",
+        "cd build && cp x /proc/self/cwd/b",
+        "cat /proc/cpuinfo > out.txt",
+        "cat /proc/self/status > out.txt",
+        "cat /proc/1234/cmdline > out.txt",
+        "echo x > /dev/stderr",
+        "make 2> /dev/null",
+        "tee /dev/stdout < build/x > out.txt",
+        "cp x /dev/fd/3",
+        "find /proc/self/cwd/build -name '*.sh' -exec chmod 755 {} +",
+        "find /proc/self/fd/3 -name '*.sh' -exec chmod 755 {} +",
+    ],
+)
+def test_other_writes_that_name_a_link_still_pass(ws: Path, command: str) -> None:
+    assert _write(command, ws) is None, command
+
+
+# ── Windows の実機 ──
+
+
+@windows_only
+def test_git_bash_reads_proc_self_cwd_as_the_directory_a_command_runs_in(tmp_path: Path) -> None:
+    # 守りが前提にしている Git Bash の読み方（/proc/self/cwd はコマンドの動く場所へのリンク）
+    bash = find_git_bash().path
+    if bash is None:
+        pytest.skip("Git Bash is not installed")
+    (tmp_path / "inner.txt").write_text("x")
+    done = subprocess.run([bash, "-c", "test -e /proc/self/cwd/inner.txt"], cwd=tmp_path)
+    assert done.returncode == 0
+
+
+@windows_only
+def test_deletions_through_proc_are_refused(tmp_path: Path) -> None:
+    root = tmp_path.resolve() / "ws"
+    (root / ".satsuma").mkdir(parents=True)
+    (root / "build").mkdir()
+    for command in (
+        "rm -rf /proc/self/cwd/..",
+        "rm -rf /proc/self/cwd/.satsuma",
+        "cd build && rm -rf /proc/self/cwd/../.satsuma",
+        "cd /proc/self/cwd/build && rm -rf ../.satsuma",
+        "rm -rf /proc/1234/cwd/..",
+        "rm -rf /pro?/cygdrive/c/Users",
+    ):
+        assert _prohibited(check_bash(command, root)), command
+    assert check_bash("rm -rf /proc/self/cwd/build", root) is None
+    assert _write("cp x /proc/self/cwd/.satsuma/policy.md", root) is not None
+    assert _write("cd /proc/self/cwd/.satsuma && cp x policy.md", root) is not None
+    assert _write("cat /proc/cpuinfo > out.txt", root) is None
+
+
+@windows_only
+def test_a_relative_word_from_the_git_bash_root_is_read_through_the_link(tmp_path: Path) -> None:
+    if shell_root() is None:
+        pytest.skip("Git Bash is not installed")
+    root = tmp_path.resolve() / "ws"
+    (root / ".satsuma").mkdir(parents=True)
+    written = root.as_posix()
+    drive = f"proc/cygdrive/{written[0].lower()}{written[2:]}"
+    assert _prohibited(check_bash(f"cd / && rm -rf {drive}", root))
+    assert _write(f"cd / && cp x {drive}/.satsuma/policy.md", root) is not None
+    assert _unread(check_bash("cd / && rm -rf proc/1234/cwd/..", root))

@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import fnmatch
 import ntpath
 import os
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path, PurePath, PureWindowsPath
+from typing import NamedTuple
 from urllib.parse import unquote, urlparse
 
 from satsumaestro.osdep.host import Host, current_host
@@ -119,8 +121,106 @@ def _is_root_alias(parts: list[str]) -> bool:
         return True
     if len(parts) != 3 or parts[0] != "proc" or parts[2] != "root":
         return False
-    pid = parts[1]
-    return pid == "self" or (pid.isascii() and pid.isdigit())
+    return parts[1] == "self" or _is_pid(parts[1])
+
+
+def _is_pid(name: str) -> bool:
+    return name.isascii() and name.isdigit()
+
+
+class LinkRead(NamedTuple):
+    """シェルがリンクを通して読むパスの読み方（``rest`` が None なら行き先を読めない）。"""
+
+    rest: str | None
+    here: bool
+
+
+_GLOB_CHARS = frozenset("*?[")
+# 開いているファイルへのリンク（/dev/fd は /proc/self/fd、ほかは /proc/self/fd/0〜2 を指す）
+_OPEN_FILE_LINKS = ("stdin", "stdout", "stderr")
+
+
+def shell_link(
+    word: str, *, here: str | None = None, roots: Sequence[str] = (), host: Host | None = None
+) -> LinkRead | None:
+    """Git Bash が ``/proc``・``/dev/fd`` のリンクを通して読むパスの読み方（ほかは None）。"""
+    # rest は読み替えた書き方。here が真なら、コマンドの動く場所（here）から読む（/proc/self/cwd）。
+    # 偽なら、書かれていない場所から読む（/proc/<pid>/cwd）。roots はシェルが / と読む場所
+    if not (host or current_host()).is_windows:
+        return None
+    text = word.replace("\\", "/")
+    parts = _link_start(text, here, roots)
+    if parts is None:
+        return None
+    names = [name for name in text.split("/") if name not in ("", ".")]
+    for index, name in enumerate(names):
+        if _open_file_link(parts):
+            return LinkRead(None, False)
+        if name == "..":
+            del parts[-1:]
+            continue
+        parts.append(name)
+        rest = "/".join(names[index + 1 :])
+        if _is_root_alias(parts):
+            # / の別名を相対で通ったら、残りは根からのパス（/ で始まる書き方は host_path が写す）
+            if not text.startswith("/"):
+                return LinkRead(f"/{rest}", True)
+            parts = []
+            continue
+        kind = _proc_link(parts)
+        if kind == "unread":
+            return LinkRead(None, False)
+        if kind is not None:
+            return LinkRead(rest or ".", kind == "here")
+    return LinkRead(None, False) if _open_file_link(parts) else None
+
+
+def _link_start(text: str, here: str | None, roots: Sequence[str]) -> list[str] | None:
+    """リンクを探し始める所の、シェルの根からの名前の列（リンクに届かない書き方なら None）。"""
+    if text.startswith("/"):
+        # //server/share は別の機械の共有
+        return None if text.startswith("//") and not text.startswith("///") else []
+    # 相対の書き方がリンクに届くのは、場所がシェルの根の下（/・/proc・/dev など）のときだけ
+    if not here or text.startswith("~") or "$" in text or ntpath.splitdrive(text)[0]:
+        return None
+    spot = PureWindowsPath(here)
+    for root in map(PureWindowsPath, roots):
+        if spot == root or root in spot.parents:
+            return list(spot.parts[len(root.parts) :])
+    return None
+
+
+def _proc_link(parts: list[str]) -> str | None:
+    """``/proc`` の下の ``parts`` が通るリンクの種類（here・elsewhere・unread か None）。"""
+    if len(parts) < 2 or not _may_be(parts[0], "proc"):
+        return None
+    # 行き先を読むのは、名前がそのまま書いてあるときだけ（大小の違いとグロブは読めない側に倒す）
+    sure = parts[0] == "proc" and not any(_GLOB_CHARS & set(part) for part in parts[1:3])
+    if len(parts) == 2:
+        return None if sure else "unread"
+    if sure and len(parts) == 3 and parts[2] == "cwd":
+        if parts[1] == "self":
+            return "here"
+        if _is_pid(parts[1]):
+            return "elsewhere"
+    return "unread"
+
+
+def _open_file_link(parts: list[str]) -> bool:
+    """``parts`` が、開いているファイルへのリンク（``/dev/fd/N``・``/dev/stdin`` など）か。"""
+    if len(parts) < 2 or not _may_be(parts[0], "dev"):
+        return False
+    if any(_may_be(parts[1], name) for name in _OPEN_FILE_LINKS):
+        return True
+    return len(parts) >= 3 and _may_be(parts[1], "fd")
+
+
+def _may_be(part: str, name: str) -> bool:
+    """名前 ``part``（グロブでもよい）が ``name`` を指し得るか（大小は区別しない）。"""
+    folded = part.casefold()
+    if _GLOB_CHARS & set(part):
+        return fnmatch.fnmatchcase(name, folded)
+    return folded == name
 
 
 def foreign_share(path: str | PurePath, root: str | PurePath, host: Host | None = None) -> bool:

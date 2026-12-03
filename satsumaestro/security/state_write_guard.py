@@ -17,6 +17,7 @@ from satsumaestro.security.auto_allow import (
 from satsumaestro.security.deletion_guard import (
     _DIR_ACTIONS,
     _absolute,
+    _as_read,
     _directory_change,
     _expand,
     _find_actions,
@@ -231,10 +232,16 @@ def _paths_and_place(
         paths.extend(found)
         return ends
 
-    def mention(raw: str) -> None:
+    def mention(written: str) -> None:
         for here in heres:
-            if here is not None:
-                paths.extend(_expand(raw, here))
+            read = _as_read(written, here)
+            if read is None:
+                # 行き先の読めないリンクを通る書き方は、通る名前だけを見る
+                unplaced.append(written)
+                continue
+            raw, place = read
+            if place is not None:
+                paths.extend(_expand(raw, place))
             elif _absolute(raw) or raw.startswith("$"):
                 paths.extend(_expand(raw, Path("/")))
             else:
