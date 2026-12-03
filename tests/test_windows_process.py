@@ -136,10 +136,14 @@ def test_a_git_bash_found_while_telling_why_is_not_called_unsupported(
 # ── 増分読みの持ち越し（Windows は行ごとに文字コードを決めるので、書きかけの行を切らない） ──
 
 
-def _readable(data: bytes, state: str, host: Host = WINDOWS) -> int:
+def _readable(data: bytes, state: str, host: Host = WINDOWS, codepage: str = "cp1252") -> int:
     """``state`` はシェルが動く ``shell``・孫だけ残る ``job``・すべて終わった ``done``。"""
     return readable_length(
-        data, shell_running=state == "shell", finished=state == "done", host=host
+        data,
+        shell_running=state == "shell",
+        finished=state == "done",
+        host=host,
+        codepage=codepage,
     )
 
 
@@ -171,9 +175,27 @@ def test_windows_keeps_a_split_character_for_the_next_read(char: str, state: str
 
 
 def test_windows_reads_bytes_that_are_not_a_split_character() -> None:
-    # 先頭のバイトの無い続きのバイトや、UTF-8 に無いバイトは字の書きかけとみなさない
-    for data in (b"a\x82", b"\x82\x82\x82\x82", b"a\xf8", b"a\xff"):
+    # UTF-8 で読めない行（字の頭になれないバイトなど）は、1 バイトのコードページの字として読む
+    for data in (b"a\x82", b"\x82\x82\x82\x82", b"a\xc0", b"a\xc1", b"a\xf5", b"a\xf8", b"a\xff"):
         assert _readable(data, "job") == len(data)
+
+
+@pytest.mark.parametrize("state", ["shell", "job"])
+def test_windows_keeps_a_split_code_page_character_for_the_next_read(state: str) -> None:
+    # UTF-8 で読めない行は、コードページの字で書きかけを決める（cp932 の「も」は 82 e0）
+    head = b"x" * 5000 if state == "shell" else "一行目\n".encode("cp932") + b"ab"
+    whole = "も".encode("cp932")
+    assert _readable(head + whole[:1], state, codepage="cp932") == len(head)
+    assert _readable(head + whole, state, codepage="cp932") == len(head + whole)
+    # cp932 では 0xC0 は 1 字（ﾀ）、0xF5 は 2 バイトの字の 1 バイト目
+    assert _readable(head + b"\xc0", state, codepage="cp932") == len(head) + 1
+    assert _readable(head + b"\xf5", state, codepage="cp932") == len(head)
+
+
+def test_windows_judges_the_unfinished_line_on_its_own() -> None:
+    # 前の行がコードページで書かれていても、書きかけの行が UTF-8 なら UTF-8 の字で決める
+    head = "一行目\n".encode("cp932") + "二".encode()
+    assert _readable(head + "行".encode()[:2], "job", codepage="cp932") == len(head)
 
 
 def test_windows_tail_starts_at_a_line() -> None:
@@ -204,6 +226,16 @@ def test_a_long_last_line_is_read_from_the_next_character(char: str) -> None:
         assert tail_start(data, size, WINDOWS) == 4 * width
         assert tail_start(data, size, POSIX) == len(data) - size  # POSIX は今と同じ
     assert tail_start(data, len(data) - 3 * width, WINDOWS) == 3 * width
+
+
+def test_a_long_code_page_line_is_read_from_the_next_character() -> None:
+    # UTF-8 で読めない行は、コードページの字の頭から読む（そろった字は飛ばさない）
+    data = b"AAAA" + "あ".encode("cp932") + b"B"
+    assert tail_start(data, 3, WINDOWS, "cp932") == 4
+    assert tail_start(data, 2, WINDOWS, "cp932") == 6
+    # 前の行がコードページでも、切れた行が UTF-8 なら UTF-8 の字の頭から読む
+    data = "一\n".encode("cp932") + ("行" * 4 + "\n").encode()
+    assert tail_start(data, 8, WINDOWS, "cp932") == len(data) - 7
 
 
 def test_windows_background_output_tail_starts_at_a_character(
@@ -265,6 +297,30 @@ def test_windows_background_output_after_the_shell_keeps_only_a_split_character(
     assert registry.read_new_output(task) == "行目"
     state["running"] = False
     assert registry.read_new_output(task) == ""
+
+
+def test_windows_background_output_keeps_a_split_code_page_character(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # cmd の組み込みなどがコードページで書く行も、孫が書く途中の字で切らない
+    state = {"running": True}
+    _job_running(monkeypatch, state)
+    monkeypatch.setattr(process_mod, "current_host", lambda: WINDOWS)
+    monkeypatch.setattr(proctext_mod, "current_host", lambda: WINDOWS)
+    monkeypatch.setattr(proctext_mod, "console_codepage", lambda: "cp932")
+    child = _Child(100)
+    child.returncode = 0
+    proc = cast(asyncio.subprocess.Process, child)
+    monkeypatch.setitem(process_mod._jobs, proc, object())
+    log = tmp_path / "bg-1.log"
+    char = "あ".encode("cp932")
+    log.write_bytes("一行目\nab".encode("cp932") + char[:1])
+    registry = BackgroundProcessRegistry(tmp_path / "logs")
+    task = BackgroundTask("bg-1", "sleep 1 &", proc, log)
+    assert registry.read_new_output(task) == "一行目\nab"
+    with log.open("ab") as fh:
+        fh.write(char[1:])
+    assert registry.read_new_output(task) == "あ"
 
 
 def test_windows_background_output_checks_the_job_before_reading(

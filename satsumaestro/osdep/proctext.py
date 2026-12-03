@@ -33,34 +33,41 @@ _MAX_HELD_BYTES = 4096
 
 
 def readable_length(
-    data: bytes, *, shell_running: bool, finished: bool, host: Host | None = None
+    data: bytes,
+    *,
+    shell_running: bool,
+    finished: bool,
+    host: Host | None = None,
+    codepage: str | None = None,
 ) -> int:
     """途中の出力の ``data`` のうち、今読んでよいバイト数（残りは次の読みへ持ち越す）。"""
     if finished or not (host or current_host()).is_windows:
         return len(data)
     # Windows は行ごとに文字コードを決めるので、シェルが動く間は書きかけの行を切らない。
-    # シェルが終わった後（孫が残る）と長すぎる行は、書きかけの字だけを残す
+    # シェルが終わった後（孫が残る）と長すぎる行は、その行の文字コードで書きかけの字だけを残す
     if shell_running:
         cut = max(data.rfind(b"\n"), data.rfind(b"\r")) + 1
         if cut or len(data) <= _MAX_HELD_BYTES:
             return cut
-    return _without_partial_char(data)
+    line = data[data.rfind(b"\n") + 1 :]
+    return len(data) - len(_line_decoder(line, codepage or console_codepage()).getstate()[0])
 
 
-def _without_partial_char(data: bytes) -> int:
-    """``data`` の末尾に書きかけの UTF-8 の字があれば、その手前までの長さ。"""
-    for back in range(1, min(4, len(data)) + 1):
-        byte = data[-back]
-        if byte & 0xC0 != 0x80:
-            size = 2 if byte & 0xE0 == 0xC0 else 3 if byte & 0xF0 == 0xE0 else 4
-            # 先頭のバイトでない（ASCII など）か、字が揃っていれば、全部読める
-            if byte < 0xC0 or byte >= 0xF8 or back >= size:
-                return len(data)
-            return len(data) - back
-    return len(data)
+def _line_decoder(line: bytes, codepage: str) -> codecs.IncrementalDecoder:
+    """``line`` を読んだデコーダ（UTF-8 で読めない行はコードページで読む）。"""
+    # decode_output と同じく行ごとに決める。getstate() の先頭は、まだ字になっていない末尾のバイト
+    decoder: codecs.IncrementalDecoder = codecs.getincrementaldecoder("utf-8")()
+    try:
+        decoder.decode(line, final=False)
+    except UnicodeDecodeError:
+        decoder = codecs.getincrementaldecoder(codepage)(errors="replace")
+        decoder.decode(line, final=False)
+    return decoder
 
 
-def tail_start(data: bytes, size: int, host: Host | None = None) -> int:
+def tail_start(
+    data: bytes, size: int, host: Host | None = None, codepage: str | None = None
+) -> int:
     """``data`` の末尾 ``size`` バイトを読むときの読み始め（Windows は次の行の頭へ進める）。"""
     start = max(len(data) - size, 0)
     if start == 0 or not (host or current_host()).is_windows:
@@ -69,14 +76,18 @@ def tail_start(data: bytes, size: int, host: Host | None = None) -> int:
     if data[start - 1 : start] == b"\n":
         return start
     cut = data.find(b"\n", start)
-    # 最後の 1 行が長くて何も残らないときは、行の途中（次の字の頭）から読む
-    return cut + 1 if cut != -1 and cut + 1 < len(data) else _next_char_start(data, start)
-
-
-def _next_char_start(data: bytes, start: int) -> int:
-    """``start`` が UTF-8 の字の途中なら、次の字の頭（3 バイトまで進める）。"""
+    if cut != -1 and cut + 1 < len(data):
+        return cut + 1
+    # 最後の 1 行が長くて何も残らないときは、行の途中（その行の文字コードで次の字の頭）から読む
+    decoder = _line_decoder(
+        data[data.rfind(b"\n", 0, start) + 1 : start], codepage or console_codepage()
+    )
     end = min(start + 3, len(data))
-    while start < end and data[start] & 0xC0 == 0x80:
+    while start < end and decoder.getstate()[0]:
+        try:
+            decoder.decode(data[start : start + 1])
+        except UnicodeDecodeError:
+            break
         start += 1
     return start
 
