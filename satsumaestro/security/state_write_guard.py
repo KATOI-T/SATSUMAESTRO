@@ -6,6 +6,7 @@ import shlex
 from collections.abc import Iterable
 from pathlib import Path
 
+from satsumaestro.osdep.paths import foreign_share
 from satsumaestro.security import command_words
 from satsumaestro.security.auto_allow import (
     _AUTO_ALLOW_COMMANDS,
@@ -126,21 +127,25 @@ def config_file_tool(name: str, path: str, cwd: Path) -> Path | None:
     """ファイル書き込みツールの対象がエージェントの設定ファイルなら、そのパス。"""
     if name not in _WRITE_TOOL_PATH_FIELDS or not path:
         return None
-    return next((t for t in _expand(path, cwd.resolve()) if is_config_file(t)), None)
+    workspace = cwd.resolve()
+    return next((t for t in _expand(path, workspace) if is_config_file(t, workspace)), None)
 
 
 def config_file_bash(command: str, cwd: Path) -> Path | None:
     """bash がエージェントの設定ファイルを書き換え得るなら、そのパス。"""
     workspace = cwd.resolve()
-    touched = [t for t in _mentioned_paths(command, workspace) if is_config_file(t)]
+    touched = [t for t in _mentioned_paths(command, workspace) if is_config_file(t, workspace)]
     if not touched or _read_only(command, workspace):
         return None
     return touched[0]
 
 
-def is_config_file(target: Path) -> bool:
+def is_config_file(target: Path, workspace: Path) -> bool:
     """エージェントの設定ファイル（リンクならリンク先も見る）か。"""
-    names = {target.name.lower(), target.resolve().name.lower()}
+    names = {target.name.lower()}
+    # 別の共有には触れない（触れると接続する）
+    if not foreign_share(target, workspace):
+        names.add(target.resolve().name.lower())
     return bool(names & AGENT_CONFIG_FILES)
 
 

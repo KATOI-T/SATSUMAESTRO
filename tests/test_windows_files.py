@@ -306,31 +306,61 @@ def touched(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return seen
 
 
+@pytest.mark.parametrize("linked_home", [False, True])
 @pytest.mark.parametrize("path", ["//evilhost/share/x", r"\\evilhost\share\x"])
 def test_a_path_on_another_share_is_refused_without_touching_it(
-    tmp_path: Path, touched: list[str], path: str
+    tmp_path: Path,
+    touched: list[str],
+    path: str,
+    linked_home: bool,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from satsumaestro.cli import render
+    from satsumaestro.security import deletion_guard, state_write_guard
     from satsumaestro.security.enforcer import PermissionMode, classify
     from satsumaestro.security.policy import rule_input
     from satsumaestro.tools.bash_validation import validate_bash
     from satsumaestro.tools.mkdir_hint import pure_mkdir_targets
 
-    ws = tmp_path.resolve()
+    ws = tmp_path.resolve() / "ws"
+    ws.mkdir()
+    if linked_home:
+        # 設定の置き場所がリンクのときは、指す先でも見る（その確かめでも触れない）
+        (tmp_path / "real-home").mkdir()
+        (tmp_path / "home").symlink_to(tmp_path / "real-home", target_is_directory=True)
+        monkeypatch.setenv("SATSUMA_CONFIG_HOME", str(tmp_path / "home"))
     jail = WorkspaceJail(ws, host=WINDOWS)
     quoted = "'" + path + "'"  # bash の中では、逆斜線が剥がれないように引用する
 
-    # ファイル系のツール: policy → enforcer → カードの下書き → jail
+    # ファイル系のツール: policy → enforcer → 状態と設定の守り → カードの下書き → jail
     # 解決せず、Git Bash の読む形（UNC）のまま
     assert rule_input({"path": path}, ws)["path"] == r"\\evilhost\share\x"
     classify("write_file", {"path": path, "content": "x"}, PermissionMode.WORKSPACE_WRITE, ws)
+    assert state_write_guard.check_tool("write_file", path, ws) is None
+    assert state_write_guard.config_file_tool("write_file", path, ws) is None
+    assert state_write_guard.plan_dir_guidance("write_file", path, ws, ".satsuma/p/a.md") is None
+    deletion_guard.check_path(path, ws)
     assert render._read_current(ws, path) is None
     assert render._delete_preview(path, ws) is None
     with pytest.raises(PathEscapeError, match="not under the workspace"):
         jail.resolve(path)
     assert not jail.is_inside(path) and not jail.hides(path)
 
-    # bash: mkdir の案内とリダイレクト
+    # bash: 削除・状態と設定の守り（cd の先・find の起点・型つきも）・mkdir の案内とリダイレクト
+    for command in (
+        f"rm -rf {quoted}",
+        f"rm -rf {quoted}/*.txt",
+        f"cd {quoted} && rm -rf x ../y",
+        f"env -C {quoted} rm -rf x",
+        f"find {quoted} -delete",
+        f"find {quoted}/* -name x -exec rm {{}} +",
+        f"touch {quoted}",
+        f"cd {quoted} && touch x && cp a .env",
+        f"find {quoted} -exec chmod 600 {{}} +",
+    ):
+        deletion_guard.check_bash(command, ws)
+        state_write_guard.check_bash(command, ws)
+        state_write_guard.config_file_bash(command, ws)
     assert pure_mkdir_targets(f"mkdir -p {quoted}", ws) is None
     with pytest.raises(PathEscapeError):
         validate_bash(f"echo x > {quoted}", jail, None)

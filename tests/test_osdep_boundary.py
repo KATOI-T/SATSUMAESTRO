@@ -28,7 +28,6 @@ FORBIDDEN = {
 
 # まだ osdep に移していない呼び出しと、それが残っているファイル。移したら外す
 PENDING = {
-    ".geteuid": {"security/deletion_guard.py"},
     "shutil.which": {"evals/agents.py", "util/install.py"},
     # 構文検査の一時ファイルに書くだけ（利用者のファイルではない）
     "tools: .write_text": {"tools/syntax_check.py"},

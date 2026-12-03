@@ -32,6 +32,13 @@ def current_host() -> Host:
     return Host("windows" if os.name == "nt" else "posix", platform.machine())
 
 
+def effective_uid(host: Host | None = None) -> int | None:
+    """実効ユーザーの番号（Windows には無いので ``None``）。"""
+    if (host or current_host()).is_windows:
+        return None
+    return os.geteuid()
+
+
 def setting(name: str) -> str:
     """``SATSUMA_*`` の設定の値（``.env`` を重ねた環境から読む。無ければ空）。"""
     return _settings.get(name, "")

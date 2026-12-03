@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fnmatch
+import functools
 import glob
 import os
 import re
@@ -11,7 +12,22 @@ from collections.abc import Callable, Generator, Iterator
 from pathlib import Path, PurePath
 from typing import NamedTuple
 
-from satsumaestro.osdep.paths import names_component
+from satsumaestro.osdep.host import effective_uid
+from satsumaestro.osdep.paths import (
+    foreign_share,
+    names_component,
+    windows_anchored,
+    windows_system_dirs,
+)
+from satsumaestro.osdep.shell import command_name as written_name
+from satsumaestro.osdep.shell import (
+    expands_like_shell,
+    extra_wrappers,
+    host_path,
+    name_separators,
+    program_name,
+    shell_root,
+)
 from satsumaestro.security import command_words
 from satsumaestro.security.find_expr import FindExpression, exec_actions
 from satsumaestro.util.paths import AGENT_DIRNAME, default_config_home, in_state_dir, inside_entry
@@ -233,7 +249,13 @@ def _may_name(part: str, name: str) -> bool:
 
 
 def _absolute(raw: str) -> bool:
-    return os.path.isabs(os.path.expanduser(raw.replace("${HOME}", "~").replace("$HOME", "~")))
+    raw = host_path(raw.replace("${HOME}", "~").replace("$HOME", "~"))
+    return os.path.isabs(os.path.expanduser(raw))
+
+
+def _remote(path: Path | str, near: _Place) -> bool:
+    """触れるとそのサーバへ接続する、別の共有のパスか（``near`` と同じ共有なら触れてよい）。"""
+    return foreign_share(path, "" if near is None else near)
 
 
 def _climbs(raw: str) -> bool:
@@ -510,7 +532,8 @@ def _find_reaches_state(
         for state in states:
             for written, root in _find_roots(raw, base, state):
                 if state != root and state.is_relative_to(root):
-                    hit = expression.first_changed(written, root, state)
+                    exact = _shown_as_written(raw)
+                    hit = expression.first_changed(written, root, state, exact=exact)
                     if hit is not None:
                         return hit
     return None
@@ -532,7 +555,7 @@ def _find_roots(raw: str, base: _Place, state: Path) -> list[tuple[str, Path]]:
     for written in _written_roots(raw, here):
         target = _target(written, here)
         if target is not None:
-            roots.append((written, target.resolve()))
+            roots.append((written, target if _remote(target, base) else target.resolve()))
     return roots
 
 
@@ -553,9 +576,11 @@ def _state_dirs(workspace: Path) -> list[Path]:
 def _written_roots(raw: str, base: Path) -> list[str]:
     """シェルが展開した後の起点の書き方（find が出すパスの頭になる）。"""
     written = os.path.expanduser(raw.replace("${HOME}", "~").replace("$HOME", "~"))
-    if any(c in written for c in _GLOB_CHARS):
+    # 探すのは OS が読む形で（Windows は Git Bash の形を写す）。別の共有には触れない
+    pattern = host_path(written)
+    if any(c in written for c in _GLOB_CHARS) and not _remote(pattern, base):
         try:
-            matches = sorted(glob.glob(written, root_dir=base))
+            matches = sorted(glob.glob(pattern, root_dir=base))
         except ValueError:
             matches = []
         if matches:
@@ -563,9 +588,14 @@ def _written_roots(raw: str, base: Path) -> list[str]:
     return [written]
 
 
+def _shown_as_written(raw: str) -> bool:
+    """find が出すパスの頭が、起点の書き方 ``raw`` から決まるか。"""
+    changed = "~" in raw or "$HOME" in raw or "${HOME}" in raw or bool(_GLOB_CHARS & set(raw))
+    return expands_like_shell() or not changed
+
+
 def _forbidden(target: Path, workspace: Path, *, allow_workspace: bool = False) -> str | None:
-    root = Path(target.anchor or "/")
-    if target == root or target.parent == root:
+    if any(target == root or target.parent == root for root in _roots(target)):
         return (
             f"{PROHIBITED_DELETION_PREFIX} cannot delete a path directly under the filesystem "
             f"root ({target})"
@@ -579,9 +609,33 @@ def _forbidden(target: Path, workspace: Path, *, allow_workspace: bool = False) 
         )
     if _in_agent_state(target, workspace):
         return _state_reason(target)
-    if _needs_privilege(target):
+    if _needs_privilege(target, workspace):
+        if effective_uid() is None:
+            return (
+                f"{PROHIBITED_DELETION_PREFIX} cannot delete a Windows system location or one "
+                f"that needs administrator rights ({target})"
+            )
         return f"{PROHIBITED_DELETION_PREFIX} cannot delete a location that needs sudo ({target})"
     return None
+
+
+def _roots(target: Path) -> set[Path]:
+    """削除を断る根（ファイルシステムの根と、シェルが ``/`` と読む場所）。"""
+    # Windows の Git Bash は Git の入れ先を / と読むので、rm -rf / はそこを消す
+    roots = {Path(target.anchor or "/")}
+    shell = shell_root()
+    if shell is not None:
+        roots.update({Path(shell), _real(shell)})
+    return roots
+
+
+@functools.lru_cache(maxsize=8)
+def _real(path: str) -> Path:
+    """``path`` のリンクを辿った先（入れ先がジャンクションの Git でも、対象と同じ形で比べる）。"""
+    try:
+        return Path(path).resolve()
+    except (OSError, ValueError):
+        return Path(path)
 
 
 def _state_reason(target: Path) -> str:
@@ -617,12 +671,17 @@ def _within(path: Path, home: Path) -> bool:
     """``path`` が ``home`` そのものかその中か（``home`` がリンクなら指す先でも見る）。"""
     if path == home or path.is_relative_to(home):
         return True
+    if foreign_share(path, home):
+        return False
     top = Path(path.anchor)
     return home.is_symlink() and inside_entry(path.relative_to(top), home, top)
 
 
-def _needs_privilege(target: Path) -> bool:
+def _needs_privilege(target: Path, workspace: Path) -> bool:
     """現在のユーザーでは消せない（削除に root 権限が要る）か。"""
+    # 別の共有には触れない（触れると接続する）。消せるかは OS が決める
+    if foreign_share(target, workspace):
+        return False
     try:
         info = target.lstat()
         parent = target.parent.stat()
@@ -630,7 +689,10 @@ def _needs_privilege(target: Path) -> bool:
         return False
     if not os.access(target.parent, os.W_OK | os.X_OK):
         return True
-    uid = os.geteuid()
+    uid = effective_uid()
+    if uid is None:
+        # Windows は ACL で決まる（OS が断る）。システムの置き場所の下は、管理者でも消させない
+        return any(target.is_relative_to(Path(d)) for d in windows_system_dirs())
     return bool(parent.st_mode & stat.S_ISVTX) and uid not in (info.st_uid, parent.st_uid)
 
 
@@ -638,12 +700,16 @@ def _target(path: str, base: Path) -> Path | None:
     """削除対象の絶対パス。"""
     if not path:
         return None
+    path = host_path(path)
     try:
         expanded = os.path.expanduser(path.replace("${HOME}", "~").replace("$HOME", "~"))
         if "$" in expanded:
             return None
         if "\x00" in expanded:
             return None
+        if foreign_share(expanded, base):
+            # 別の共有は解決しない（触れると接続する）。書かれた形のまま判定する
+            return Path(os.path.normpath(expanded))
         joined = Path(
             os.path.normpath(Path(expanded) if os.path.isabs(expanded) else base / expanded)
         )
@@ -655,7 +721,8 @@ def _target(path: str, base: Path) -> Path | None:
 
 
 def _expand(raw: str, base: Path) -> list[Path]:
-    if any(c in raw for c in _GLOB_CHARS):
+    raw = host_path(raw)
+    if any(c in raw for c in _GLOB_CHARS) and not foreign_share(raw, base):
         try:
             pattern = os.path.expanduser(raw)
             matches = glob.glob(pattern if os.path.isabs(pattern) else str(base / pattern))
@@ -674,10 +741,11 @@ def _unwrap(
     # moves を渡すと、包みのオプションも正しく飛ばし、env -C の移り先をそこへ足す
     # fold を外すと名前の大小を畳まない（読み取りだけの判定と永続の許可は名前を広げない）
     privileged = False
+    wrappers = extra_wrappers()
     i = 0
     while i < len(words):
         word = words[i]
-        name = command_name(word) if fold else os.path.basename(word)
+        name = command_name(word) if fold else written_name(word)
         if _ASSIGNMENT.match(word):
             i += 1
         elif name in _PRIVILEGE_COMMANDS:
@@ -691,7 +759,7 @@ def _unwrap(
                 if _privilege_edits(word):
                     return True, "sudoedit", words[i + 1 :]
                 i += _option_width(word, _PRIVILEGE_VALUE_SHORT, _PRIVILEGE_VALUE_LONG)
-        elif moves is not None and name in _WRAPPER_OPTIONS:
+        elif moves is not None and (name in _WRAPPER_OPTIONS or name in wrappers):
             words, i = _skip_wrapper(name, words, i + 1, moves)
         elif name in _WRAPPERS:
             i += 1
@@ -703,6 +771,8 @@ def _unwrap(
 def command_name(word: str) -> str:
     """コマンドの語のプログラム名（パスの最後。${…} の中の / では切らない。大小は畳む）。"""
     # macOS などの大小を区別しないファイルシステムでは、RM も SH も同じプログラムを動かす
+    # Windows は \ でも切り、.exe などを外す（RM.exe も rm）
+    separators = name_separators()
     depth = cut = 0
     i = 0
     while i < len(word):
@@ -711,15 +781,16 @@ def command_name(word: str) -> str:
             i += 1
         elif word[i] == "}" and depth:
             depth -= 1
-        elif word[i] == "/" and not depth:
+        elif word[i] in separators and not depth:
             cut = i + 1
         i += 1
-    return word[cut:].casefold()
+    return program_name(word[cut:].casefold())
 
 
 def _skip_wrapper(name: str, words: list[str], i: int, moves: list[str]) -> tuple[list[str], int]:
     """包み ``name`` のオプション（timeout は時間も）を飛ばした語の並びと、中のコマンドの位置。"""
-    short, long = _WRAPPER_OPTIONS[name]
+    # この OS でだけの包み（winpty）のオプションは値を取らない
+    short, long = _WRAPPER_OPTIONS.get(name, ("", frozenset()))
     while i < len(words) and words[i].startswith("-") and (words[i] != "-" or name == "env"):
         word = words[i]
         if word == "--":
@@ -914,7 +985,7 @@ def _cd(operands: list[str], here: _Place, cdpath: bool) -> _Place:
         return here
     # cd - は前の場所へ戻る。CDPATH は / ./ ../ で始まらない相対の行き先を先に探す
     beside = raw.startswith(("/", "./", "../", "~")) or raw in (".", "..")
-    if raw == "-" or (cdpath and not beside):
+    if raw == "-" or (cdpath and not (beside or windows_anchored(raw))):
         return None
     return _destination(raw, here)
 
@@ -931,7 +1002,8 @@ def _destination(raw: str, here: _Place) -> _Place:
         if found:
             raw = str(found[0])
     target = _target(raw, base)
-    if target is None:
+    # 別の共有へ移った先は、触れずに済むよう、決められない場所として読む
+    if target is None or _remote(target, here):
         return None
     try:
         return target.resolve()

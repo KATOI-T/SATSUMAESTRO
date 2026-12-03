@@ -132,6 +132,48 @@ def host_path(word: str, host: Host | None = None) -> str:
     return msys_to_windows(word, root=shell_root(WINDOWS_HOST), temp=temp)
 
 
+# Git Bash が名前だけで起こせる実行ファイルの拡張子（rm と rm.exe は同じ物）
+_EXECUTABLE_SUFFIXES = (".exe", ".com", ".bat", ".cmd")
+# Windows でだけ、後ろの引数をコマンドとして起こす包み（winpty は Git for Windows に付く）
+_WINDOWS_WRAPPERS = frozenset({"winpty"})
+
+
+def command_name(word: str, host: Host | None = None) -> str:
+    """コマンドの語のプログラム名（POSIX は basename のまま。Windows は ``\\`` でも切る）。"""
+    host = host or current_host()
+    if not host.is_windows:
+        return os.path.basename(word)
+    return program_name(ntpath.basename(word), host)
+
+
+def program_name(name: str, host: Host | None = None) -> str:
+    """ディレクトリを外した ``name`` が起こすプログラムの名前（POSIX はそのまま）。"""
+    if not (host or current_host()).is_windows:
+        return name
+    # Git Bash は大小を区別せず、拡張子が無くても同じ実行ファイルを起こす（RM.exe も rm）
+    name = ntpath.splitdrive(name)[1].lower()
+    for suffix in _EXECUTABLE_SUFFIXES:
+        if name.endswith(suffix) and len(name) > len(suffix):
+            return name[: -len(suffix)]
+    return name
+
+
+def name_separators(host: Host | None = None) -> str:
+    """コマンドの語の中でディレクトリを区切る字（Windows は ``\\`` も）。"""
+    return "/\\" if (host or current_host()).is_windows else "/"
+
+
+def extra_wrappers(host: Host | None = None) -> frozenset[str]:
+    """この OS でだけ、後ろの引数をコマンドとして起こす包みの名前。"""
+    return _WINDOWS_WRAPPERS if (host or current_host()).is_windows else frozenset()
+
+
+def expands_like_shell(host: Host | None = None) -> bool:
+    """``~`` と型をこちらで展開した字が、シェルの展開と同じか。"""
+    # Git Bash は自分の形（/c/Users/…）で展開するので、Windows のパスの字とは違う
+    return not (host or current_host()).is_windows
+
+
 def _windows_directory() -> str | None:
     """GetWindowsDirectoryW の答え（Windows でないか取れなければ None）。"""
     windll = getattr(ctypes, "windll", None)

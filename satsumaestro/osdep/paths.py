@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ntpath
 import os
+from collections.abc import Mapping
 from pathlib import Path, PurePath, PureWindowsPath
 from urllib.parse import unquote, urlparse
 
@@ -132,6 +133,34 @@ def foreign_share(path: str | PurePath, root: str | PurePath, host: Host | None 
         return False
     own = ntpath.splitdrive(str(root).replace("/", "\\"))[0]
     return drive.lower() != own.lower()
+
+
+def windows_anchored(word: str, host: Host | None = None) -> bool:
+    """Windows の bash が CDPATH から探さない書き方（ドライブつきか ``\\`` 始まりなど）か。"""
+    if not (host or current_host()).is_windows:
+        return False
+    return bool(ntpath.splitdrive(word)[0]) or word.startswith(("\\", ".\\", "..\\"))
+
+
+# Windows のシステムの置き場所（環境変数と、無いときの既定）
+_WINDOWS_SYSTEM_DIRS = (
+    ("SystemRoot", "C:\\Windows"),
+    ("ProgramFiles", "C:\\Program Files"),
+    ("ProgramFiles(x86)", "C:\\Program Files (x86)"),
+    ("ProgramData", "C:\\ProgramData"),
+)
+
+
+def windows_system_dirs(environ: Mapping[str, str] | None = None) -> list[str]:
+    """Windows のシステムの置き場所（``C:\\Windows``・``C:\\Program Files`` など）。"""
+    # 環境変数を見て、無ければ既定の場所にする。ドライブの無い値は外す
+    env = os.environ if environ is None else environ
+    dirs: list[str] = []
+    for var, default in _WINDOWS_SYSTEM_DIRS:
+        value = env.get(var) or default
+        if ntpath.splitdrive(value)[0]:
+            dirs.append(value)
+    return dirs
 
 
 # 拡張子が付いても同じ（NUL.txt）。上付きの数字（COM¹）も予約名
