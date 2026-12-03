@@ -69,8 +69,16 @@ def tail_start(data: bytes, size: int, host: Host | None = None) -> int:
     if data[start - 1 : start] == b"\n":
         return start
     cut = data.find(b"\n", start)
-    # 最後の 1 行が長くて何も残らないときは、行の途中から読む
-    return cut + 1 if cut != -1 and cut + 1 < len(data) else start
+    # 最後の 1 行が長くて何も残らないときは、行の途中（次の字の頭）から読む
+    return cut + 1 if cut != -1 and cut + 1 < len(data) else _next_char_start(data, start)
+
+
+def _next_char_start(data: bytes, start: int) -> int:
+    """``start`` が UTF-8 の字の途中なら、次の字の頭（3 バイトまで進める）。"""
+    end = min(start + 3, len(data))
+    while start < end and data[start] & 0xC0 == 0x80:
+        start += 1
+    return start
 
 
 def console_codepage() -> str:

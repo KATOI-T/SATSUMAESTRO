@@ -194,6 +194,33 @@ def test_a_long_last_line_is_read_from_the_middle() -> None:
     assert tail_start(data, 8, WINDOWS) == len(data) - 8
 
 
+@pytest.mark.parametrize("char", ["é", "行", "😀"])
+def test_a_long_last_line_is_read_from_the_next_character(char: str) -> None:
+    # 字の途中から読むと、その行が UTF-8 で読めずにコードページで読まれる
+    data = (char * 10 + "\n").encode()
+    width = len(char.encode())
+    for inside in range(1, width):
+        size = len(data) - (3 * width + inside)
+        assert tail_start(data, size, WINDOWS) == 4 * width
+        assert tail_start(data, size, POSIX) == len(data) - size  # POSIX は今と同じ
+    assert tail_start(data, len(data) - 3 * width, WINDOWS) == 3 * width
+
+
+def test_windows_background_output_tail_starts_at_a_character(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(proctext_mod, "current_host", lambda: WINDOWS)
+    monkeypatch.setattr(proc_mod, "UNREAD_TAIL_BYTES", 8)
+    child = _Child(100)
+    child.returncode = 0
+    log = tmp_path / "bg-1.log"
+    log.write_bytes(("行" * 7 + "\n").encode())
+    registry = BackgroundProcessRegistry(tmp_path / "logs")
+    task = BackgroundTask("bg-1", "cmd", cast(asyncio.subprocess.Process, child), log)
+    omitted = "[... 15 bytes of earlier unread output omitted ...]\n"
+    assert registry.read_new_output(task) == omitted + "行行\n"
+
+
 def _job_running(monkeypatch: pytest.MonkeyPatch, state: dict[str, bool]) -> None:
     """Job の中が動いているかを ``state["running"]`` のとおりに答えさせる。"""
     fake = SimpleNamespace(running=lambda job: state["running"])
