@@ -32,7 +32,13 @@ from satsumaestro.osdep.process import (
     kill_tree,
     terminate_tree,
 )
-from satsumaestro.osdep.proctext import console_codepage, has_console, readable_length, tail_start
+from satsumaestro.osdep.proctext import (
+    console_codepage,
+    decode_output,
+    has_console,
+    readable_length,
+    tail_start,
+)
 from satsumaestro.osdep.shell import (
     COMMAND_ENV,
     GIT_BASH_ENV,
@@ -198,6 +204,19 @@ def test_windows_judges_the_unfinished_line_on_its_own() -> None:
     assert _readable(head + "行".encode()[:2], "job", codepage="cp932") == len(head)
 
 
+def test_windows_decodes_a_cut_line_in_the_encoding_of_the_whole_line() -> None:
+    # 切った行は、読まない分（持ち越す末尾・省いた頭）も合わせた行で文字コードを決める
+    assert decode_output(b"\xc3\xa9", WINDOWS, "cp932") == "é"
+    assert decode_output(b"\xc3\xa9", WINDOWS, "cp932", after=b"\x82") == "ﾃｩ"
+    assert decode_output(b"\xc3\xa9B", WINDOWS, "cp932", before=b"x\n\x82\xa0") == "ﾃｩB"
+    # 持ち越すのが UTF-8 の書きかけの字なら、行は UTF-8 のまま
+    assert decode_output("二".encode(), WINDOWS, "cp932", after="行".encode()[:1]) == "二"
+    # 前後の別の行のバイトは関わらない
+    around = {"before": b"\x82\xa0\n", "after": b"B\n\x82"}
+    assert decode_output(b"\xc3\xa9\n\xc3\xa9", WINDOWS, "cp932", **around) == "é\né"
+    assert decode_output(b"\xc3\xa9", POSIX, "cp932", after=b"\x82") == "é"  # POSIX は今と同じ
+
+
 def test_windows_tail_starts_at_a_line() -> None:
     data = b"aaaa\nbbbb\ncccc\n"
     assert tail_start(data, 7, WINDOWS) == data.index(b"cccc")
@@ -236,6 +255,39 @@ def test_a_long_code_page_line_is_read_from_the_next_character() -> None:
     # 前の行がコードページでも、切れた行が UTF-8 なら UTF-8 の字の頭から読む
     data = "一\n".encode("cp932") + ("行" * 4 + "\n").encode()
     assert tail_start(data, 8, WINDOWS, "cp932") == len(data) - 7
+
+
+def test_a_long_line_is_cut_in_the_encoding_of_the_whole_line() -> None:
+    # 切れ目より前だけなら UTF-8 の書きかけに見えても、行がコードページなら字を割らない
+    data = b"AAAA\xc2\x82\xa0B"  # cp932 の AAAAﾂあB
+    assert tail_start(data, 3, WINDOWS, "cp932") == 5
+    # 行がコードページだと分かるのが、次の読みへ持ち越すバイトだけのとき
+    data = b"xxxx\xc3\xa9yy"
+    assert tail_start(data, 3, WINDOWS, "cp932") == 6
+    assert tail_start(data, 3, WINDOWS, "cp932", after=b"\x82") == 5
+    # 持ち越すのが UTF-8 の書きかけの字なら、UTF-8 の字の頭へ進める
+    assert tail_start(("行" * 4).encode(), 4, WINDOWS, "cp932", after="行".encode()[:1]) == 9
+
+
+def test_windows_background_output_tail_is_read_in_the_encoding_of_its_line(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # 残した末尾だけなら UTF-8 に見えても、省いた頭を合わせた行がコードページならそれで読む
+    monkeypatch.setattr(proctext_mod, "current_host", lambda: WINDOWS)
+    monkeypatch.setattr(proctext_mod, "console_codepage", lambda: "cp932")
+    monkeypatch.setattr(proc_mod, "UNREAD_TAIL_BYTES", 3)
+    child = _Child(100)
+    child.returncode = 0
+    log = tmp_path / "bg-1.log"
+    registry = BackgroundProcessRegistry(tmp_path / "logs")
+    task = BackgroundTask("bg-1", "cmd", cast(asyncio.subprocess.Process, child), log)
+    log.write_bytes(b"AAAA\xc2\x82\xa0B")  # cp932 の AAAAﾂあB
+    omitted = "[... 5 bytes of earlier unread output omitted ...]\n"
+    assert registry.read_new_output(task) == omitted + "あB"
+    with log.open("ab") as fh:
+        fh.write(b"\x82\xa0\x82\xa0\xc3\xa9B")  # cp932 の ああﾃｩB
+    omitted = "[... 4 bytes of earlier unread output omitted ...]\n"
+    assert registry.read_new_output(task) == omitted + "ﾃｩB"
 
 
 def test_windows_background_output_tail_starts_at_a_character(
@@ -321,6 +373,34 @@ def test_windows_background_output_keeps_a_split_code_page_character(
     with log.open("ab") as fh:
         fh.write(char[1:])
     assert registry.read_new_output(task) == "あ"
+
+
+def test_windows_background_output_is_read_in_the_encoding_it_was_cut_in(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # 行がコードページだと示すのが持ち越すバイトだけでも、返す分をコードページで読む
+    _job_running(monkeypatch, {"running": True})
+    monkeypatch.setattr(process_mod, "current_host", lambda: WINDOWS)
+    monkeypatch.setattr(proctext_mod, "current_host", lambda: WINDOWS)
+    monkeypatch.setattr(proctext_mod, "console_codepage", lambda: "cp932")
+    child = _Child(100)
+    child.returncode = 0
+    proc = cast(asyncio.subprocess.Process, child)
+    monkeypatch.setitem(process_mod._jobs, proc, object())
+    log = tmp_path / "bg-1.log"
+    log.write_bytes(b"\xc3\xa9\x82")  # cp932 の ﾃｩ と、あ の 1 バイト目
+    registry = BackgroundProcessRegistry(tmp_path / "logs")
+    task = BackgroundTask("bg-1", "sleep 1 &", proc, log)
+    assert registry.read_new_output(task) == "ﾃｩ"
+    with log.open("ab") as fh:
+        fh.write(b"\xa0")
+    assert registry.read_new_output(task) == "あ"
+    # 残す末尾の読み始めも、持ち越すバイトを合わせた行で決める
+    monkeypatch.setattr(proc_mod, "UNREAD_TAIL_BYTES", 3)
+    with log.open("ab") as fh:
+        fh.write(b"xxxx\xc3\xa9yy\x82")
+    omitted = "[... 5 bytes of earlier unread output omitted ...]\n"
+    assert registry.read_new_output(task) == omitted + "ｩyy"
 
 
 def test_windows_background_output_checks_the_job_before_reading(

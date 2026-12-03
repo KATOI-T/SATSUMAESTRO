@@ -87,12 +87,14 @@ class BackgroundProcessRegistry:
                 data = fh.read()
         except OSError:
             return ""
-        data = data[: readable_length(data, shell_running=shell_running, finished=finished)]
+        keep = readable_length(data, shell_running=shell_running, finished=finished)
+        # 持ち越す分と省く分も渡す（行の文字コードを、切る位置を決めたのと同じバイトで決める）
+        data, held = data[:keep], data[keep:]
         task.read_offset += len(data)
         if len(data) <= UNREAD_TAIL_BYTES:
-            return decode_output(data)
-        start = tail_start(data, UNREAD_TAIL_BYTES)
-        tail = decode_output(data[start:])
+            return decode_output(data, after=held)
+        start = tail_start(data, UNREAD_TAIL_BYTES, after=held)
+        tail = decode_output(data[start:], before=data[:start], after=held)
         return f"[... {start} bytes of earlier unread output omitted ...]\n{tail}"
 
     def take_completed_unnotified(self) -> list[BackgroundTask]:

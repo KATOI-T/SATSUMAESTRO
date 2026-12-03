@@ -12,18 +12,33 @@ from typing import Any
 from satsumaestro.osdep.host import Host, current_host
 
 
-def decode_output(data: bytes, host: Host | None = None, codepage: str | None = None) -> str:
-    """子の出力のバイトを文字列にする。"""
+def decode_output(
+    data: bytes,
+    host: Host | None = None,
+    codepage: str | None = None,
+    *,
+    before: bytes = b"",
+    after: bytes = b"",
+) -> str:
+    """子の出力のバイトを文字列にする（``before``・``after`` は前後の、読まないバイト）。"""
     if not (host or current_host()).is_windows:
         return data.decode(errors="replace")
     # UTF-8（git・node）とコードページ（cmd の組み込み）が混ざるので、行ごとに決める。
+    # 最初と最後の行は、読まない分（省いた頭・持ち越す末尾）も合わせた行で決める
     cp = codepage or console_codepage()
+    raws = data.split(b"\n")
     lines: list[str] = []
-    for raw in data.split(b"\n"):
-        try:
-            line = raw.decode("utf-8")
-        except UnicodeDecodeError:
-            line = raw.decode(cp, errors="replace")
+    for index, raw in enumerate(raws):
+        head = before[before.rfind(b"\n") + 1 :] if index == 0 else b""
+        rest = after.partition(b"\n")[0] if index == len(raws) - 1 else b""
+        if head or rest:
+            encoding = _line_encoding(head + raw + rest, cp, final=not rest)
+            line = raw.decode(encoding, errors="replace")
+        else:
+            try:
+                line = raw.decode("utf-8")
+            except UnicodeDecodeError:
+                line = raw.decode(cp, errors="replace")
         lines.append(line.removesuffix("\r"))
     return "\n".join(lines)
 
@@ -50,25 +65,37 @@ def readable_length(
         if cut or len(data) <= _MAX_HELD_BYTES:
             return cut
     line = data[data.rfind(b"\n") + 1 :]
-    return len(data) - len(_line_decoder(line, codepage or console_codepage()).getstate()[0])
+    encoding = _line_encoding(line, codepage or console_codepage(), final=False)
+    return len(data) - len(_line_decoder(line, encoding).getstate()[0])
 
 
-def _line_decoder(line: bytes, codepage: str) -> codecs.IncrementalDecoder:
-    """``line`` を読んだデコーダ（UTF-8 で読めない行はコードページで読む）。"""
-    # decode_output と同じく行ごとに決める。getstate() の先頭は、まだ字になっていない末尾のバイト
-    decoder: codecs.IncrementalDecoder = codecs.getincrementaldecoder("utf-8")()
+def _line_encoding(line: bytes, codepage: str, *, final: bool) -> str:
+    """行の見えている分すべて ``line`` で決めた文字コード（``final`` は行が終わっているか）。"""
+    # 切る位置と読み方を同じ文字コードにするため、1 回の読みでは行ごとにここで 1 回だけ決める
     try:
-        decoder.decode(line, final=False)
+        codecs.getincrementaldecoder("utf-8")().decode(line, final=final)
     except UnicodeDecodeError:
-        decoder = codecs.getincrementaldecoder(codepage)(errors="replace")
-        decoder.decode(line, final=False)
+        return codepage
+    return "utf-8"
+
+
+def _line_decoder(part: bytes, encoding: str) -> codecs.IncrementalDecoder:
+    """行の頭からの ``part`` を ``encoding`` で読んだデコーダ。"""
+    # getstate() の先頭は、まだ字になっていない末尾のバイト
+    decoder = codecs.getincrementaldecoder(encoding)(errors="replace")
+    decoder.decode(part, final=False)
     return decoder
 
 
 def tail_start(
-    data: bytes, size: int, host: Host | None = None, codepage: str | None = None
+    data: bytes,
+    size: int,
+    host: Host | None = None,
+    codepage: str | None = None,
+    *,
+    after: bytes = b"",
 ) -> int:
-    """``data`` の末尾 ``size`` バイトを読むときの読み始め（Windows は次の行の頭へ進める）。"""
+    """``data`` の末尾 ``size`` バイトを読むときの読み始め（``after`` は持ち越すバイト）。"""
     start = max(len(data) - size, 0)
     if start == 0 or not (host or current_host()).is_windows:
         return start
@@ -79,15 +106,14 @@ def tail_start(
     if cut != -1 and cut + 1 < len(data):
         return cut + 1
     # 最後の 1 行が長くて何も残らないときは、行の途中（その行の文字コードで次の字の頭）から読む
-    decoder = _line_decoder(
-        data[data.rfind(b"\n", 0, start) + 1 : start], codepage or console_codepage()
-    )
+    head = data.rfind(b"\n", 0, start) + 1
+    rest = after.partition(b"\n")[0] if cut == -1 else b""
+    line = data[head : len(data) if cut == -1 else cut] + rest
+    encoding = _line_encoding(line, codepage or console_codepage(), final=not rest)
+    decoder = _line_decoder(data[head:start], encoding)
     end = min(start + 3, len(data))
     while start < end and decoder.getstate()[0]:
-        try:
-            decoder.decode(data[start : start + 1])
-        except UnicodeDecodeError:
-            break
+        decoder.decode(data[start : start + 1])
         start += 1
     return start
 
