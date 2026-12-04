@@ -248,6 +248,7 @@ def _mock_pids() -> set[str]:
     return {p for p in r.stdout.split() if p}
 
 
+@pytest.mark.posix_only  # 子のプロセスを pgrep で数える
 async def test_aclose_no_leak() -> None:
     baseline = _mock_pids()
     mgr = await _start()
@@ -261,6 +262,7 @@ async def test_aclose_no_leak() -> None:
     assert not (_mock_pids() & spawned), "aclose 後に子プロセスが残っている"
 
 
+@pytest.mark.posix_only  # 子のプロセスを pgrep で数える
 async def test_build_runtime_closes_mcp_when_construction_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

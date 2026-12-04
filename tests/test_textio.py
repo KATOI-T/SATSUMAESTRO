@@ -128,6 +128,7 @@ def test_replace_atomic_leaves_a_file_at_the_old_temporary_name_alone(tmp_path: 
     assert list(tmp_path.glob("*.tmp")) == [mine]
 
 
+@pytest.mark.posix_only  # 権限ビットを写すのは POSIX だけ
 def test_replace_atomic_creates_a_new_temporary_file_readable_only_by_the_owner(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -411,7 +412,11 @@ def test_windows_decode_replaces_what_neither_can_read() -> None:
     assert decode_output(b"\x81\n", WINDOWS, codepage="cp932") == "�\n"
 
 
-def test_console_codepage_falls_back_to_the_locale_off_windows() -> None:
+def test_console_codepage_falls_back_to_the_locale_off_windows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Windows でも、コンソールを訊く口が無い（POSIX と同じ）ことにして確かめる
+    monkeypatch.delattr(proctext.ctypes, "windll", raising=False)
     assert console_codepage() == locale.getencoding()
 
 

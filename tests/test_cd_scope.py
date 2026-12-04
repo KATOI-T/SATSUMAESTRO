@@ -29,7 +29,8 @@ def ws(tmp_path: Path) -> Path:
 
 def _check(guard: str, template: str, ws: Path) -> str | None:
     act, check = _ACTS[guard]
-    return check(template.format(act=act, ws=ws), ws)
+    # コマンドに書くパスは / の形にする（Windows の \ は、シェルが引用符の外で落とす）
+    return check(template.format(act=act, ws=ws.as_posix()), ws)
 
 
 @pytest.mark.parametrize("guard", list(_ACTS))

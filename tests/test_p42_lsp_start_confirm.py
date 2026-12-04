@@ -25,7 +25,9 @@ from satsumaestro.tools.lsp.registry import LanguageServers
 from tests.fixtures.mock_provider import ScriptedFailureProvider
 
 WW = PermissionMode.WORKSPACE_WRITE
-SERVERS = LspConfig(servers={"python": ["sh"], "typescript": ["sh"]})
+# どの OS でも見つかるプログラムを言語サーバにする（起こす前の確認だけを試す。起こしはしない）
+SERVER = sys.executable
+SERVERS = LspConfig(servers={"python": [SERVER], "typescript": [SERVER]})
 YES = PermissionOutcome(decision="allow", reason="y")
 NO = PermissionOutcome(decision="deny", reason="n")
 
@@ -108,7 +110,7 @@ async def test_each_language_asks_once(tmp_path: Path) -> None:
     rt = _runtime(tmp_path, [_diag("a.py"), _diag("b.py"), _diag("c.ts")])
     summary, results = await _run(rt, prompter)
     # カードには起こす実体を出す（Windows は PATH で探した絶対パス。POSIX は書かれたまま）
-    shown = (launch_argv(["sh"]) or ["sh"])[0]
+    shown = (launch_argv([SERVER]) or [SERVER])[0]
     assert prompter.calls == [
         ("a.py", f"first python language server this session: {shown}"),
         ("c.ts", f"first typescript language server this session: {shown}"),

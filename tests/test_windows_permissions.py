@@ -350,6 +350,14 @@ def test_find_from_an_expanded_root_on_windows_is_read_without_its_path_tests(
     monkeypatch.setattr(shell_mod, "current_host", lambda: POSIX)
     assert check_bash(command, ws) is None
     monkeypatch.setattr(shell_mod, "current_host", lambda: WINDOWS)
+    # 展開した後のパスは OS の形。Linux のテストの置き場所（/tmp の下）を Git Bash の /tmp にしない
+    real = deletion_guard.host_path
+    native = str(ws.parent)
+    monkeypatch.setattr(
+        deletion_guard,
+        "host_path",
+        lambda word, host=None: word if word.startswith(native) else real(word, host),
+    )
     assert _prohibited(check_bash(command, ws))
     # 名前の条件は、起点の書き方が分からなくても決まる
     assert check_bash("find ~/ws -name '*.tmp' -exec rm {} +", ws) is None

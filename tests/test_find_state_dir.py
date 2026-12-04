@@ -170,11 +170,13 @@ def test_the_user_config_home_is_guarded_too(
     home = tmp_path / "home"
     (home / ".satsuma").mkdir(parents=True)
     (home / ".satsuma" / "settings.json").write_text("{}\n")
-    monkeypatch.setenv("HOME", str(home))
+    # Windows の ~ は USERPROFILE。コマンドに書くパスは / の形にする（\ はシェルが落とす）
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(home))
     monkeypatch.setenv("SATSUMA_CONFIG_HOME", str(home / ".satsuma"))
     ws = tmp_path / "work"
     ws.mkdir()
-    assert _refused(f"find {home} -name '*.json' -delete", ws)
+    assert _refused(f"find {home.as_posix()} -name '*.json' -delete", ws)
     assert _refused("find ~ -name '*.json' -delete", ws)
     assert _refused("find $HOME -type f -delete", ws)
     assert check_bash("find ~ -name '*.pyc' -delete", ws) is None

@@ -210,6 +210,8 @@ def test_doctor_ollama_rows_offline(monkeypatch, tmp_path: Path) -> None:
         monkeypatch.delenv(k, raising=False)
     monkeypatch.setenv("OLLAMA_HOST", "http://localhost:11434")
     monkeypatch.setenv("SATSUMA_CONFIG_HOME", str(tmp_path / "home"))
+    # 表の幅で文が切れないようにする（幅が 1 桁違うだけで、行末の語が … になる）
+    monkeypatch.setenv("COLUMNS", "200")
     (tmp_path / ".satsuma").mkdir()
     (tmp_path / ".satsuma" / "settings.json").write_text(
         '{"provider": {"default_model": "m", "sampling": {"temperature": 0.3}}}', encoding="utf-8"
