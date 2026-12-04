@@ -7,7 +7,14 @@ import re
 from collections.abc import Mapping
 
 from satsumaestro.i18n.text import ui
-from satsumaestro.security.bash_pipeline import GIT_OPTIONS_WITH_VALUE, hazard_warning
+from satsumaestro.osdep.shell import command_name
+from satsumaestro.security.bash_pipeline import (
+    GIT_OPTIONS_WITH_VALUE,
+    exec_wrapper,
+    hazard_warning,
+    windows_destructive,
+    windows_shell,
+)
 from satsumaestro.security.deletion_guard import deletes, simple_commands
 from satsumaestro.security.state_write_guard import AGENT_CONFIG_FILES, tool_path_field
 
@@ -94,8 +101,10 @@ def _simple_blocker(name: str, args: list[str]) -> str | None:
         return PRIVILEGE
     if deletes(name, args):
         return DELETION
-    if name in _DESTRUCTIVE_COMMANDS or name.startswith("mkfs"):
+    if name in _DESTRUCTIVE_COMMANDS or name.startswith("mkfs") or windows_destructive(name):
         return DESTRUCTIVE
+    if windows_shell(name):
+        return UNPARSABLE
     if name == "git":
         return _git_blocker(args)
     if name in _SHELLS and "-c" in args:
@@ -106,13 +115,13 @@ def _simple_blocker(name: str, args: list[str]) -> str | None:
     if name == "find":
         for i, word in enumerate(args[:-1]):
             if word in _FIND_EXEC:
-                reason = _simple_blocker(os.path.basename(args[i + 1]), args[i + 2 :])
+                reason = _simple_blocker(command_name(args[i + 1]), args[i + 2 :])
                 if reason is not None:
                     return reason
         return None
-    if name in _EXEC_WRAPPERS:
+    if name in _EXEC_WRAPPERS or exec_wrapper(name):
         for i, word in enumerate(args):
-            reason = _simple_blocker(os.path.basename(word), args[i + 1 :])
+            reason = _simple_blocker(command_name(word), args[i + 1 :])
             if reason is not None:
                 return reason
     return None
