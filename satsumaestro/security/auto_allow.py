@@ -700,6 +700,9 @@ def evaluate_auto_allow(
 
     cwd = jail.root
     hits: list[str] = []
+    # パスの検査の断りは、残りの候補も見てから返す。秘密のファイルに当たっていれば、そちらを返す
+    # （Windows は HEAD:.env の形を名前で断る。その後ろの .env まで見て、秘密と分かる）
+    unresolved: str | None = None
     for seg in segments:
         head = seg.words[0]
         if "=" in head and _ENV_NAME.match(head.split("=", 1)[0]):
@@ -729,11 +732,12 @@ def evaluate_auto_allow(
             candidates.extend(_path_candidates(args))
         for tok in candidates:
             why = _check_path(tok, cwd, jail, secrets, hits)
-            if why is not None:
-                return _reject(why)
+            unresolved = unresolved or why
     if hits:
         unique = tuple(dict.fromkeys(hits))
         return AutoAllowVerdict(kind="secret", reason="secret file", paths=unique)
+    if unresolved is not None:
+        return _reject(unresolved)
     return AutoAllowVerdict(kind="allow")
 
 

@@ -27,6 +27,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   old permission bits are copied to it. Before, the temporary file was `.<name>.tmp`: a file already
   there was written over and moved onto the file being written, and a settings file with mode `0600`
   became `0644`.
+- A bash command that reads a secret file is treated as one even when another word in it names a
+  path outside the workspace: the confirmation card carries the "secret file" warning, and
+  `permission.secret_access: deny` refuses the command. Before, a command such as
+  `cat ../notes .env` was confirmed as an ordinary command.
 
 ## [0.5.4] - 2026-11-30
 
