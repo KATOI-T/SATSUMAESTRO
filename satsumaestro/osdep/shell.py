@@ -125,11 +125,17 @@ def host_path(word: str, host: Host | None = None) -> str:
     # Git Bash が無いときは /c/x の形だけを写す（コマンドは動かないので、ほかは書かれたまま）
     if not (host or current_host()).is_windows or not word.startswith("/"):
         return word
+    return msys_to_windows(word, root=shell_root(WINDOWS_HOST), temp=shell_temp(WINDOWS_HOST))
+
+
+def shell_temp(host: Host | None = None) -> str | None:
+    """シェルが ``/tmp`` と読む場所（Windows の Git Bash だけ。ほかは None）。"""
+    if not (host or current_host()).is_windows:
+        return None
     # Git Bash の /tmp は GetTempPathW の場所（TMP → TEMP → USERPROFILE → Windows のフォルダ）
     names = ("TMP", "TEMP", "USERPROFILE")
     temp = next((value for name in names if (value := os.environ.get(name))), None)
-    temp = temp or _windows_directory()
-    return msys_to_windows(word, root=shell_root(WINDOWS_HOST), temp=temp)
+    return temp or _windows_directory()
 
 
 # Git Bash が名前だけで起こせる実行ファイルの拡張子（rm と rm.exe は同じ物）

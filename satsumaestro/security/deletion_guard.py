@@ -17,6 +17,7 @@ from satsumaestro.osdep.paths import (
     foreign_share,
     names_component,
     shell_link,
+    shell_readings,
     windows_anchored,
     windows_system_dirs,
 )
@@ -28,6 +29,7 @@ from satsumaestro.osdep.shell import (
     name_separators,
     program_name,
     shell_root,
+    shell_temp,
 )
 from satsumaestro.security import command_words
 from satsumaestro.security.find_expr import FindExpression, exec_actions
@@ -166,7 +168,7 @@ def check_bash(command: str, cwd: Path) -> str | None:
 
 
 def _unplaced_reason(raw: str, base: _Place) -> str:
-    if _as_read(raw, base) != (raw, base):
+    if _as_read(raw, base) != [(raw, base)]:
         why = (
             "the shell reads it through a link under /proc or /dev, and the command does not "
             "show where that link leads"
@@ -223,33 +225,47 @@ def _placed(
     # 通るなら、その状態ディレクトリとみなす。find の起点は _find_reaches_state が見る
     targets: list[Path] = []
     for written in raws:
-        read = _as_read(written, base)
-        if read is None:
+        reads = _as_read(written, base)
+        if reads is None:
             return [], written
-        raw, here = read
-        if here is not None:
-            targets += _expand(raw, here)
-        elif _absolute(raw) or "$" in raw:
-            targets += _expand(raw, workspace)
-        elif not roots and (_climbs(raw) or os.path.normpath(raw) == "."):
-            return [], written
-        else:
-            targets += _named_state_dirs([raw], workspace)
+        for raw, here in reads:
+            if here is not None:
+                targets += _expand(raw, here)
+            elif _absolute(raw) or "$" in raw:
+                targets += _expand(raw, workspace)
+            elif not roots and (_climbs(raw) or os.path.normpath(raw) == "."):
+                return [], written
+            else:
+                targets += _named_state_dirs([raw], workspace)
     return targets, ""
 
 
-def _as_read(raw: str, here: _Place) -> tuple[str, _Place] | None:
-    """リンクを通して読まれる書き方を、同じ所を指す（書き方, 場所）に直す。読めなければ None。"""
-    # Windows の /proc/self/cwd/x は、その場所からの x。ほかのプロセスの cwd は場所が分からない
+# リンクの先をたどり直す回数の上限（超えたら、行き先を読めないものとして扱う）
+_MAX_LINKS = 8
+
+
+def _as_read(raw: str, here: _Place, depth: int = 0) -> list[tuple[str, _Place]] | None:
+    """シェルが ``raw`` を読み得る（書き方, 場所）の一覧。行き先を読めなければ None。"""
+    # POSIX は書かれたまま。Windows の Git Bash は、/proc/self/cwd/x をその場所からの x と読み、
+    # 相対の .. を自分の名前空間で畳む（置き場所の外へ上がる書き方は、根からの書き方に直す）
     roots = [str(root) for root in _shell_roots()]
     spot = None if here is None else str(here)
-    while (link := shell_link(raw, here=spot, roots=roots)) is not None:
-        if link.rest is None:
+    texts = [raw]
+    if spot is not None:
+        texts = shell_readings(raw, here=spot, roots=roots, temp=shell_temp())
+    found: list[tuple[str, _Place]] = []
+    for text in texts:
+        link = shell_link(text, here=spot, roots=roots)
+        if link is None:
+            found.append((text, here))
+            continue
+        if link.rest is None or depth >= _MAX_LINKS:
             return None
-        raw = link.rest
-        if not link.here:
-            here = spot = None
-    return raw, here
+        inner = _as_read(link.rest, here if link.here else None, depth + 1)
+        if inner is None:
+            return None
+        found += inner
+    return list(dict.fromkeys(found))
 
 
 def _named_state_dirs(raws: list[str], workspace: Path) -> list[Path]:
@@ -403,8 +419,8 @@ def _cd_places(
 def _climbs_from_link(raw: str, here: _Place) -> bool:
     """リンクの先から上へ辿る行き先か（``/proc/self/cwd/..`` など）。"""
     # cd は .. を字面で畳んでから移るので、リンクの先の親でなく /proc の中へ移ることがある
-    read = _as_read(raw, here)
-    return read is not None and read != (raw, here) and _climbs(read[0])
+    reads = _as_read(raw, here)
+    return reads is not None and reads != [(raw, here)] and any(_climbs(r) for r, _ in reads)
 
 
 def _cd_operands(args: list[str]) -> list[str]:
@@ -569,15 +585,15 @@ def _find_reaches_state(
     for raw in parts.roots or ["."]:
         # 行き先の読めない起点は、場所の分からない . と同じに読む。リンクを通る起点は、
         # find が出すパスの頭が読み替えた形と違うので、パスの型は照らさない
-        read = _as_read(raw, base)
-        seen, place = (".", None) if read is None else read
-        exact = _shown_as_written(raw) and (seen, place) == (raw, base)
-        for state in states:
-            for written, root in _find_roots(seen, place, state):
-                if state != root and state.is_relative_to(root):
-                    hit = expression.first_changed(written, root, state, exact=exact)
-                    if hit is not None:
-                        return hit
+        reads = _as_read(raw, base)
+        exact = _shown_as_written(raw) and reads == [(raw, base)]
+        for seen, place in [(".", None)] if reads is None else reads:
+            for state in states:
+                for written, root in _find_roots(seen, place, state):
+                    if state != root and state.is_relative_to(root):
+                        hit = expression.first_changed(written, root, state, exact=exact)
+                        if hit is not None:
+                            return hit
     return None
 
 
@@ -1036,10 +1052,14 @@ def _cd(operands: list[str], here: _Place, cdpath: bool) -> _Place:
 
 def _destination(raw: str, here: _Place) -> _Place:
     """移り先の絶対パス。分からない場所からの相対・変数・決まらないグロブなら None。"""
-    read = _as_read(raw, here)
-    if read is None:
-        return None
-    raw, here = read
+    # 読み方ごとの行き先が 1 つにそろわなければ、決められない
+    reads = _as_read(raw, here)
+    ends = set() if reads is None else {_end(text, place) for text, place in reads}
+    return ends.pop() if len(ends) == 1 else None
+
+
+def _end(raw: str, here: _Place) -> _Place:
+    """シェルの読み方の 1 つ（書き方, 場所）が指す移り先。"""
     if here is None and not _absolute(raw):
         return None
     base = Path("/") if here is None else here

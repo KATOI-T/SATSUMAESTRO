@@ -234,18 +234,18 @@ def _paths_and_place(
 
     def mention(written: str) -> None:
         for here in heres:
-            read = _as_read(written, here)
-            if read is None:
+            reads = _as_read(written, here)
+            if reads is None:
                 # 行き先の読めないリンクを通る書き方は、通る名前だけを見る
                 unplaced.append(written)
                 continue
-            raw, place = read
-            if place is not None:
-                paths.extend(_expand(raw, place))
-            elif _absolute(raw) or raw.startswith("$"):
-                paths.extend(_expand(raw, Path("/")))
-            else:
-                unplaced.append(raw)
+            for raw, place in reads:
+                if place is not None:
+                    paths.extend(_expand(raw, place))
+                elif _absolute(raw) or raw.startswith("$"):
+                    paths.extend(_expand(raw, Path("/")))
+                else:
+                    unplaced.append(raw)
 
     def flush() -> None:
         nonlocal heres, here_strings, heredocs

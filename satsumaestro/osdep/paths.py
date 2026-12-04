@@ -175,6 +175,69 @@ def shell_link(
     return LinkRead(None, False) if _open_file_link(parts) else None
 
 
+def shell_readings(
+    word: str,
+    *,
+    here: str,
+    roots: Sequence[str] = (),
+    temp: str | None = None,
+    host: Host | None = None,
+) -> list[str]:
+    """``here`` での相対の ``word`` を Git Bash が読み得る書き方（そのままか、根からの形）。"""
+    # Git Bash は .. を自分の名前空間で畳む（/c/.. は /、/ の上は /）。Windows の規則と答えが
+    # 違うのは、場所の置き場所（ドライブ・シェルの根・/tmp）の外へ上がるときだけ
+    if not (host or current_host()).is_windows:
+        return [word]
+    if word.startswith(("/", "~")) or "$" in word or "\\" in word or ntpath.splitdrive(word)[0]:
+        return [word]
+    names = [name for name in word.split("/") if name not in ("", ".")]
+    if ".." not in names:
+        return [word]
+    readings = [
+        "/" + "/".join([*parts, *names]) if _climbs_out(parts, names, floor) else word
+        for parts, floor in _shell_views(here, roots, temp)
+    ]
+    return list(dict.fromkeys(readings)) or [word]
+
+
+def _shell_views(here: str, roots: Sequence[str], temp: str | None) -> list[tuple[list[str], int]]:
+    """``here`` をシェルが呼び得る名前の列と、その置き場所の深さ（ドライブ・根・``/tmp``）。"""
+    # どの呼び方になるかは、そこへの移り方で決まるので、当たる物をすべて返す
+    spot = PureWindowsPath(here)
+    views: list[tuple[list[str], int]] = []
+    drive = spot.drive
+    if len(drive) == 2 and drive[0].isalpha() and drive[1] == ":":
+        views.append(([drive[0].lower(), *spot.parts[1:]], 1))
+    for root in roots:
+        below = _below(spot, PureWindowsPath(root))
+        if below is not None:
+            views.append((below, 0))
+    below = None if not temp else _below(spot, PureWindowsPath(temp))
+    if below is not None:
+        views.append((["tmp", *below], 1))
+    return views
+
+
+def _below(spot: PureWindowsPath, top: PureWindowsPath) -> list[str] | None:
+    """``top`` から ``spot`` までの名前の列（``top`` の下でなければ None）。"""
+    if spot == top or top in spot.parents:
+        return list(spot.parts[len(top.parts) :])
+    return None
+
+
+def _climbs_out(parts: list[str], names: list[str], floor: int) -> bool:
+    """``parts`` から ``names`` をたどると、深さ ``floor`` の置き場所より上へ出るか。"""
+    depth = len(parts)
+    for name in names:
+        if name != "..":
+            depth += 1
+        elif depth <= floor:
+            return True
+        else:
+            depth -= 1
+    return False
+
+
 def _link_start(text: str, here: str | None, roots: Sequence[str]) -> list[str] | None:
     """リンクを探し始める所の、シェルの根からの名前の列（リンクに届かない書き方なら None）。"""
     if text.startswith("/"):
@@ -184,10 +247,7 @@ def _link_start(text: str, here: str | None, roots: Sequence[str]) -> list[str] 
     if not here or text.startswith("~") or "$" in text or ntpath.splitdrive(text)[0]:
         return None
     spot = PureWindowsPath(here)
-    for root in map(PureWindowsPath, roots):
-        if spot == root or root in spot.parents:
-            return list(spot.parts[len(root.parts) :])
-    return None
+    return next((b for r in roots if (b := _below(spot, PureWindowsPath(r))) is not None), None)
 
 
 def _proc_link(parts: list[str]) -> str | None:
