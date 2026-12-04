@@ -7,14 +7,37 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- SATSUMAESTRO runs natively on Windows 10 and 11 (x64). Until now it stopped at startup on Windows
+  and pointed to WSL2. The bash tool and hooks run commands in Git Bash from Git for Windows, found
+  next to `git.exe` on `PATH`, in the registry or in the default install places, or set with
+  `SATSUMA_GIT_BASH_PATH`. A command runs with every process it starts in one Job Object, so a
+  timeout or Ctrl+C stops all of them. The file tools accept the paths Git Bash prints
+  (`/c/Users/...`) and refuse names that Windows reads as something else, such as `a.txt:s`, `NUL`
+  and `a.txt.`. The permission checks read command names, paths, `..` and the links under `/proc`
+  the way Git Bash does, and a command that runs another shell or changes Windows system state
+  always asks. The model is told that commands run in Git Bash. `satsumaestro update` shows the
+  upgrade command on Windows and asks you to quit every SATSUMAESTRO before running it. Commands do
+  not run in PowerShell, cmd or WSL. See "Windows" in the README.
+- `satsumaestro doctor` shows the shell that runs commands (`shell`) and the hooks that are set
+  (`hooks`). When hooks are set and no shell can run them, the REPL says so when it starts.
+
 ### Changed
 
+- A PreToolUse hook that cannot start, for example because its shell or working directory is
+  missing, denies the tool call and tells the model why. Before, the hook was skipped and the call
+  went ahead.
 - bash, hooks, language servers, the git commands for the system prompt, workers and eval agents
   start and stop their child processes in one place. On macOS and Linux the commands run with the
   same arguments and are stopped the same way as before.
 
 ### Fixed
 
+- `edit_file`, `write_file`, `append_file`, `notebook_edit` and language-server formatting no longer
+  replace a file that is not writable, and tell the model to tell the user instead of changing its
+  permissions. Before, the file was replaced anyway, because it is written as a new file that is
+  moved over the old one.
 - `edit_file`, `append_file`, `write_file`, `notebook_edit` and language-server formatting write an
   existing file back with its own line endings, UTF-8 BOM and permission bits. Before, CRLF became
   LF, the BOM was dropped and an executable file lost its `x` bits. A file is written with CRLF only
