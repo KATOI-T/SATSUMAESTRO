@@ -13,9 +13,12 @@ from pathlib import Path
 from typing import Literal
 
 from satsumaestro.config.models import PermissionConfig
+from satsumaestro.osdep.paths import foreign_share
+from satsumaestro.osdep.shell import host_path
+from satsumaestro.security.deletion_guard import _as_read
 from satsumaestro.security.jail import WorkspaceJail
 from satsumaestro.security.policy import _glob_to_regex
-from satsumaestro.util.errors import PathEscapeError
+from satsumaestro.util.errors import PathEscapeError, UnusablePathError
 
 _DEFAULT_SECRET_PATTERNS: tuple[str, ...] = (
     ".env",
@@ -322,10 +325,19 @@ def _rg_rule(args: list[str], cwd: Path) -> str | None:
     if len(positionals) < 2:
         return "rg requires explicit file arguments (directory search is recursive)"
     for tok in positionals[1:]:
-        target = Path(tok) if Path(tok).is_absolute() else cwd / tok
-        if not target.is_file():
+        reads = _as_read(tok, cwd)
+        if reads is None or not all(_regular_file(text, place) for text, place in reads):
             return f"rg target is not a regular file: {tok}"
     return None
+
+
+def _regular_file(text: str, place: Path | None) -> bool:
+    """``place`` で読んだ ``text`` が普通のファイルか。"""
+    if place is None:
+        return False
+    word = host_path(text)
+    # 別の共有を指す語には触れない（触れるだけで、そのサーバへ利用者の認証を送る）
+    return not foreign_share(word, place) and _word_path(word, place).is_file()
 
 
 _RULES: dict[str, CommandRule] = {
@@ -606,27 +618,85 @@ def _drop_trailing_fd(seg: _Segment) -> None:
 
 
 def _check_path(
-    tok: str, cwd: Path, jail: WorkspaceJail, secrets: SecretMatcher, hits: list[str]
+    tok: str,
+    cwd: Path,
+    jail: WorkspaceJail,
+    secrets: SecretMatcher,
+    hits: list[str],
+    unusable: list[str],
 ) -> str | None:
     """``tok`` が workspace 内へ解決されるか検査し、秘密該当を ``hits`` へ積む。"""
     if tok.startswith("~") or "=~" in tok or ":~" in tok:
         return f"tilde expansion: {tok}"
     if _BRACE_EXPANSION.search(tok):
         return f"brace expansion: {tok}"
-    if any(c in tok for c in _GLOB_CHARS):
-        targets = glob.glob(tok, root_dir=str(cwd)) or [tok]
+    # Windows の Git Bash は .. を自分の名前空間で畳み、/proc/self/cwd を今の場所と読む。
+    # 読み方のどれでも、作業場所の中で秘密でないときだけ通す
+    reads = _as_read(tok, cwd)
+    if reads is None:
+        return f"path read through a link: {tok}"
+    why: str | None = None
+    for text, place in reads:
+        if place is None:
+            if secrets.matches(text):
+                hits.append(tok)
+            why = why or f"path read from a place the command does not show: {tok}"
+            continue
+        # 断った読み方の後も、残りの読み方の秘密を見る
+        found = _check_reading(text, place, jail, secrets, hits, unusable)
+        why = why or found
+    return why
+
+
+def _check_reading(
+    text: str,
+    cwd: Path,
+    jail: WorkspaceJail,
+    secrets: SecretMatcher,
+    hits: list[str],
+    unusable: list[str],
+) -> str | None:
+    """``cwd`` で読んだ ``text`` を検査する（:func:`_check_path` の読み方 1 つ分）。"""
+    # Windows は、展開の前に Git Bash の読み方で写す（写さずに /c/proj/.en* を展開すると 0 件）。
+    # 別の共有を指す語は、触れずに外として断る
+    word = host_path(text)
+    if foreign_share(word, jail.root):
+        return f"outside workspace: {word}"
+    if any(c in word for c in _GLOB_CHARS):
+        targets = glob.glob(word, root_dir=str(cwd)) or [word]
     else:
-        targets = [tok]
+        targets = [word]
     for t in targets:
-        candidate = Path(t) if Path(t).is_absolute() else cwd / t
+        candidate = _word_path(t, cwd)
         try:
             resolved = jail.resolve(candidate)
+        except UnusablePathError:
+            # Windows が読み替える名前（.env. は .env）。断るのは、読み替えた先の秘密を見てから
+            unusable.append(t)
+            read_as = _as_windows_reads(candidate)
+            if read_as is None or not read_as.is_relative_to(jail.root):
+                continue
+            resolved = read_as
         except PathEscapeError:
             return f"outside workspace: {t}"
         rel = "" if resolved == jail.root else resolved.relative_to(jail.root).as_posix()
         if secrets.matches(rel) or secrets.matches(os.path.basename(t)):
             hits.append(rel or t)
     return None
+
+
+def _as_windows_reads(path: Path) -> Path | None:
+    """jail を通さずに、OS の読み方で解決した先（Windows は末尾のドットを落とすなど）。"""
+    try:
+        return path.resolve()
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
+def _word_path(word: str, cwd: Path) -> Path:
+    """コマンドの引数のパスを ``cwd`` からの Path にする（Windows は Git Bash の読み方で写す）。"""
+    path = Path(host_path(word))
+    return path if path.is_absolute() else cwd / path
 
 
 def _option_values(args: list[str]) -> Iterator[str]:
@@ -657,6 +727,33 @@ def _path_candidates(args: list[str]) -> Iterator[str]:
         yield tok
 
 
+# 最初の位置引数が検索語のコマンド
+_PATTERN_FIRST = frozenset({"grep", "egrep", "fgrep", "rg"})
+
+
+def _unopened(head: str, args: list[str], count: int) -> Sequence[int]:
+    """``_path_candidates(args)`` の語のうち、コマンドがファイルとして開かない語の位置。"""
+    # tr は全部（文字の集合）。grep・rg は最初の位置引数（検索語）。検索語をオプションで渡す形
+    # （-e・-f と長い名前・まとめ書き）・単独の -・rg --files では、位置引数は全部開く語とみなす
+    if head == "tr":
+        return range(count)
+    if head not in _PATTERN_FIRST:
+        return ()
+    options = args[: args.index("--")] if "--" in args else args
+    for tok in options:
+        if tok == "-" or (head == "rg" and tok == "--files"):
+            return ()
+        if tok.startswith("--"):
+            name = tok[2:].split("=", 1)[0]
+            if name and ("regexp".startswith(name) or "file".startswith(name)):
+                return ()
+        elif tok.startswith("-") and ("e" in tok or "f" in tok):
+            return ()
+    # 候補はオプションの値が先に並ぶ（_path_candidates）。その次が最初の位置引数
+    slot = sum(1 for _ in _option_values(args))
+    return (slot,) if slot < count else ()
+
+
 def _apply_cd(seg: _Segment, cwd: Path, jail: WorkspaceJail) -> tuple[Path | None, str | None]:
     """``cd`` を検査し、以降のセグメントが基準にする cwd を返す。"""
     if seg.sep_before not in (None, ";", "&&") or seg.sep_after not in (None, ";", "&&"):
@@ -671,9 +768,15 @@ def _apply_cd(seg: _Segment, cwd: Path, jail: WorkspaceJail) -> tuple[Path | Non
     tok = targets[0]
     if tok.startswith("~") or _BRACE_EXPANSION.search(tok) or any(c in tok for c in _GLOB_CHARS):
         return None, f"cd target not literal: {tok}"
-    candidate = Path(tok) if Path(tok).is_absolute() else cwd / tok
+    # Git Bash の cd は .. を場所の名前の上で畳む。置き場所の外へ上がる cd とリンクを通る cd は、
+    # 後ろのコマンドの場所を決められない
+    if _as_read(tok, cwd) != [(tok, cwd)]:
+        return None, f"cd target read differently by the shell: {tok}"
+    candidate = _word_path(tok, cwd)
     try:
         resolved = jail.resolve(candidate)
+    except UnusablePathError:
+        return None, f"path not usable on Windows: {tok}"
     except PathEscapeError:
         return None, f"outside workspace: {tok}"
     if not resolved.is_dir():
@@ -703,6 +806,7 @@ def evaluate_auto_allow(
     # パスの検査の断りは、残りの候補も見てから返す。秘密のファイルに当たっていれば、そちらを返す
     # （Windows は HEAD:.env の形を名前で断る。その後ろの .env まで見て、秘密と分かる）
     unresolved: str | None = None
+    unusable: list[str] = []
     for seg in segments:
         head = seg.words[0]
         if "=" in head and _ENV_NAME.match(head.split("=", 1)[0]):
@@ -718,6 +822,7 @@ def evaluate_auto_allow(
             if why is not None:
                 return _reject(f"{head}: {why}")
         candidates: list[str] = list(seg.extra_paths)
+        unopened: frozenset[int] = frozenset()
         if head == "cd":
             new_cwd, why = _apply_cd(seg, cwd, jail)
             if new_cwd is None:
@@ -729,15 +834,23 @@ def evaluate_auto_allow(
                 return _reject(why)
             candidates.extend(paths)
         elif head in _PATH_ARG_COMMANDS:
-            candidates.extend(_path_candidates(args))
-        for tok in candidates:
-            why = _check_path(tok, cwd, jail, secrets, hits)
+            words = list(_path_candidates(args))
+            first = len(candidates)
+            unopened = frozenset(first + i for i in _unopened(head, args, len(words)))
+            candidates.extend(words)
+        for i, tok in enumerate(candidates):
+            # 開かない語（検索語・文字の集合）は、Windows が読み替える名前の形でも断らない。
+            # 外と秘密の検査は、ほかの語と同じに掛ける
+            names = [] if i in unopened else unusable
+            why = _check_path(tok, cwd, jail, secrets, hits, names)
             unresolved = unresolved or why
     if hits:
         unique = tuple(dict.fromkeys(hits))
         return AutoAllowVerdict(kind="secret", reason="secret file", paths=unique)
     if unresolved is not None:
         return _reject(unresolved)
+    if unusable:
+        return _reject(f"path not usable on Windows: {unusable[0]}")
     return AutoAllowVerdict(kind="allow")
 
 
