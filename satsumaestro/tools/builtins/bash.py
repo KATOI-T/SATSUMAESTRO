@@ -10,6 +10,7 @@ from typing import ClassVar, Literal
 
 from pydantic import BaseModel, Field
 
+from satsumaestro.osdep.host import current_host
 from satsumaestro.osdep.process import adopt, foreground_kwargs, kill_foreground
 from satsumaestro.osdep.proctext import decode_output
 from satsumaestro.osdep.shell import command_name, current_shell
@@ -158,14 +159,19 @@ def _clip_output(text: str) -> str:
 
 MAX_TIMEOUT_S = 600.0
 
+# モデルにどのシェルで動くかを伝える。ツールの定義は読み込みの時点で決まるので、OS もそこで見る
+COMMAND_DESCRIPTION = (
+    "Shell command to run with Git Bash (bash) from the workspace root."
+    if current_host().is_windows
+    else "Shell command to run with /bin/sh from the workspace root."
+)
+
 
 class Bash(Tool):
     """workspace 内でのシェルコマンド実行。"""
 
     class Input(BaseModel):
-        command: str = Field(
-            description="Shell command to run with /bin/sh from the workspace root."
-        )
+        command: str = Field(description=COMMAND_DESCRIPTION)
         timeout_s: float = Field(
             default=120.0,
             gt=0.0,
