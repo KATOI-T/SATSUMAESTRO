@@ -39,7 +39,8 @@ def ws(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     git, temp = top / "git", top / "temp"
     (git / "usr" / "bin").mkdir(parents=True)
     (temp / "a").mkdir(parents=True)
-    places = {"m": top, "tmp": temp}
+    # /bin は、本物と同じに根の下の usr/bin
+    places = {"m": top, "tmp": temp, "bin": git / "usr" / "bin"}
 
     def host_path(word: str, host: Host | None = None) -> str:
         # 本物の Windows では、写した後のパスは / で始まらない（もう一度は写さない）
@@ -153,8 +154,14 @@ def test_a_word_that_climbs_above_its_drive_is_read_from_the_shell_root(
         # シェルの根の下は、/usr の形でもドライブの形でも呼ばれ得る（シェルの付ける名前が先）
         (GIT, "../x", ["/../x", "../x"]),
         (GIT + "\\usr", "../../x", ["/usr/../../x", "../../x"]),
-        (GIT + "\\usr\\bin", "../x", ["../x"]),
+        (GIT + "\\usr\\share", "../x", ["../x"]),
         ("c:\\program files\\git\\usr", "../../x", ["/usr/../../x", "../../x"]),
+        # 根の下の usr\bin は /bin とも呼ばれる。/bin の上は /（/usr ではない）
+        (GIT + "\\usr\\bin", "..", ["/bin/..", ".."]),
+        (GIT + "\\usr\\bin", "../x", ["/bin/../x", "../x"]),
+        (GIT + "\\usr\\bin\\core", "../../c/work", ["/bin/core/../../c/work", "../../c/work"]),
+        (GIT + "\\usr\\bin\\core", "../x", ["../x"]),
+        (GIT + "\\usr\\bin", "x/../y", ["x/../y"]),
         # /tmp の下も同じ
         (TEMP, "../x", ["/tmp/../x", "../x"]),
         (TEMP + "\\a", "../../x", ["/tmp/a/../../x", "../../x"]),
@@ -184,7 +191,11 @@ def test_a_place_under_a_mount_may_be_called_in_more_than_one_way(
         (GIT, "usr/../c/work", ["/usr/../c/work", "usr/../c/work"]),
         (GIT + "\\usr", "../c/work", ["/usr/../c/work", "../c/work"]),
         (GIT + "\\usr", "../x", ["/usr/../x", "../x"]),
-        (GIT + "\\usr\\bin", "../../c/work", ["/usr/bin/../../c/work", "../../c/work"]),
+        (
+            GIT + "\\usr\\bin",
+            "../../c/work",
+            ["/bin/../../c/work", "/usr/bin/../../c/work", "../../c/work"],
+        ),
         (GIT + "\\usr", "bin/../../c", ["/usr/bin/../../c", "bin/../../c"]),
         # 根を通らなければ、書かれたまま
         (GIT, ".", ["."]),
@@ -265,6 +276,34 @@ def test_a_deletion_that_goes_down_a_mount_from_the_shell_root_is_read_from_the_
     assert _prohibited(check_bash(command, ws)), command
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cd /bin && cd .. && cd m && rm -rf ws",
+        "cd /bin && cd ../m && rm -rf ws",
+        "cd /bin && rm -rf ../m/ws",
+        "cd /bin && cd .. && rm -rf m/ws",
+        "env -C /bin rm -rf ../m/ws",
+        "cd /bin && find ../m/ws -delete",
+        "cd /bin && cd ../m/ws && rm -rf .satsuma",
+        "cd /bin && bash -c 'rm -rf ../m/ws'",
+        "cd /bin && rm -rf ../usr",
+    ],
+)
+def test_a_deletion_above_the_bin_mount_is_read_from_the_shell_root(ws: Path, command: str) -> None:
+    # /bin は根の下の usr/bin のマウント。そこからの .. は /usr でなく /
+    assert _prohibited(check_bash(command, ws)), command
+
+
+def test_the_bin_mount_has_the_shell_root_above_it(ws: Path) -> None:
+    # /bin と呼ばれていれば上は根、/usr/bin と呼ばれていれば上は usr。どちらも候補にする
+    git = ws.parent / "git"
+    here = git / "usr" / "bin"
+    assert deletion_guard._destinations("..", here) == [git, git / "usr"]
+    assert deletion_guard._destinations("../m/ws", here) == [ws, git / "usr" / "m" / "ws"]
+    assert deletion_guard._destination("x", here) == here / "x"
+
+
 def test_a_name_under_the_shell_root_may_be_a_mount(ws: Path) -> None:
     # マウントとしての行き先と、Windows の読み方の行き先（根の下）の両方を候補にする
     git, temp = ws.parent / "git", ws.parent / "temp"
@@ -302,6 +341,9 @@ def test_the_shell_root_has_no_parent(ws: Path, command: str) -> None:
         "cd /usr && rm -rf ../m/ws/build",
         "cd / && find m/ws/build -delete",
         "cd / && cd m && rm -rf ws/build",
+        "cd /bin && rm -rf ../m/ws/build",
+        "cd /bin && cd .. && cd m && rm -rf ws/build",
+        "cd /usr/bin && rm -rf ../share/x",
         "rm -rf ../x",
         "cd build && rm -rf ../build",
         "find . -path ./.satsuma -prune -o -name '*.tmp' -exec rm {} +",
@@ -345,6 +387,8 @@ def test_a_state_write_that_climbs_out_of_a_mount_is_refused(ws: Path, command: 
         "cd /usr && cd ../m/ws/.satsuma && cp x policy.md",
         "cd / && cd m/ws && cp x .satsuma/policy.md",
         "cd / && find m/ws -name policy.md -exec chmod 600 {} +",
+        "cd /bin && cp x ../m/ws/.satsuma/policy.md",
+        "cd /bin && cd .. && cd m/ws && cp x .satsuma/policy.md",
     ],
 )
 def test_a_state_write_that_goes_down_a_mount_from_the_shell_root_is_refused(
@@ -362,6 +406,7 @@ def test_a_state_write_that_goes_down_a_mount_from_the_shell_root_is_refused(
         "cd / && cp x m/ws/b",
         "cd /usr && cp ../m/ws/b c",
         "cd / && cd m/ws && cp x b",
+        "cd /bin && cp x ../m/ws/b",
     ],
 )
 def test_other_relative_writes_are_read_as_before(ws: Path, command: str) -> None:
@@ -481,7 +526,7 @@ def _down_to(path: Path, up: str) -> str:
     return up + posix[0].lower() + posix[2:]
 
 
-_FROM_THE_ROOT = [("/", ""), ("/usr", "../"), ("/usr/bin", "../../")]
+_FROM_THE_ROOT = [("/", ""), ("/usr", "../"), ("/usr/bin", "../../"), ("/bin", "../")]
 
 
 @windows_only
@@ -520,3 +565,34 @@ def test_a_word_that_goes_down_a_drive_from_the_shell_root_reaches_the_guards(
     assert _write(f"cd {start} && cp x '{down}/ws/.satsuma/policy.md'", root) is not None
     assert _write(f"cd {start} && cd '{down}/ws' && cp x .satsuma/policy.md", root) is not None
     assert _write(f"cd {start} && cp x '{down}/ws/b'", root) is None
+
+
+@windows_only
+def test_git_bash_goes_up_from_the_bin_mount_to_its_root() -> None:
+    # 守りが前提にしている Git Bash の読み方（/bin は usr/bin のマウントで、その上は /）
+    bash = find_git_bash().path
+    if bash is None:
+        pytest.skip("Git Bash is not installed")
+    script = 'cd /bin && cd .. && test "$PWD" = / && cd /usr/bin && cd .. && test "$PWD" = /usr'
+    assert subprocess.run([bash, "-c", script]).returncode == 0
+
+
+@windows_only
+def test_a_cd_above_the_bin_mount_reaches_the_guards(tmp_path: Path) -> None:
+    # /bin からの cd .. は /（Git の入れ先の usr ではない）。その後の c/… はドライブ
+    if find_git_bash().path is None:
+        pytest.skip("Git Bash is not installed")
+    root = tmp_path.resolve() / "ws"
+    (root / ".satsuma").mkdir(parents=True)
+    (root / "build").mkdir()
+    down = _down_to(root.parent, "")
+    reason = check_bash(f"cd /bin && cd .. && cd '{down}' && rm -rf ws", root)
+    assert _prohibited(reason) and str(root) in str(reason)
+    assert _prohibited(check_bash(f"cd /bin && cd .. && rm -rf '{down}/ws/.satsuma'", root))
+    reason = check_bash("cd /bin && rm -rf ../usr", root)
+    assert _prohibited(reason) and "filesystem root" in str(reason)
+    assert check_bash(f"cd /bin && cd .. && cd '{down}' && rm -rf ws/build", root) is None
+    assert (
+        _write(f"cd /bin && cd .. && cd '{down}/ws' && cp x .satsuma/policy.md", root) is not None
+    )
+    assert _write(f"cd /bin && cd .. && cd '{down}/ws' && cp x b", root) is None
