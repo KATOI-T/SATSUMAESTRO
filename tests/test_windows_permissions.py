@@ -310,13 +310,13 @@ def test_relative_words_are_still_searched_in_cdpath() -> None:
 
 @pytest.mark.usefixtures("on_windows")
 def test_a_drive_path_is_a_known_destination_with_cdpath(ws: Path) -> None:
-    assert deletion_guard._cd(["C:/x"], ws, True) is not None
-    assert deletion_guard._cd(["x"], ws, True) is None
+    assert deletion_guard._cd(["C:/x"], ws, True) != [None]
+    assert deletion_guard._cd(["x"], ws, True) == [None]
 
 
 @pytest.mark.usefixtures("on_posix")
 def test_posix_searches_cdpath_for_a_word_with_a_colon(ws: Path) -> None:
-    assert deletion_guard._cd(["C:/x"], ws, True) is None
+    assert deletion_guard._cd(["C:/x"], ws, True) == [None]
 
 
 def test_path_tests_are_undecided_when_the_shown_root_is_unknown(ws: Path) -> None:

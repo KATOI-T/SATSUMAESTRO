@@ -355,7 +355,7 @@ def _located_tokens(
         if moved is not None:
             places[found.scope] = moved
             continue
-        bases = list(dict.fromkeys(_moved(here, moves) for here in heres))
+        bases = list(dict.fromkeys(to for here in heres for to in _moved(here, moves)))
         ends = yield from _with_inner(
             privileged or inner_privileged,
             name,
@@ -379,7 +379,8 @@ def _located_tokens(
 
 def _settled(before: list[_Place], after: list[_Place], conditional: bool) -> list[_Place]:
     """動いた後の場所の候補。動かないかもしれなければ、前の場所も残す。"""
-    places = list(dict.fromkeys([*before, *after] if conditional else after))
+    # 動いた後の場所を先に置く（断る理由には、先に当たった場所の対象が出る）
+    places = list(dict.fromkeys([*after, *before] if conditional else after))
     if len(places) > _MAX_PLACES:
         raise command_words.CommandTooComplex(f"the shell may be in more than {_MAX_PLACES} places")
     return places
@@ -408,9 +409,12 @@ def _cd_places(
     operands = _cd_operands(args)
     after: list[_Place] = []
     for here in heres:
-        to = _cd(operands, here, cdpath)
+        ends = _cd(operands, here, cdpath)
+        to = ends[0] if len(ends) == 1 else None
         sure = to is not None and len(operands) <= 1 and to.is_dir()
-        after += [to] if sure else [here, to]
+        # 読み方ごとに行き先が違えば、そのすべてを候補にする（後のコマンドをどの行き先でも判定する）
+        split = ends if len(ends) > 1 else []
+        after += [to] if sure else [*split, here, to]
         if operands and _climbs_from_link(operands[0], here):
             after += [here, None]
     return _settled(heres, after, conditional)
@@ -494,7 +498,7 @@ def _with_inner(
         inner_privileged, inner, inner_args = _unwrap(words, moves=moves)
         # -execdir と -okdir は、見つけたファイルのディレクトリで動く
         starts: list[_Place] = [None] if action in _DIR_ACTIONS else bases
-        inner_bases = list(dict.fromkeys(_moved(base, moves) for base in starts))
+        inner_bases = list(dict.fromkeys(to for base in starts for to in _moved(base, moves)))
         yield from _with_inner(
             privileged or inner_privileged,
             inner,
@@ -512,10 +516,17 @@ def script_places(name: str, bases: list[_Place]) -> list[_Place]:
     return [None] if name == "alias" else bases
 
 
-def _moved(base: _Place, moves: list[str]) -> _Place:
+def _moved(base: _Place, moves: list[str]) -> list[_Place]:
+    """``env -C`` などの移動を順にたどった後の場所の候補。"""
+    # 読み方ごとに行き先が違えば、そのすべてと、決められない場所を候補にする
+    places: list[_Place] = [base]
     for move in moves:
-        base = _destination(move, base)
-    return base
+        after: list[_Place] = []
+        for place in places:
+            ends = _destinations(move, place)
+            after += ends if len(ends) == 1 else [*ends, None]
+        places = _settled([], after, False)
+    return places
 
 
 def _scripts(name: str, args: list[str], inputs: list[str]) -> list[str]:
@@ -1036,26 +1047,33 @@ def _find_parts(args: list[str]) -> _FindParts:
     return _FindParts(follow, depth, roots, args[i:])
 
 
-def _cd(operands: list[str], here: _Place, cdpath: bool) -> _Place:
-    """cd の行き先（bash 3.2 は最初の引数へ移る）。決められなければ None。"""
+def _cd(operands: list[str], here: _Place, cdpath: bool) -> list[_Place]:
+    """cd の行き先の候補（bash 3.2 は最初の引数へ移る）。決められなければ [None]。"""
     if not operands:
-        return Path(os.path.expanduser("~")).resolve()
+        return [Path(os.path.expanduser("~")).resolve()]
     raw = operands[0]
     if not raw:
-        return here
+        return [here]
     # cd - は前の場所へ戻る。CDPATH は / ./ ../ で始まらない相対の行き先を先に探す
     beside = raw.startswith(("/", "./", "../", "~")) or raw in (".", "..")
     if raw == "-" or (cdpath and not (beside or windows_anchored(raw))):
-        return None
-    return _destination(raw, here)
+        return [None]
+    return _destinations(raw, here)
 
 
 def _destination(raw: str, here: _Place) -> _Place:
     """移り先の絶対パス。分からない場所からの相対・変数・決まらないグロブなら None。"""
     # 読み方ごとの行き先が 1 つにそろわなければ、決められない
+    ends = _destinations(raw, here)
+    return ends[0] if len(ends) == 1 else None
+
+
+def _destinations(raw: str, here: _Place) -> list[_Place]:
+    """シェルの読み方ごとの移り先（読み方の順。重なりは除く）。読めなければ [None]。"""
     reads = _as_read(raw, here)
-    ends = set() if reads is None else {_end(text, place) for text, place in reads}
-    return ends.pop() if len(ends) == 1 else None
+    if reads is None:
+        return [None]
+    return list(dict.fromkeys(_end(text, place) for text, place in reads))
 
 
 def _end(raw: str, here: _Place) -> _Place:

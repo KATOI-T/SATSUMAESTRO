@@ -202,19 +202,20 @@ def shell_readings(
 
 def _shell_views(here: str, roots: Sequence[str], temp: str | None) -> list[tuple[list[str], int]]:
     """``here`` をシェルが呼び得る名前の列と、その置き場所の深さ（ドライブ・根・``/tmp``）。"""
-    # どの呼び方になるかは、そこへの移り方で決まるので、当たる物をすべて返す
+    # どの呼び方になるかは、そこへの移り方で決まるので、当たる物をすべて返す。順は、Git Bash が
+    # 自分で場所に付ける名前の順（/tmp、根、ドライブ）。先の読み方が、断る理由に出る
     spot = PureWindowsPath(here)
     views: list[tuple[list[str], int]] = []
-    drive = spot.drive
-    if len(drive) == 2 and drive[0].isalpha() and drive[1] == ":":
-        views.append(([drive[0].lower(), *spot.parts[1:]], 1))
+    below = None if not temp else _below(spot, PureWindowsPath(temp))
+    if below is not None:
+        views.append((["tmp", *below], 1))
     for root in roots:
         below = _below(spot, PureWindowsPath(root))
         if below is not None:
             views.append((below, 0))
-    below = None if not temp else _below(spot, PureWindowsPath(temp))
-    if below is not None:
-        views.append((["tmp", *below], 1))
+    drive = spot.drive
+    if len(drive) == 2 and drive[0].isalpha() and drive[1] == ":":
+        views.append(([drive[0].lower(), *spot.parts[1:]], 1))
     return views
 
 

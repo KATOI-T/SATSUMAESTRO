@@ -255,7 +255,7 @@ def _paths_and_place(
         # 呼んだ関数の本体は、呼んだ所のシェルで動く（同じ名前の組み込みは動かない）
         body = known.called(start)
         own, own_args = _in_shell(start) if body is None else ("", [])
-        bases = list(dict.fromkeys(_moved(here, moves) for here in heres))
+        bases = list(dict.fromkeys(to for here in heres for to in _moved(here, moves)))
         moved_to = None
         for script in _scripts(inner, inner_args, here_strings):
             end = read(script, script_places(inner, bases))

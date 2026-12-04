@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import subprocess
 import sys
-from pathlib import Path
+from collections.abc import Sequence
+from pathlib import Path, PureWindowsPath
 
 import pytest
 
@@ -27,7 +28,7 @@ windows_only = pytest.mark.skipif(sys.platform != "win32", reason="Windows の�
 
 @pytest.fixture
 def ws(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Windows と見せた作業場所。``/`` は ``git``、``/tmp`` は ``temp``、``/m`` は親に写す。"""
+    """Windows と見せた作業場所。``/`` は ``git``、``/tmp`` は ``temp``、``/m``（M:）は親に写す。"""
     monkeypatch.setattr(shell_mod, "current_host", lambda: WINDOWS)
     monkeypatch.setattr(paths_mod, "current_host", lambda: WINDOWS)
     top = tmp_path.resolve()
@@ -48,9 +49,32 @@ def ws(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         base = places.get(parts[0]) if parts else None
         return str(Path(git, *parts) if base is None else Path(base, *parts[1:]))
 
+    def on_drive(place: str | None) -> str | None:
+        # 本物の Windows のパスには必ずドライブ名がある。top の下を M:\ の下と見せる
+        if place is None or not Path(place).is_relative_to(top):
+            return place
+        return str(PureWindowsPath("M:\\", *Path(place).relative_to(top).parts))
+
+    def readings(
+        word: str,
+        *,
+        here: str,
+        roots: Sequence[str] = (),
+        temp: str | None = None,
+        host: Host | None = None,
+    ) -> list[str]:
+        return shell_readings(
+            word,
+            here=on_drive(here) or here,
+            roots=[on_drive(r) or r for r in roots],
+            temp=on_drive(temp),
+            host=host,
+        )
+
     monkeypatch.setattr(deletion_guard, "host_path", host_path)
     monkeypatch.setattr(deletion_guard, "shell_root", lambda: str(git))
     monkeypatch.setattr(deletion_guard, "shell_temp", lambda: str(temp))
+    monkeypatch.setattr(deletion_guard, "shell_readings", readings)
     return root
 
 
@@ -126,19 +150,19 @@ def test_a_word_that_climbs_above_its_drive_is_read_from_the_shell_root(
 @pytest.mark.parametrize(
     ("here", "word", "reads"),
     [
-        # シェルの根の下は、/usr の形でもドライブの形でも呼ばれ得る
-        (GIT, "../x", ["../x", "/../x"]),
-        (GIT + "\\usr", "../../x", ["../../x", "/usr/../../x"]),
+        # シェルの根の下は、/usr の形でもドライブの形でも呼ばれ得る（シェルの付ける名前が先）
+        (GIT, "../x", ["/../x", "../x"]),
+        (GIT + "\\usr", "../../x", ["/usr/../../x", "../../x"]),
         (GIT + "\\usr", "../x", ["../x"]),
-        ("c:\\program files\\git\\usr", "../../x", ["../../x", "/usr/../../x"]),
+        ("c:\\program files\\git\\usr", "../../x", ["/usr/../../x", "../../x"]),
         # /tmp の下も同じ
-        (TEMP, "../x", ["../x", "/tmp/../x"]),
-        (TEMP + "\\a", "../../x", ["../../x", "/tmp/a/../../x"]),
+        (TEMP, "../x", ["/tmp/../x", "../x"]),
+        (TEMP + "\\a", "../../x", ["/tmp/a/../../x", "../../x"]),
         (TEMP + "\\a", "../x", ["../x"]),
         (
             TEMP + "\\a",
             "../../../../../../../x",
-            ["/c/Users/me/AppData/Local/Temp/a/" + "../" * 7 + "x", "/tmp/a/" + "../" * 7 + "x"],
+            ["/tmp/a/" + "../" * 7 + "x", "/c/Users/me/AppData/Local/Temp/a/" + "../" * 7 + "x"],
         ),
         # ドライブの無い場所（別の機械の共有）は、書かれたまま
         ("\\\\server\\share\\x", "../../../y", ["../../../y"]),
@@ -261,7 +285,7 @@ def test_a_place_called_in_two_ways_is_judged_in_both(
     here.mkdir(parents=True)
     monkeypatch.setattr(deletion_guard, "shell_temp", lambda: str(git / "var" / "t"))
     assert deletion_guard._as_read("../x", here) == [("../x", here)]
-    assert deletion_guard._as_read("../../x", here) == [("../../x", here), ("/tmp/a/../../x", here)]
+    assert deletion_guard._as_read("../../x", here) == [("/tmp/a/../../x", here), ("../../x", here)]
     # 削除は、どちらの読み方でも判定する（/tmp/a/../../usr は根の直下の usr）
     assert check_bash("cd /var/t/a && rm -rf ../../x/y", ws) is None
     assert _prohibited(check_bash("cd /var/t/a && rm -rf ../../usr", ws))
@@ -269,11 +293,17 @@ def test_a_place_called_in_two_ways_is_judged_in_both(
     assert _prohibited(check_bash("cd /var/t/a && find ../../m/ws -delete", ws))
     assert _write("cd /var/t/a && cp x ../../m/ws/b", ws) is None
     assert _write("cd /var/t/a && cp x ../../m/ws/.satsuma/policy.md", ws) is not None
-    # cd の行き先は、読み方ごとの先がそろうときだけ決める
+    # cd の行き先は、読み方ごとの先がそろうときだけ 1 つに決める
     assert deletion_guard._destination("../x", here) == git / "var" / "t" / "x"
     assert deletion_guard._destination("../../x", here) is None
-    assert deletion_guard._destination("../../../../m/ws", here) == ws
+    assert deletion_guard._destinations("../../x", here) == [git / "x", git / "var" / "x"]
+    # そろわなければ、どの行き先でも後のコマンドを判定する（/m/ws は作業場所。M:\m\ws は別の場所）
+    ends = deletion_guard._destinations("../../../../m/ws", here)
+    assert ends == [ws, ws.parent / "m" / "ws"]
     assert _prohibited(check_bash("cd /var/t/a && cd ../../../../m && rm -rf ws", ws))
+    assert check_bash("cd /var/t/a && cd ../../../../m && rm -rf ws/build", ws) is None
+    assert _write("cd /var/t/a && cd ../../../../m/ws && cp x .satsuma/policy.md", ws) is not None
+    assert _write("cd /var/t/a && cd ../../../../m/ws && cp x b", ws) is None
 
 
 def test_a_tool_path_keeps_the_reading_of_the_os(ws: Path) -> None:
@@ -333,3 +363,21 @@ def test_a_climb_above_the_drive_reaches_the_guards(tmp_path: Path) -> None:
     assert check_bash(f"rm -rf '{here}/build'", root) is None
     assert _write(f"cp x '{here}/.satsuma/policy.md'", root) is not None
     assert _write(f"cp x '{here}/b'", root) is None
+
+
+@windows_only
+@pytest.mark.parametrize("start", ["/tmp", "/"])
+def test_a_cd_that_climbs_out_of_a_mount_reaches_the_guards(tmp_path: Path, start: str) -> None:
+    # /tmp や / からの .. を、Git Bash は / と読み、Windows はドライブの上の親と読む。
+    # 行き先が食い違っても、後のコマンドはどちらの行き先でも判定する
+    root = tmp_path.resolve() / "ws"
+    (root / ".satsuma").mkdir(parents=True)
+    (root / "build").mkdir()
+    above = root.parent.as_posix()
+    climb = "../" + above[0].lower() + above[2:]
+    reason = check_bash(f"cd {start} && cd '{climb}' && rm -rf ws", root)
+    assert _prohibited(reason) and str(root) in str(reason)
+    assert _prohibited(check_bash(f"cd {start} && cd '{climb}/ws' && rm -rf .satsuma", root))
+    assert check_bash(f"cd {start} && cd '{climb}' && rm -rf ws/build", root) is None
+    assert _write(f"cd {start} && cd '{climb}/ws' && cp x .satsuma/policy.md", root) is not None
+    assert _write(f"cd {start} && cd '{climb}/ws' && cp x b", root) is None
