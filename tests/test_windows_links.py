@@ -41,9 +41,9 @@ def ws(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         # 本物の Windows では、写した後のパスは / で始まらない（もう一度は写さない）
         if not word.startswith("/") or word.startswith(str(top)):
             return word
-        if word == "/m" or word.startswith("/m/"):
-            return str(top) + word[2:]
-        return str(git) + word.rstrip("/")
+        # 本物と同じに、.. と / の別名（/proc/cygdrive など）を畳んでから写す
+        parts = paths_mod._msys_parts(word)
+        return str(Path(top, *parts[1:]) if parts[:1] == ["m"] else Path(git, *parts))
 
     monkeypatch.setattr(deletion_guard, "host_path", host_path)
     monkeypatch.setattr(deletion_guard, "shell_root", lambda: str(git))

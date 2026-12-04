@@ -89,7 +89,8 @@ def msys_to_windows(word: str, *, root: str | None, temp: str | None) -> str:
     rest = _msys_parts(word)
     if rest and len(rest[0]) == 1 and rest[0].isalpha():
         return ntpath.join(f"{rest[0].upper()}:\\", *rest[1:])
-    if rest and rest[0] == "tmp" and temp:
+    # /tmp のマウントは名前の大小を区別しない（/TMP も temp）。/bin は区別する
+    if rest and rest[0].lower() == "tmp" and temp:
         return ntpath.join(temp, *rest[1:])
     if not root:
         return word
@@ -184,17 +185,16 @@ def shell_readings(
     host: Host | None = None,
 ) -> list[str]:
     """``here`` での相対の ``word`` を Git Bash が読み得る書き方（そのままか、根からの形）。"""
-    # Git Bash は .. を自分の名前空間で畳む（/c/.. は /、/ の上は /）。Windows の規則と答えが
-    # 違うのは、場所の置き場所（ドライブ・シェルの根・/tmp）の外へ上がるときだけ
+    # Git Bash は .. を自分の名前空間で畳む（/c/.. は /、/ の上は /）。根のすぐ下の名前は、相対で
+    # 通ってもマウントと読む（根での c/x は C:\x、tmp/x は temp の x）。Windows の規則と答えが
+    # 違い得るのは、場所の置き場所（ドライブ・シェルの根・/tmp）の外へ上がるときと、根を通るとき
     if not (host or current_host()).is_windows:
         return [word]
     if word.startswith(("/", "~")) or "$" in word or "\\" in word or ntpath.splitdrive(word)[0]:
         return [word]
     names = [name for name in word.split("/") if name not in ("", ".")]
-    if ".." not in names:
-        return [word]
     readings = [
-        "/" + "/".join([*parts, *names]) if _climbs_out(parts, names, floor) else word
+        "/" + "/".join([*parts, *names]) if _leaves_its_mount(parts, names, floor) else word
         for parts, floor in _shell_views(here, roots, temp)
     ]
     return list(dict.fromkeys(readings)) or [word]
@@ -226,11 +226,15 @@ def _below(spot: PureWindowsPath, top: PureWindowsPath) -> list[str] | None:
     return None
 
 
-def _climbs_out(parts: list[str], names: list[str], floor: int) -> bool:
-    """``parts`` から ``names`` をたどると、深さ ``floor`` の置き場所より上へ出るか。"""
+def _leaves_its_mount(parts: list[str], names: list[str], floor: int) -> bool:
+    """``parts`` から ``names`` をたどると、深さ ``floor`` の置き場所の上へ出るか、根を通るか。"""
+    # 根（深さ 0）から下りる名前は、どれがマウントかを決めずに、根からの書き方にして読ませる
+    # （/c・/tmp・/bin を写すのは msys_to_windows）。深さ 0 に居るのは、置き場所が根のときだけ
     depth = len(parts)
     for name in names:
         if name != "..":
+            if depth == 0:
+                return True
             depth += 1
         elif depth <= floor:
             return True

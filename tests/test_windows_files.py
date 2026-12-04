@@ -71,7 +71,9 @@ def _ctx(root: Path) -> ToolContext:
         ("/q/x", r"Q:\x"),  # 無いドライブも 1 文字ならドライブ
         ("/tmp", TEMP),
         ("/tmp/x", TEMP + r"\x"),
+        ("/TMP/x", TEMP + r"\x"),  # /tmp のマウントは名前の大小を区別しない
         ("/bin/ls", GIT + r"\usr\bin\ls"),  # /bin は /usr/bin のマウント
+        ("/BIN/ls", GIT + r"\BIN\ls"),  # /bin のマウントは区別する（Git の入れ先の bin）
         ("/usr/bin/ls", GIT + r"\usr\bin\ls"),
         ("/etc/x", GIT + r"\etc\x"),
         ("/", GIT),

@@ -247,7 +247,8 @@ _MAX_LINKS = 8
 def _as_read(raw: str, here: _Place, depth: int = 0) -> list[tuple[str, _Place]] | None:
     """シェルが ``raw`` を読み得る（書き方, 場所）の一覧。行き先を読めなければ None。"""
     # POSIX は書かれたまま。Windows の Git Bash は、/proc/self/cwd/x をその場所からの x と読み、
-    # 相対の .. を自分の名前空間で畳む（置き場所の外へ上がる書き方は、根からの書き方に直す）
+    # 相対の .. を自分の名前空間で畳む（置き場所の外へ上がる書き方と、シェルの根を通る書き方は、
+    # 根からの書き方に直す）
     roots = [str(root) for root in _shell_roots()]
     spot = None if here is None else str(here)
     texts = [raw]
