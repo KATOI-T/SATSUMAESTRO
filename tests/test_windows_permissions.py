@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import sys
 from pathlib import Path
+from shlex import quote
 
 import pytest
 
@@ -67,6 +68,11 @@ def msys(ws: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 def _prohibited(reason: str | None) -> bool:
     return reason is not None and reason.startswith(PROHIBITED_DELETION_PREFIX)
+
+
+def _rm(path: str) -> str:
+    """``path`` を消す bash の文（空白のあるパスも 1 語になるように引用する）。"""
+    return f"rm -rf {quote(path)}"
 
 
 # ── コマンドの名前 ──
@@ -244,13 +250,13 @@ def test_the_place_the_shell_reads_as_its_root_is_not_deleted(
     (git / "usr" / "bin").mkdir(parents=True)
     # bash の文に書くので / 区切りにする（引用しない \ は bash が外す）
     written = git.as_posix()
-    for command in (f"rm -rf {written}", f"rm -rf {written}/usr"):
+    for command in (_rm(written), _rm(f"{written}/usr")):
         assert check_bash(command, ws) is None, command
     monkeypatch.setattr(deletion_guard, "shell_root", lambda: str(git))
-    for command in (f"rm -rf {written}", f"rm -rf {written}/usr"):
+    for command in (_rm(written), _rm(f"{written}/usr")):
         reason = check_bash(command, ws)
         assert _prohibited(reason) and "filesystem root" in str(reason), command
-    assert check_bash(f"rm -rf {written}/usr/bin", ws) is None
+    assert check_bash(_rm(f"{written}/usr/bin"), ws) is None
 
 
 def test_a_linked_shell_root_is_also_compared_by_where_it_points(
@@ -262,7 +268,7 @@ def test_a_linked_shell_root_is_also_compared_by_where_it_points(
     link = ws.parent / "current"
     link.symlink_to(real, target_is_directory=True)
     monkeypatch.setattr(deletion_guard, "shell_root", lambda: str(link))
-    for command in (f"rm -rf {link.as_posix()}/usr", f"rm -rf {real.as_posix()}/usr"):
+    for command in (_rm(f"{link.as_posix()}/usr"), _rm(f"{real.as_posix()}/usr")):
         assert _prohibited(check_bash(command, ws)), command
 
 
@@ -274,11 +280,11 @@ def test_windows_system_locations_are_not_deleted(
     (ws.parent / "other").mkdir()
     monkeypatch.setattr(deletion_guard, "effective_uid", lambda: None)
     monkeypatch.setattr(deletion_guard, "windows_system_dirs", lambda: [str(system)])
-    reason = check_bash(f"rm -rf {system.as_posix()}/System32", ws)
+    reason = check_bash(_rm(f"{system.as_posix()}/System32"), ws)
     assert _prohibited(reason) and "Windows system location" in str(reason)
-    assert check_bash(f"rm -rf {ws.parent.as_posix()}/other", ws) is None
+    assert check_bash(_rm(f"{ws.parent.as_posix()}/other"), ws) is None
     # 無い物は消せないので、断らない
-    assert check_bash(f"rm -rf {system.as_posix()}/missing", ws) is None
+    assert check_bash(_rm(f"{system.as_posix()}/missing"), ws) is None
 
 
 def test_windows_system_dirs_follow_the_environment() -> None:
@@ -376,8 +382,8 @@ def test_deleting_under_windows_system_dirs_is_prohibited(tmp_path: Path) -> Non
     # Windows を入れた場所は機械ごとに違うので、環境から読む（ふつうは C:\Windows）
     drivers = Path(windows_system_dirs()[0]) / "System32" / "drivers"
     assert drivers.is_dir()
-    for written in (_msys(drivers), drivers.as_posix(), f"'{drivers}'"):
-        reason = check_bash(f"rm -rf {written}", tmp_path)
+    for written in (_msys(drivers), drivers.as_posix(), str(drivers)):
+        reason = check_bash(_rm(written), tmp_path)
         assert _prohibited(reason) and "Windows system location" in str(reason), written
 
 
@@ -398,14 +404,14 @@ def test_git_bash_paths_reach_the_guards(tmp_path: Path) -> None:
     (root / "build").mkdir()
     shell = _msys(root)
     for command in (
-        f"rm -rf {shell}",
-        f"rm -rf {shell}/..",
-        f"RM.exe -rf {shell}/.satsuma",
-        f"cd {shell}/.. && rm -rf ws",
-        f"find {shell} -delete",
+        _rm(shell),
+        _rm(f"{shell}/.."),
+        f"RM.exe -rf {quote(shell + '/.satsuma')}",
+        f"cd {quote(shell + '/..')} && rm -rf ws",
+        f"find {quote(shell)} -delete",
     ):
         assert _prohibited(check_bash(command, root)), command
-    assert check_bash(f"rm -rf {shell}/build", root) is None
-    written = f"cp a {shell}/.satsuma/policy.md"
+    assert check_bash(_rm(f"{shell}/build"), root) is None
+    written = f"cp a {quote(shell + '/.satsuma/policy.md')}"
     assert state_write_guard.check_bash(written, root) is not None
     assert state_write_guard.check_tool("write_file", f"{shell}/.satsuma/x", root) is not None

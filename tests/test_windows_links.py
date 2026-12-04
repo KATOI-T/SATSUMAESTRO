@@ -5,6 +5,7 @@ from __future__ import annotations
 import subprocess
 import sys
 from pathlib import Path
+from shlex import quote
 
 import pytest
 
@@ -510,6 +511,6 @@ def test_a_relative_word_from_the_git_bash_root_is_read_through_the_link(tmp_pat
     (root / ".satsuma").mkdir(parents=True)
     written = root.as_posix()
     drive = f"proc/cygdrive/{written[0].lower()}{written[2:]}"
-    assert _prohibited(check_bash(f"cd / && rm -rf {drive}", root))
-    assert _write(f"cd / && cp x {drive}/.satsuma/policy.md", root) is not None
+    assert _prohibited(check_bash(f"cd / && rm -rf {quote(drive)}", root))
+    assert _write(f"cd / && cp x {quote(drive + '/.satsuma/policy.md')}", root) is not None
     assert _unread(check_bash("cd / && rm -rf proc/1234/cwd/..", root))

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import errno
+import ntpath
 import os
 import stat
 import sys
@@ -293,18 +294,26 @@ def touched(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         monkeypatch.setattr(module, "current_host", lambda: WINDOWS)
     seen: list[str] = []
 
-    def watch(name: str) -> None:
-        real = getattr(os, name)
+    def watch(module: object, name: str) -> None:
+        real = getattr(module, name, None)
+        if real is None:
+            return
 
         def call(path: object, *args: object, **kwargs: object) -> object:
             if "evilhost" in str(path):
+                # 控えるだけで OS には渡さない（渡すと、その名前のサーバを探しに行く）
                 seen.append(f"{name}({path})")
+                raise OSError(f"{name} reached another share: {path}")
             return real(path, *args, **kwargs)
 
-        monkeypatch.setattr(os, name, call)
+        monkeypatch.setattr(module, name, call)
 
     for name in ("stat", "lstat", "scandir", "listdir", "readlink", "access"):
-        watch(name)
+        watch(os, name)
+    # Windows の Python は、パスの解決と種類の確かめを os.stat を通さずに行う
+    for name in ("realpath", "exists", "lexists", "isdir", "isfile", "islink", "isjunction"):
+        watch(os.path, name)
+    watch(ntpath, "_getfinalpathname")
     return seen
 
 
