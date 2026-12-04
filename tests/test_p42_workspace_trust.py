@@ -193,3 +193,21 @@ def test_the_home_state_directory_is_not_a_workspace_root(
 
     (proj / ".satsuma").mkdir()
     assert find_workspace_root(proj) == proj.resolve()
+
+
+@pytest.mark.parametrize("config_home", [None, "elsewhere"])
+def test_a_linked_home_state_directory_is_not_a_workspace_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, config_home: str | None
+) -> None:
+    # ~/.satsuma がリンク（dotfiles の置き場など）でも、ホームを作業場所の根にしない
+    (tmp_path / ".satsuma.json").write_text("{}", encoding="utf-8")
+    home = tmp_path / "home"
+    (home / "dotfiles" / "satsuma").mkdir(parents=True)
+    (home / ".satsuma").symlink_to(home / "dotfiles" / "satsuma", target_is_directory=True)
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(home))
+    if config_home is not None:
+        monkeypatch.setenv("SATSUMA_CONFIG_HOME", str(tmp_path / config_home))
+    proj = home / "proj"
+    proj.mkdir()
+    assert find_workspace_root(proj) == tmp_path.resolve()

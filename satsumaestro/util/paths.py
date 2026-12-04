@@ -79,7 +79,8 @@ def find_workspace_root(start: Path) -> Path:
         config_homes.add(_resolved(home / AGENT_DIRNAME))
     for parent in (start, *start.parents):
         state_dir = parent / AGENT_DIRNAME
-        if (state_dir.is_dir() and state_dir not in config_homes) or (
+        # リンクの .satsuma（dotfiles の置き場など）は、指す先で比べる
+        if (state_dir.is_dir() and _resolved(state_dir) not in config_homes) or (
             parent / f"{AGENT_DIRNAME}.json"
         ).is_file():
             return parent

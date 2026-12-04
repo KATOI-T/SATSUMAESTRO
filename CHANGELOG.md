@@ -27,10 +27,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   old permission bits are copied to it. Before, the temporary file was `.<name>.tmp`: a file already
   there was written over and moved onto the file being written, and a settings file with mode `0600`
   became `0644`.
-- A bash command that reads a secret file is treated as one even when another word in it names a
-  path outside the workspace: the confirmation card carries the "secret file" warning, and
-  `permission.secret_access: deny` refuses the command. Before, a command such as
-  `cat ../notes .env` was confirmed as an ordinary command.
+- A bash command that reads a secret file is treated as one even when the path check refuses
+  another word in it, such as a path outside the workspace: the confirmation card carries the
+  "secret file" warning, and `permission.secret_access: deny` refuses the command. Before, a command
+  such as `cat ../notes .env` was confirmed as an ordinary command. A command that needs
+  confirmation for another reason, such as a program given by its path (`/bin/cat .env`) or a
+  command that is not read-only, is still confirmed as an ordinary command.
 - A `.satsuma` directory left in the home directory no longer makes the home directory the workspace
   root when `SATSUMA_CONFIG_HOME` points somewhere else. Before, in a directory under home that is
   not in a git repository, the instruction files of the home directory were read as the project's.
