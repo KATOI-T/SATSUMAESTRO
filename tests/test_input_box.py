@@ -7,6 +7,7 @@ import io
 import re
 import signal
 import sys
+from collections.abc import Callable
 from typing import Any
 
 import pytest
@@ -49,6 +50,24 @@ async def _read(keys: str, **kw: Any) -> str:
         box = _box(inp, **kw)
         inp.send_text(keys)
         return await box.prompt_async()
+
+
+async def _until(check: Callable[[], object]) -> None:
+    for _ in range(500):
+        if check():
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("timed out")
+
+
+async def _opened(box: InputBox) -> asyncio.Task[str]:
+    """入力欄を開き、描き終えるまで待つ。"""
+    # 履歴は、開くたびに最初の描画で読み直す。Windows は、その前に届いていたキーを先に処理する
+    # ので、履歴を使うキー（↑・Ctrl+R）は、人が打つときと同じに描き終えてから送る
+    drawn = box.app.render_counter
+    answer = asyncio.create_task(box.prompt_async())
+    await _until(lambda: box.app.render_counter > drawn)
+    return answer
 
 
 async def test_enter_submits() -> None:
@@ -152,8 +171,9 @@ async def test_ctrl_c_while_searching_leaves_the_next_box_editable() -> None:
         # 検索の欄に残ると Enter が送信にならない
         inp.send_text("next\r")
         assert await asyncio.wait_for(box.prompt_async(), 5) == "next"
+        answer = await _opened(box)
         inp.send_text("\x12first\r\r")
-        assert await asyncio.wait_for(box.prompt_async(), 5) == "first request"
+        assert await asyncio.wait_for(answer, 5) == "first request"
 
 
 async def test_ctrl_d_on_empty_input_ends() -> None:
@@ -183,8 +203,9 @@ async def test_up_arrow_recalls_the_previous_input() -> None:
         box = _box(inp)
         inp.send_text("first request\r")
         assert await box.prompt_async() == "first request"
+        answer = await _opened(box)
         inp.send_text("\x1b[A\r")
-        assert await box.prompt_async() == "first request"
+        assert await asyncio.wait_for(answer, 5) == "first request"
 
 
 async def test_ctrl_r_searches_the_history_and_enter_accepts_the_match() -> None:
@@ -194,8 +215,9 @@ async def test_ctrl_r_searches_the_history_and_enter_accepts_the_match() -> None
             inp.send_text(line + "\r")
             assert await box.prompt_async() == line
         # Ctrl+R で「first」を探し、Enter で検索を確定（送信しない）→ もう一度 Enter で送信。
+        answer = await _opened(box)
         inp.send_text("\x12first\r\r")
-        assert await box.prompt_async() == "first request"
+        assert await asyncio.wait_for(answer, 5) == "first request"
 
 
 async def test_submitted_text_is_echoed_with_a_marker() -> None:
