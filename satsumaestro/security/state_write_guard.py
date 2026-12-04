@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import shlex
 from collections.abc import Iterable
-from pathlib import Path
+from pathlib import Path, PurePath
 
 from satsumaestro.osdep.paths import foreign_share
 from satsumaestro.security import command_words
@@ -25,6 +25,7 @@ from satsumaestro.security.deletion_guard import (
     _in_agent_state,
     _in_shell,
     _located_commands,
+    _may_name,
     _moved,
     _named_state_dirs,
     _Place,
@@ -135,7 +136,11 @@ def config_file_tool(name: str, path: str, cwd: Path) -> Path | None:
 def config_file_bash(command: str, cwd: Path) -> Path | None:
     """bash がエージェントの設定ファイルを書き換え得るなら、そのパス。"""
     workspace = cwd.resolve()
-    touched = [t for t in _mentioned_paths(command, workspace) if is_config_file(t, workspace)]
+    paths, unplaced = _mentions(command, workspace, True)
+    placed = paths + _named_state_dirs(unplaced, workspace)
+    touched = [t for t in placed if is_config_file(t, workspace)]
+    # 場所の決まらない語（行き先の読めないリンクの先など）は、どこにも当てはめず、書かれた名前で見る
+    touched += [Path(raw) for raw in unplaced if _names_config_file(raw)]
     if not touched or _read_only(command, workspace):
         return None
     return touched[0]
@@ -148,6 +153,12 @@ def is_config_file(target: Path, workspace: Path) -> bool:
     if not foreign_share(target, workspace):
         names.add(target.resolve().name.lower())
     return bool(names & AGENT_CONFIG_FILES)
+
+
+def _names_config_file(raw: str) -> bool:
+    """場所の決まらない語 ``raw`` の最後の名前（グロブでもよい）が、設定ファイルを指し得るか。"""
+    leaf = PurePath(raw).name
+    return any(_may_name(leaf, name) for name in AGENT_CONFIG_FILES)
 
 
 def _reason(target: Path) -> str:
@@ -178,12 +189,17 @@ def _find_writes_state(command: str, workspace: Path) -> Path | None:
 
 def _mentioned_paths(command: str, workspace: Path, *, find_patterns: bool = True) -> list[Path]:
     """コマンドに出てくるパスらしい語（引数・リダイレクト先・``of=`` の右辺）を絶対パスにする。"""
+    paths, unplaced = _mentions(command, workspace, find_patterns)
+    return paths + _named_state_dirs(unplaced, workspace)
+
+
+def _mentions(command: str, workspace: Path, find_patterns: bool) -> tuple[list[Path], list[str]]:
+    """パスらしい語の絶対パスと、場所の決まらない語（書かれたまま）。"""
     unplaced: list[str] = []
     tokens = command_words.tokenize(command, complete_lines=True)
     if tokens is None:
-        return []
-    paths = _paths_and_place(tokens, [workspace], find_patterns, 0, unplaced)[0]
-    return paths + _named_state_dirs(unplaced, workspace)
+        return [], []
+    return _paths_and_place(tokens, [workspace], find_patterns, 0, unplaced)[0], unplaced
 
 
 def _paths_and_place(

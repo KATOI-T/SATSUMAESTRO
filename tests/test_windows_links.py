@@ -436,6 +436,38 @@ def test_other_writes_that_name_a_link_still_pass(ws: Path, command: str) -> Non
     assert _write(command, ws) is None, command
 
 
+@pytest.mark.parametrize(
+    ("command", "shown"),
+    [
+        ("cp x /proc/1234/cwd/.env", ".env"),
+        ("echo A=1 > /proc/1234/cwd/sub/.ENV", "sub/.ENV"),
+        ("cp x /proc/1234/cwd/.satsuma.json", ".satsuma.json"),
+        ("cp x /proc/1234/cwd/.en?", ".en?"),
+        ("cp x /dev/fd/3/.env", "/dev/fd/3/.env"),
+    ],
+)
+def test_a_settings_file_behind_a_link_that_cannot_be_read_is_still_one(
+    ws: Path, command: str, shown: str
+) -> None:
+    # 行き先の分からないリンクの先は、どこにも当てはめず、書かれた名前で設定ファイルと見る
+    target = state_write_guard.config_file_bash(command, ws)
+    assert target is not None and target.as_posix() == shown, command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cp x /proc/1234/cwd/notes.txt",
+        "cp x /proc/1234/cwd/.env.d/notes.txt",
+        "cp x /dev/fd/3/env",
+        "cp x /proc/1234/cwd/*",
+        "cat /proc/1234/cwd/.env",
+    ],
+)
+def test_other_words_behind_such_a_link_are_not_settings_files(ws: Path, command: str) -> None:
+    assert state_write_guard.config_file_bash(command, ws) is None, command
+
+
 # ── Windows の実機 ──
 
 
