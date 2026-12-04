@@ -31,6 +31,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   path outside the workspace: the confirmation card carries the "secret file" warning, and
   `permission.secret_access: deny` refuses the command. Before, a command such as
   `cat ../notes .env` was confirmed as an ordinary command.
+- A `.satsuma` directory left in the home directory no longer makes the home directory the workspace
+  root when `SATSUMA_CONFIG_HOME` points somewhere else. Before, in a directory under home that is
+  not in a git repository, the instruction files of the home directory were read as the project's.
 
 ## [0.5.4] - 2026-11-30
 

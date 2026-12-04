@@ -174,3 +174,22 @@ def test_the_config_home_is_not_a_workspace_root(
 
     (tmp_path / "proj" / ".satsuma").mkdir()
     assert find_workspace_root(proj / ".satsuma") == proj.resolve()
+
+
+def test_the_home_state_directory_is_not_a_workspace_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 設定の置き場所を移しても、ホームに残った .satsuma でホームを作業場所の根にしない
+    # （上の .satsuma.json は、ホームを飛ばして辿った先の印。テストの置き場所の上を見に行かせない）
+    (tmp_path / ".satsuma.json").write_text("{}", encoding="utf-8")
+    home = tmp_path / "home"
+    (home / ".satsuma").mkdir(parents=True)
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(home))
+    monkeypatch.setenv("SATSUMA_CONFIG_HOME", str(tmp_path / "elsewhere"))
+    proj = home / "proj"
+    proj.mkdir()
+    assert find_workspace_root(proj) == tmp_path.resolve()
+
+    (proj / ".satsuma").mkdir()
+    assert find_workspace_root(proj) == proj.resolve()

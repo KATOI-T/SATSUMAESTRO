@@ -6,6 +6,7 @@ import ctypes
 import importlib
 import ntpath
 import os
+import posixpath
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import PureWindowsPath
@@ -148,7 +149,7 @@ def command_name(word: str, host: Host | None = None) -> str:
     """コマンドの語のプログラム名（POSIX は basename のまま。Windows は ``\\`` でも切る）。"""
     host = host or current_host()
     if not host.is_windows:
-        return os.path.basename(word)
+        return posixpath.basename(word)
     return program_name(ntpath.basename(word), host)
 
 

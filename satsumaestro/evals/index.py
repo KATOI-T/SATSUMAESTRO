@@ -107,7 +107,7 @@ def scan_reports(root: Path, evals_dir: Path | None = None) -> tuple[list[IndexR
                 input_tokens=sum(r.usage.input_tokens for r in results),
                 output_tokens=sum(r.usage.output_tokens for r in results),
                 decision=report.comparison.decision if report.comparison is not None else "",
-                path=str(path.relative_to(root)),
+                path=path.relative_to(root).as_posix(),
             )
         )
     rows.sort(key=lambda r: r.started, reverse=True)
