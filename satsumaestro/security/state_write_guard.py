@@ -22,20 +22,22 @@ from satsumaestro.security.deletion_guard import (
     _expand,
     _find_actions,
     _find_reaches_state,
+    _Here,
     _in_agent_state,
     _in_shell,
     _located_commands,
     _may_name,
     _moved,
     _named_state_dirs,
-    _Place,
     _place,
     _runs_deleter,
     _scripts,
     _sets_cdpath,
     _settled,
     _unwrap,
+    _where,
     script_places,
+    start_places,
 )
 from satsumaestro.tools.mkdir_hint import pure_mkdir_targets
 from satsumaestro.util.paths import AGENT_DIRNAME
@@ -199,25 +201,26 @@ def _mentions(command: str, workspace: Path, find_patterns: bool) -> tuple[list[
     tokens = command_words.tokenize(command, complete_lines=True)
     if tokens is None:
         return [], []
-    return _paths_and_place(tokens, [workspace], find_patterns, 0, unplaced)[0], unplaced
+    starts = start_places(workspace)
+    return _paths_and_place(tokens, starts, find_patterns, 0, unplaced)[0], unplaced
 
 
 def _paths_and_place(
     tokens: list[command_words.Token],
-    starts: list[_Place],
+    starts: list[_Here],
     find_patterns: bool,
     depth: int,
     unplaced: list[str],
     *,
     functions: command_words.Functions | None = None,
     cdpath: bool = False,
-) -> tuple[list[Path], list[_Place]]:
+) -> tuple[list[Path], list[_Here]]:
     """コマンドに出てくるパスらしい語と、読み終えた場所の候補（cd と eval の中の cd をたどる）。"""
     # 場所の分からない所（find -execdir の中・cd - の後など）の相対のパスは、どこに届くかが
     # 決まらないので unplaced に足す（状態ディレクトリの名前を通るかを後で見る）
     cdpath = cdpath or _sets_cdpath(tokens)
     paths: list[Path] = []
-    places: dict[command_words.Scope | None, list[_Place]] = {None: starts}
+    places: dict[command_words.Scope | None, list[_Here]] = {None: starts}
     scope: command_words.Scope | None = None
     heres = starts
     words: list[str] = []
@@ -225,9 +228,9 @@ def _paths_and_place(
     here_strings: list[str] = []
     heredocs = 0
     # ヒアドキュメントの本文は改行の後に来るので、渡す先のコマンドとその場所を順に控えておく
-    owners: list[tuple[str, list[str], list[_Place], list[_Place]]] = []
+    owners: list[tuple[str, list[str], list[_Here], list[_Here]]] = []
 
-    def read(script: str | list[command_words.Token], bases: list[_Place]) -> list[_Place]:
+    def read(script: str | list[command_words.Token], bases: list[_Here]) -> list[_Here]:
         if depth >= command_words.MAX_DEPTH:
             limit = command_words.MAX_DEPTH
             raise command_words.CommandTooComplex(f"commands are nested more than {limit} deep")
@@ -249,7 +252,7 @@ def _paths_and_place(
         return ends
 
     def mention(written: str) -> None:
-        for here in heres:
+        for here in dict.fromkeys(map(_where, heres)):
             reads = _as_read(written, here)
             if reads is None:
                 # 行き先の読めないリンクを通る書き方は、通る名前だけを見る

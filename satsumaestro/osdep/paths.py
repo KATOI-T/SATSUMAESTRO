@@ -201,57 +201,59 @@ def shell_readings(
     return list(dict.fromkeys(readings)) or [word]
 
 
-def shell_cd_readings(
+def shell_names(
+    here: str, *, roots: Sequence[str] = (), temp: str | None = None, host: Host | None = None
+) -> list[str]:
+    """シェルが ``here`` を呼び得る名前（根からの形。リンクを通らない呼び方だけ）。"""
+    # POSIX はパスそのまま。Git Bash は、マウント（/tmp・/bin）・根・ドライブからの呼び方のどれか
+    if not (host or current_host()).is_windows:
+        return [here]
+    return ["/" + "/".join(parts) for parts, _ in _shell_views(here, roots, temp)]
+
+
+def shell_cd_names(
     word: str,
     *,
-    here: str | None,
+    names: Sequence[str],
     roots: Sequence[str] = (),
     temp: str | None = None,
     host: Host | None = None,
 ) -> list[str]:
-    """Git Bash の ``cd`` が、リンクの上の ``..`` を名前の上で畳んで移る行き先（根からの形）。"""
-    # cd は、今の場所の名前に word を継ぎ、.. を名前の上で畳んでから移る（/proc/cygdrive/.. は
-    # /proc）。ほかのコマンドはリンクの先から辿るので、word がリンクを .. で戻るときだけ行き先が
-    # 違う。前の cd がリンクを通って来たときの名前は、ここでは分からない（場所からは読めない）
-    if not (host or current_host()).is_windows:
+    """``names`` と呼ばれる場所での ``cd word`` の後に、シェルが自分の場所を呼ぶ名前。"""
+    # cd は、今の場所の名前に word を継ぎ、.. を名前の上で畳んでから移る（リンク l の中からの ..
+    # は l のある場所、/proc/cygdrive/.. は /proc）。ほかのコマンドと cd -P は、リンクの先から辿る。
+    # グロブの名前は、何に当たっても 1 つの名前なので、そのまま畳む。変数と ~ は読まない
+    windows = (host or current_host()).is_windows
+    text = word.replace("\\", "/") if windows else word
+    if "$" in text or text.startswith("~"):
         return []
-    if "$" in word or "\\" in word or word.startswith("~"):
-        return []
-    names = [name for name in word.split("/") if name not in ("", ".")]
-    if ".." not in names:
-        return []
-    starts: list[list[str]] = []
-    if word.startswith("/"):
+    parts = text.split("/")
+    if text.startswith("/"):
         # //server/share は別の機械の共有
-        if not word.startswith("//") or word.startswith("///"):
-            starts = [[]]
-    elif here and not ntpath.splitdrive(word)[0]:
-        starts = [parts for parts, _ in _shell_views(here, roots, temp)]
-    found = [_folded_over_a_link(start, names) for start in starts]
-    return list(dict.fromkeys("/" + "/".join(parts) for parts in found if parts is not None))
+        if windows and text.startswith("//") and not text.startswith("///"):
+            return []
+        starts: list[Sequence[str]] = [[]]
+    elif windows and ntpath.splitdrive(text)[0]:
+        # ドライブからの書き方は、その場所の呼び方のどれか（C:x は読まない）
+        if not text.startswith(":/", 1):
+            return []
+        spot = ntpath.join(text[:2] + "\\", *_folded([], parts[1:]))
+        return shell_names(spot, roots=roots, temp=temp, host=host)
+    else:
+        starts = [name.split("/") for name in names]
+    found = ["/" + "/".join(_folded(start, parts)) for start in starts]
+    return list(dict.fromkeys(found))
 
 
-def _folded_over_a_link(start: list[str], names: list[str]) -> list[str] | None:
-    """``start`` に ``names`` を継ぎ ``..`` を畳んだ名前の列（リンクを戻らなければ None）。"""
-    parts = list(start)
-    over = False
+def _folded(start: Sequence[str], names: Sequence[str]) -> list[str]:
+    """``start`` に ``names`` を継ぎ、``..`` を名前の上で畳んだ名前の列。"""
+    parts = [name for name in start if name]
     for name in names:
-        if name != "..":
+        if name == "..":
+            del parts[-1:]
+        elif name not in ("", "."):
             parts.append(name)
-            continue
-        over = over or _may_be_dir_link(parts)
-        del parts[-1:]
-    return parts if over else None
-
-
-def _may_be_dir_link(parts: list[str]) -> bool:
-    """``parts`` が、ディレクトリへのリンク（``/`` の別名・``cwd``・``/dev/fd``）であり得るか。"""
-    if len(parts) == 2 and _may_be(parts[0], "dev"):
-        return _may_be(parts[1], "fd")
-    if len(parts) not in (2, 3) or not _may_be(parts[0], "proc"):
-        return False
-    wanted = ("cygdrive",) if len(parts) == 2 else ("root", "cwd")
-    return any(_may_be(parts[-1], name) for name in wanted)
+    return parts
 
 
 def _shell_views(here: str, roots: Sequence[str], temp: str | None) -> list[tuple[list[str], int]]:

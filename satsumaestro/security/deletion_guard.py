@@ -15,8 +15,9 @@ from satsumaestro.osdep.host import effective_uid
 from satsumaestro.osdep.paths import (
     foreign_share,
     names_component,
-    shell_cd_readings,
+    shell_cd_names,
     shell_link,
+    shell_names,
     shell_readings,
     windows_anchored,
     windows_system_dirs,
@@ -51,6 +52,8 @@ _WRAPPERS = frozenset({"command", "builtin", "exec", "nice", "nohup", "time"})
 _IN_SHELL = frozenset({"command", "builtin", "time"})
 # 動かないかもしれない cd などの後に、シェルがいるかもしれない場所の数の上限
 _MAX_PLACES = 16
+# その場所をシェルが呼ぶ名前まで分けた候補の数の上限（場所ごとに、リンクを通る呼び方 3 つまでの分）
+_MAX_CALLED = 4 * _MAX_PLACES
 # 見つけたファイルのディレクトリで動かす find の動作
 _DIR_ACTIONS = frozenset({"-execdir", "-okdir"})
 _ENV_ESCAPES = {"f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v", "_": " "}
@@ -120,8 +123,19 @@ _FIND_F_PRIMARIES = frozenset(
 )
 
 
-# シェルがいる場所の候補。None はコマンドから決められない場所（find -execdir の中・cd - の後など）
+# コマンドが読まれる場所。None はコマンドから決められない場所（find -execdir の中・cd - の後など）
 _Place = Path | None
+
+
+class _Called(NamedTuple):
+    """リンクを通る名前で呼ばれている場所（cd は、この名前の上で ``..`` を畳む）。"""
+
+    place: Path
+    name: str
+
+
+# シェルがいる場所の候補。シェルの呼ぶ名前が、場所から読めるものと違うときだけ、名前を添える
+_Here = Path | _Called | None
 
 
 class _Deletion(NamedTuple):
@@ -308,17 +322,29 @@ def _climbs(raw: str) -> bool:
     return not raw.startswith(("/", "~", "$")) and ".." in Path(raw).parts
 
 
-_Located = Generator[tuple[bool, str, list[str], _Place], None, list[_Place]]
+_Located = Generator[tuple[bool, str, list[str], _Place], None, list[_Here]]
 
 
 def _located_commands(command: str, workspace: Path) -> _Located:
     """単純コマンドごとの (特権付きか, 名前, 引数, 基準の場所)。"""
-    return (yield from _located_script(command, [workspace], 0, False, None, False))
+    return (yield from _located_script(command, start_places(workspace), 0, False, None, False))
+
+
+def start_places(workspace: Path) -> list[_Here]:
+    """コマンドが始まる場所の候補。"""
+    # 環境の PWD がその場所を指していれば、シェルはその名前で呼ぶ（リンクを通る名前でも）
+    named = _called_ends([os.environ.get("PWD", "")], workspace, False)
+    return [workspace, *(end for end in named if end != workspace and _where(end) == workspace)]
+
+
+def _where(here: _Here) -> _Place:
+    """候補 ``here`` の場所（cd のほかのコマンドは、名前でなく場所から読む）。"""
+    return here.place if isinstance(here, _Called) else here
 
 
 def _located_script(
     script: str,
-    starts: list[_Place],
+    starts: list[_Here],
     depth: int,
     privileged: bool,
     functions: command_words.Functions | None,
@@ -333,7 +359,7 @@ def _located_script(
 
 def _located_tokens(
     tokens: list[command_words.Token],
-    starts: list[_Place],
+    starts: list[_Here],
     depth: int,
     privileged: bool,
     functions: command_words.Functions | None,
@@ -344,7 +370,7 @@ def _located_tokens(
     # 中の cd は外へ効かせない。動かないかもしれない移動の後は、前の場所も候補に残す
     # sh -c や find -exec・呼んだ関数の本体が動かすコマンドも、その後に続けて返す
     cdpath = cdpath or _sets_cdpath(tokens)
-    places: dict[command_words.Scope | None, list[_Place]] = {None: starts}
+    places: dict[command_words.Scope | None, list[_Here]] = {None: starts}
     for found in command_words.commands(tokens, functions=functions):
         heres = _place(places, found.scope)
         moves: list[str] = []
@@ -378,18 +404,23 @@ def _located_tokens(
     return places[None]
 
 
-def _settled(before: list[_Place], after: list[_Place], conditional: bool) -> list[_Place]:
+def _settled(before: list[_Here], after: list[_Here], conditional: bool) -> list[_Here]:
     """動いた後の場所の候補。動かないかもしれなければ、前の場所も残す。"""
     # 動いた後の場所を先に置く（断る理由には、先に当たった場所の対象が出る）
     places = list(dict.fromkeys([*after, *before] if conditional else after))
-    if len(places) > _MAX_PLACES:
+    # 同じ場所の呼び方の違いは、場所の数に数えない（リンクを通る名前で始まった作業場所でも、
+    # 読める cd の数が変わらない）
+    if len(set(map(_where, places))) > _MAX_PLACES:
         raise command_words.CommandTooComplex(f"the shell may be in more than {_MAX_PLACES} places")
+    if len(places) > _MAX_CALLED:
+        reason = f"the shell may call its place by more than {_MAX_CALLED} names"
+        raise command_words.CommandTooComplex(reason)
     return places
 
 
 def _directory_change(
-    name: str, args: list[str], heres: list[_Place], conditional: bool, cdpath: bool
-) -> list[_Place] | None:
+    name: str, args: list[str], heres: list[_Here], conditional: bool, cdpath: bool
+) -> list[_Here] | None:
     """cd・pushd・popd なら、その後の場所の候補。ほかのコマンドなら None。"""
     if name == "cd":
         return _cd_places(args, heres, conditional, cdpath)
@@ -403,20 +434,21 @@ def _directory_change(
     return _settled(heres, [None], True)
 
 
-def _cd_places(
-    args: list[str], heres: list[_Place], conditional: bool, cdpath: bool
-) -> list[_Place]:
+def _cd_places(args: list[str], heres: list[_Here], conditional: bool, cdpath: bool) -> list[_Here]:
     """cd の後の場所の候補。行き先が今ディレクトリでなければ、失敗して残る場所も含める。"""
     operands = _cd_operands(args)
-    after: list[_Place] = []
+    after: list[_Here] = []
     for here in heres:
-        ends = _cd(operands, here, cdpath)
+        place = _where(here)
+        ends = _cd(operands, place, cdpath)
         to = ends[0] if len(ends) == 1 else None
         sure = to is not None and len(operands) <= 1 and to.is_dir()
         # 読み方ごとに行き先が違えば、そのすべてを候補にする（後のコマンドをどの行き先でも判定する）
         split = ends if len(ends) > 1 else []
         after += [to] if sure else [*split, here, to]
-        if operands and _climbs_from_link(operands[0], here):
+        # シェルは、今の場所の名前の上で .. を畳んで移る。その行き先も候補にする
+        after += _called_ends(operands, here, cdpath)
+        if operands and _climbs_from_link(operands[0], place):
             after += [here, None]
     return _settled(heres, after, conditional)
 
@@ -450,8 +482,8 @@ def _deeper(depth: int) -> None:
 
 
 def _place(
-    places: dict[command_words.Scope | None, list[_Place]], scope: command_words.Scope | None
-) -> list[_Place]:
+    places: dict[command_words.Scope | None, list[_Here]], scope: command_words.Scope | None
+) -> list[_Here]:
     """環境 ``scope`` の今の場所の候補。初めて見る環境は、外の環境の今の場所から始まる。"""
     unseen: list[command_words.Scope] = []
     while scope is not None and scope not in places:
@@ -477,15 +509,15 @@ def _with_inner(
     privileged: bool,
     name: str,
     args: list[str],
-    bases: list[_Place],
+    bases: list[_Here],
     inputs: list[str],
     depth: int,
     functions: command_words.Functions | None = None,
     cdpath: bool = False,
 ) -> _Located:
     """コマンドと、それが動かすコマンド。文を読んだなら、その文を読み終えた場所の候補を返す。"""
-    for base in bases:
-        yield privileged, name, args, base
+    for place in dict.fromkeys(_where(base) for base in bases):
+        yield privileged, name, args, place
     scripts = _scripts(name, args, inputs)
     actions = _find_actions(args) if name == "find" else []
     if scripts or actions:
@@ -498,7 +530,7 @@ def _with_inner(
         moves: list[str] = []
         inner_privileged, inner, inner_args = _unwrap(words, moves=moves)
         # -execdir と -okdir は、見つけたファイルのディレクトリで動く
-        starts: list[_Place] = [None] if action in _DIR_ACTIONS else bases
+        starts: list[_Here] = [None] if action in _DIR_ACTIONS else bases
         inner_bases = list(dict.fromkeys(to for base in starts for to in _moved(base, moves)))
         yield from _with_inner(
             privileged or inner_privileged,
@@ -512,21 +544,27 @@ def _with_inner(
     return end
 
 
-def script_places(name: str, bases: list[_Place]) -> list[_Place]:
+def script_places(name: str, bases: list[_Here]) -> list[_Here]:
     """``name`` が動かす文を読む場所。alias の値は、後で使う所で動くので決めない。"""
     return [None] if name == "alias" else bases
 
 
-def _moved(base: _Place, moves: list[str]) -> list[_Place]:
+def _moved(base: _Here, moves: list[str]) -> list[_Here]:
     """``env -C`` などの移動を順にたどった後の場所の候補。"""
     # 読み方ごとに行き先が違えば、そのすべてと、決められない場所を候補にする
-    places: list[_Place] = [base]
+    if not moves:
+        return [base]
+    places: list[_Here] = [_where(base)]
     for move in moves:
-        after: list[_Place] = []
+        after: list[_Here] = []
         for place in places:
-            ends = _destinations(move, place)
+            ends = _destinations(move, _where(place))
             after += ends if len(ends) == 1 else [*ends, None]
         places = _settled([], after, False)
+    # 子のシェルは、前の名前が移った先を指すときだけ、その名前で呼ぶ（/proc/self/cwd はいつも指す）
+    if isinstance(base, _Called):
+        kept = [to for to in map(_where, places) if to and _destinations(base.name, to) == [to]]
+        places += [_Called(to, base.name) for to in kept]
     return places
 
 
@@ -1050,25 +1088,57 @@ def _find_parts(args: list[str]) -> _FindParts:
 
 def _cd(operands: list[str], here: _Place, cdpath: bool) -> list[_Place]:
     """cd の行き先の候補（bash 3.2 は最初の引数へ移る）。決められなければ [None]。"""
+    # ほかのコマンドと同じに、リンクの先から辿る読み方（cd -P と set -P の動き）。シェルが名前の
+    # 上で .. を畳んで移る行き先は、_called_ends が返す
     if not operands:
         return [Path(os.path.expanduser("~")).resolve()]
     raw = operands[0]
     if not raw:
         return [here]
+    return [None] if _unwritten(raw, cdpath) else _destinations(raw, here)
+
+
+def _unwritten(raw: str, cdpath: bool) -> bool:
+    """cd の行き先がコマンドに書かれていないか。"""
     # cd - は前の場所へ戻る。CDPATH は / ./ ../ で始まらない相対の行き先を先に探す
     beside = raw.startswith(("/", "./", "../", "~")) or raw in (".", "..")
-    if raw == "-" or (cdpath and not (beside or windows_anchored(raw))):
-        return [None]
-    return list(dict.fromkeys([*_destinations(raw, here), *_folded_destinations(raw, here)]))
+    return raw == "-" or (cdpath and not (beside or windows_anchored(raw)))
 
 
-def _folded_destinations(raw: str, here: _Place) -> list[_Place]:
-    """cd がリンクの上の ``..`` を名前の上で畳んで移る行き先（Git Bash だけ。無ければ空）。"""
-    # ほかのコマンドの読み方（リンクの先から辿る）は、_destinations が返す
-    roots = [str(root) for root in _shell_roots()]
-    spot = None if here is None else str(here)
-    words = shell_cd_readings(raw, here=spot, roots=roots, temp=shell_temp())
-    return [end for word in words for end in _destinations(word, here)]
+def _called_ends(operands: list[str], here: _Here, cdpath: bool) -> list[_Here]:
+    """cd が、今の場所の名前に行き先を継ぎ ``..`` を名前の上で畳んで移る行き先。"""
+    # リンクを通って来た場所では、リンクの先の親でなく、通って来た名前の上へ戻る
+    raw = operands[0] if operands else "~"
+    if not raw:
+        return [here]
+    if _unwritten(raw, cdpath):
+        return []
+    word = raw.replace("${HOME}", "~").replace("$HOME", "~")
+    if word.startswith("~"):
+        word = os.path.expanduser(word)
+    names = shell_cd_names(word, names=_names(here), roots=_root_names(), temp=shell_temp())
+    place = _where(here)
+    return [_called(end, name) for name in names for end in _destinations(name, place)]
+
+
+def _names(here: _Here) -> list[str]:
+    """シェルが ``here`` を呼び得る名前（決められない場所なら空）。"""
+    if here is None:
+        return []
+    if isinstance(here, _Called):
+        return [here.name]
+    return shell_names(str(here), roots=_root_names(), temp=shell_temp())
+
+
+def _called(place: _Place, name: str) -> _Here:
+    """``name`` と呼ばれて着いた ``place``。その場所から読める名前なら、場所だけを返す。"""
+    if place is None or any(PurePath(name) == PurePath(known) for known in _names(place)):
+        return place
+    return _Called(place, name)
+
+
+def _root_names() -> list[str]:
+    return [str(root) for root in _shell_roots()]
 
 
 def _destination(raw: str, here: _Place) -> _Place:

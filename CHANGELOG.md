@@ -36,6 +36,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A `.satsuma` directory left in the home directory no longer makes the home directory the workspace
   root when `SATSUMA_CONFIG_HOME` points somewhere else. Before, in a directory under home that is
   not in a git repository, the instruction files of the home directory were read as the project's.
+- The deletion and state-directory guards follow `cd` the way the shell does after it entered a
+  directory through a symbolic link: `cd ..` goes back over the name the shell came by, not to the
+  parent of the directory the link points to. Before, a command such as
+  `cd /bin && cd .. && rm -rf home/me/project` on a system where `/bin` is a link, or
+  `cd /proc/self/cwd && cd .. && rm -rf root/home/me/project`, was judged in the wrong directory and
+  was not refused when it deleted the working directory or wrote to `.satsuma/`. The commands that
+  follow are judged in both places, because `cd -P` and `set -P` still go to the parent of the
+  link's destination. A shell that starts under a linked name given by `PWD` is followed the same
+  way.
 
 ## [0.5.4] - 2026-11-30
 

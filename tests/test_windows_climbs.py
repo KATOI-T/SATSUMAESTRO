@@ -12,7 +12,7 @@ import pytest
 from satsumaestro.osdep import paths as paths_mod
 from satsumaestro.osdep import shell as shell_mod
 from satsumaestro.osdep.host import Host
-from satsumaestro.osdep.paths import shell_readings
+from satsumaestro.osdep.paths import shell_cd_names, shell_names, shell_readings
 from satsumaestro.osdep.shell import find_git_bash, shell_temp
 from satsumaestro.security import deletion_guard, state_write_guard
 from satsumaestro.security.deletion_guard import PROHIBITED_DELETION_PREFIX, check_bash, check_path
@@ -72,10 +72,29 @@ def ws(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
             host=host,
         )
 
+    def names(
+        here: str, *, roots: Sequence[str] = (), temp: str | None = None, host: Host | None = None
+    ) -> list[str]:
+        mapped = [on_drive(r) or r for r in roots]
+        return shell_names(on_drive(here) or here, roots=mapped, temp=on_drive(temp), host=host)
+
+    def cd_names(
+        word: str,
+        *,
+        names: Sequence[str],
+        roots: Sequence[str] = (),
+        temp: str | None = None,
+        host: Host | None = None,
+    ) -> list[str]:
+        mapped = [on_drive(r) or r for r in roots]
+        return shell_cd_names(word, names=names, roots=mapped, temp=on_drive(temp), host=host)
+
     monkeypatch.setattr(deletion_guard, "host_path", host_path)
     monkeypatch.setattr(deletion_guard, "shell_root", lambda: str(git))
     monkeypatch.setattr(deletion_guard, "shell_temp", lambda: str(temp))
     monkeypatch.setattr(deletion_guard, "shell_readings", readings)
+    monkeypatch.setattr(deletion_guard, "shell_names", names)
+    monkeypatch.setattr(deletion_guard, "shell_cd_names", cd_names)
     return root
 
 
@@ -391,6 +410,8 @@ def test_a_state_write_that_climbs_out_of_a_mount_is_refused(ws: Path, command: 
         "cd / && find m/ws -name policy.md -exec chmod 600 {} +",
         "cd /bin && cp x ../m/ws/.satsuma/policy.md",
         "cd /bin && cd .. && cd m/ws && cp x .satsuma/policy.md",
+        "cd /proc/cygdrive/m && cd ../.. && cp x cygdrive/m/ws/.satsuma/policy.md",
+        "cd /proc/cygdrive/tmp && cd ../.. && echo x > cygdrive/m/ws/.satsuma/policy.md",
     ],
 )
 def test_a_state_write_that_goes_down_a_mount_from_the_shell_root_is_refused(
@@ -443,6 +464,41 @@ def test_a_place_called_in_two_ways_is_judged_in_both(
     assert check_bash("cd /var/t/a && cd ../../../../m && rm -rf ws/build", ws) is None
     assert _write("cd /var/t/a && cd ../../../../m/ws && cp x .satsuma/policy.md", ws) is not None
     assert _write("cd /var/t/a && cd ../../../../m/ws && cp x b", ws) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cd /proc/cygdrive/m && cd ../.. && rm -rf cygdrive/m/ws",
+        "cd /proc/cygdrive/m/ws && cd ../../.. && rm -rf cygdrive/m/ws",
+        "cd /proc/cygdrive/m/ws/build && cd ../../../.. && cd cygdrive/m && rm -rf ws",
+        "cd /proc/self/root/m && cd ../.. && rm -rf root/m/ws",
+        "cd /proc/cygdrive/tmp && cd ../.. && rm -rf cygdrive/m/ws",
+        "cd /proc/cygdrive/bin && cd ../.. && rm -rf cygdrive/m/ws",
+        "cd /proc/cygdrive/m && cd ../.. && rm -rf cygdrive/m/ws/.satsuma",
+        "cd /proc/cygdrive/m && cd ../../cygdrive/m && rm -rf ws",
+    ],
+)
+def test_a_cd_out_of_a_root_alias_an_earlier_cd_went_through_ends_inside_proc(
+    ws: Path, command: str
+) -> None:
+    # / の別名（/proc/cygdrive など）を通って来た場所からの cd .. は、別名の上（/proc の中）へ出る
+    assert _prohibited(check_bash(command, ws)), command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cd /proc/cygdrive/m/ws/build && cd .. && rm -rf build",
+        "cd /proc/cygdrive/tmp/a && cd .. && rm -rf a",
+        "cd /proc/cygdrive/m; cd ws/build; cd ..; rm -rf build",
+        "cd /proc/cygdrive/m/ws && rm -rf ../ws/build",
+    ],
+)
+def test_an_ordinary_deletion_after_cds_through_a_root_alias_still_passes(
+    ws: Path, command: str
+) -> None:
+    assert check_bash(command, ws) is None, command
 
 
 def test_a_tool_path_keeps_the_reading_of_the_os(ws: Path) -> None:
