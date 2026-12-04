@@ -27,6 +27,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   old permission bits are copied to it. Before, the temporary file was `.<name>.tmp`: a file already
   there was written over and moved onto the file being written, and a settings file with mode `0600`
   became `0644`.
+- A read-only bash command runs without asking only when each `cd` in it ends where the commands
+  after it are checked. bash's `cd` takes `..` off the name it reached a directory by, not off the
+  place a symbolic link leads to, so after `cd link`, where `link` leads to a deeper directory in
+  the working directory, `cd ../..` could leave the working directory while the check followed the
+  link and still read the next commands inside it. Such a `cd` now asks, and so does a `cd` that
+  bash does not make: one with a name before `..` that is not a directory, or one into a directory
+  that cannot be entered. The shell starts from the name in `PWD` when that names the working
+  directory. `cd -P` is followed through links as before.
 
 ## [0.5.4] - 2026-11-30
 
