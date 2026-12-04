@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import sys
 from pathlib import Path
 
 import httpx
@@ -71,6 +72,12 @@ def test_a_newer_stored_version_gives_one_line_pointing_to_the_update_command(
 )
 def test_the_update_command_uses_the_name_the_user_started_with(argv0: str, name: str) -> None:
     assert updates.program_name(argv0) == name
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows の実物で確かめる")
+def test_the_name_of_a_windows_launcher() -> None:
+    assert updates.program_name(r"C:\Users\me\.local\bin\stro.exe") == "stro"
+    assert updates.program_name(r"C:\Python313\Scripts\satsuma.exe") == "satsuma"
 
 
 @pytest.mark.parametrize(
