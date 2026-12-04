@@ -83,7 +83,6 @@ def _write(command: str, ws: Path) -> str | None:
         "/dev/null",
         "/dev/shm/x",
         "/dev/fd",
-        "/dev/fd/..",
         "//server/share/proc/self/cwd",
         "C:/Program Files/Git/proc/self/cwd/x",
         "proc/self/cwd/..",
@@ -161,6 +160,12 @@ def test_the_cwd_of_another_process_is_a_place_the_command_does_not_show(
         "/dev/f?/3/x",
         "/dev/std*",
         "/d*/fd/3",
+        # /dev/fd は /proc/self/fd へのリンク。その上は /dev でなく /proc/self
+        "/dev/fd/..",
+        "/dev/fd/../root/c/x",
+        "/dev/fd/../cwd/x",
+        "/DEV/FD/..",
+        "/dev/f?/../root/c/x",
     ],
 )
 def test_other_links_lead_somewhere_the_string_does_not_show(word: str) -> None:
@@ -183,6 +188,10 @@ def test_other_links_lead_somewhere_the_string_does_not_show(word: str) -> None:
         (GIT + "\\proc\\self", "cwd/..", LinkRead("..", True)),
         (GIT + "\\proc\\1234", "cwd", LinkRead(".", False)),
         (GIT + "\\dev", "fd/3/x", LinkRead(None, False)),
+        (GIT + "\\dev", "fd/../root/c/x", LinkRead(None, False)),
+        (GIT + "\\dev\\fd", "..", LinkRead(None, False)),
+        (GIT, "dev/fd/../cwd", LinkRead(None, False)),
+        (GIT + "\\dev", "fd", None),
         (GIT + "\\dev\\fd\\3", "x", LinkRead(None, False)),
         (GIT + "\\dev\\stdout", ".", LinkRead(None, False)),
         (GIT + "\\usr", "../proc/self/cwd/x", LinkRead("x", True)),
@@ -270,6 +279,10 @@ def test_an_ordinary_deletion_through_proc_self_cwd_still_passes(ws: Path, comma
         "rm -rf /proc/sel?/cwd/..",
         "rm -rf /dev/fd/3/ws",
         "rm -rf /dev/stdout",
+        "rm -rf /dev/fd/../root/m/ws",
+        "rm -rf /dev/fd/../cwd/.satsuma",
+        "rm -rf /dev/fd/../cwd",
+        "find /dev/fd/../root/m/ws -delete",
         "cd build && rm -rf /proc/1234/cwd/..",
         "find /proc/self/fd/3 -delete",
         "find /pro?/cygdrive/m/ws -delete",
@@ -314,7 +327,14 @@ def test_a_relative_word_from_under_the_shell_root_is_read_through_the_link(
 
 @pytest.mark.parametrize(
     "command",
-    ["cd / && rm -rf proc/1234/cwd/..", "cd / && rm -rf dev/fd/3/ws", "cd /dev && rm -rf fd/3/ws"],
+    [
+        "cd / && rm -rf proc/1234/cwd/..",
+        "cd / && rm -rf dev/fd/3/ws",
+        "cd /dev && rm -rf fd/3/ws",
+        "cd /dev && rm -rf fd/../root/m/ws",
+        "cd / && rm -rf dev/fd/../root/m/ws",
+        "cd /dev/fd && rm -rf ../root/m/ws",
+    ],
 )
 def test_a_relative_word_into_a_link_that_cannot_be_read_is_refused(ws: Path, command: str) -> None:
     assert _unread(check_bash(command, ws)), command
@@ -411,6 +431,8 @@ def test_posix_deletions_are_read_as_before(
         "cp x /pro?/cygdrive/m/ws/.sat*/policy.md",
         "cd / && cp x proc/cygdrive/m/ws/.satsuma/policy.md",
         "cd / && cp x proc/self/root/m/ws/.satsuma/policy.md",
+        "cp x /dev/fd/../root/m/ws/.satsuma/policy.md",
+        "cp x /dev/fd/../cwd/.satsuma/policy.md",
     ],
 )
 def test_a_state_write_through_a_link_is_refused(ws: Path, command: str) -> None:
@@ -445,6 +467,7 @@ def test_other_writes_that_name_a_link_still_pass(ws: Path, command: str) -> Non
         ("cp x /proc/1234/cwd/.satsuma.json", ".satsuma.json"),
         ("cp x /proc/1234/cwd/.en?", ".en?"),
         ("cp x /dev/fd/3/.env", "/dev/fd/3/.env"),
+        ("cp x /dev/fd/../cwd/.env", "/dev/fd/../cwd/.env"),
     ],
 )
 def test_a_settings_file_behind_a_link_that_cannot_be_read_is_still_one(
@@ -481,6 +504,17 @@ def test_git_bash_reads_proc_self_cwd_as_the_directory_a_command_runs_in(tmp_pat
     (tmp_path / "inner.txt").write_text("x")
     done = subprocess.run([bash, "-c", "test -e /proc/self/cwd/inner.txt"], cwd=tmp_path)
     assert done.returncode == 0
+
+
+@windows_only
+def test_git_bash_reads_dev_fd_as_a_link_into_proc_self(tmp_path: Path) -> None:
+    # 守りが前提にしている Git Bash の読み方（/dev/fd の上は /dev でなく /proc/self）
+    bash = find_git_bash().path
+    if bash is None:
+        pytest.skip("Git Bash is not installed")
+    (tmp_path / "inner.txt").write_text("x")
+    script = "test -e /dev/fd/../cwd/inner.txt && test -d /dev/fd/../root/usr"
+    assert subprocess.run([bash, "-c", script], cwd=tmp_path).returncode == 0
 
 
 @windows_only

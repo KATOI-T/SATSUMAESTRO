@@ -155,7 +155,8 @@ def shell_link(
         return None
     names = [name for name in text.split("/") if name not in ("", ".")]
     for index, name in enumerate(names):
-        if _open_file_link(parts):
+        # /dev/fd の先は、番号でも .. でも、リンクの先（/proc/self/fd）から辿る
+        if _open_file_link([*parts, name]):
             return LinkRead(None, False)
         if name == "..":
             del parts[-1:]
@@ -277,7 +278,7 @@ def _proc_link(parts: list[str]) -> str | None:
 
 
 def _open_file_link(parts: list[str]) -> bool:
-    """``parts`` が、開いているファイルへのリンク（``/dev/fd/N``・``/dev/stdin`` など）か。"""
+    """``parts`` が、開いているファイルへのリンク（``/dev/stdin`` など）か、``/dev/fd`` の先か。"""
     if len(parts) < 2 or not _may_be(parts[0], "dev"):
         return False
     if any(_may_be(parts[1], name) for name in _OPEN_FILE_LINKS):
