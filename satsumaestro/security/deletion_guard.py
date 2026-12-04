@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import fnmatch
-import functools
 import glob
 import os
 import re
@@ -701,9 +700,9 @@ def _shell_roots() -> list[Path]:
     return [] if shell is None else [Path(shell), _real(shell)]
 
 
-@functools.lru_cache(maxsize=8)
 def _real(path: str) -> Path:
     """``path`` のリンクを辿った先（入れ先がジャンクションの Git でも、対象と同じ形で比べる）。"""
+    # 覚えずに毎回辿る（動いている間にリンクの先が替わっても、対象と同じ先で比べる）
     try:
         return Path(path).resolve()
     except (OSError, ValueError):

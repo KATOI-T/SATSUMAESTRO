@@ -272,6 +272,25 @@ def test_a_linked_shell_root_is_also_compared_by_where_it_points(
         assert _prohibited(check_bash(command, ws)), command
 
 
+def test_a_shell_root_linked_to_another_place_later_is_followed(
+    ws: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 動いている間にリンクの先が替わっても（Git の更新など）、替わった先を根として比べる
+    old, new = ws.parent / "git-2.0", ws.parent / "git-2.1"
+    for real in (old, new):
+        (real / "usr").mkdir(parents=True)
+    link = ws.parent / "current"
+    link.symlink_to(old, target_is_directory=True)
+    monkeypatch.setattr(deletion_guard, "shell_root", lambda: str(link))
+    assert _prohibited(check_bash(_rm(f"{old.as_posix()}/usr"), ws))
+    link.unlink()
+    link.symlink_to(new, target_is_directory=True)
+    for command in (_rm(f"{link.as_posix()}/usr"), _rm(f"{new.as_posix()}/usr")):
+        reason = check_bash(command, ws)
+        assert _prohibited(reason) and "filesystem root" in str(reason), command
+    assert check_bash(_rm(f"{old.as_posix()}/usr"), ws) is None
+
+
 def test_windows_system_locations_are_not_deleted(
     ws: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
