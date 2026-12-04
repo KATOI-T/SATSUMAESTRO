@@ -800,6 +800,8 @@ def test_a_cd_above_a_link_reaches_the_guards(tmp_path: Path) -> None:
     (root / "build").mkdir()
     written = root.as_posix()
     drive = f"{written[0].lower()}{written[2:]}"
+    # 子のシェルに渡す文は、まるごと 1 度だけ引用する（場所に空白があっても 1 つの引数のまま）
+    child = f"cd .. && rm -rf {quote('root/' + drive)}"
     for command in (
         f"cd /proc/cygdrive/.. && rm -rf {quote('cygdrive/' + drive)}",
         f"cd /proc/cygdrive/{drive[0]}/../.. && rm -rf {quote('cygdrive/' + drive)}",
@@ -810,7 +812,7 @@ def test_a_cd_above_a_link_reaches_the_guards(tmp_path: Path) -> None:
         f"cd /proc/cygdrive && cd .. && rm -rf {quote('cygdrive/' + drive)}",
         f"cd /proc/self/root && cd .. && rm -rf {quote('root/' + drive)}",
         f"cd /proc/cygdrive/{drive[0]} && cd ../.. && rm -rf {quote('cygdrive/' + drive)}",
-        f"cd /proc/self/cwd && bash -c 'cd .. && rm -rf {quote('root/' + drive)}'",
+        f"cd /proc/self/cwd && bash -c {quote(child)}",
         f"cd /proc/cygdrive/.. && rm -rf {quote('cygdrive/' + drive + '/.satsuma')}",
         f"rm -rf {quote('/dev/fd/../root/' + drive)}",
         "rm -rf /dev/fd/../cwd/.satsuma",
