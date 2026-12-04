@@ -201,6 +201,59 @@ def shell_readings(
     return list(dict.fromkeys(readings)) or [word]
 
 
+def shell_cd_readings(
+    word: str,
+    *,
+    here: str | None,
+    roots: Sequence[str] = (),
+    temp: str | None = None,
+    host: Host | None = None,
+) -> list[str]:
+    """Git Bash の ``cd`` が、リンクの上の ``..`` を名前の上で畳んで移る行き先（根からの形）。"""
+    # cd は、今の場所の名前に word を継ぎ、.. を名前の上で畳んでから移る（/proc/cygdrive/.. は
+    # /proc）。ほかのコマンドはリンクの先から辿るので、word がリンクを .. で戻るときだけ行き先が
+    # 違う。前の cd がリンクを通って来たときの名前は、ここでは分からない（場所からは読めない）
+    if not (host or current_host()).is_windows:
+        return []
+    if "$" in word or "\\" in word or word.startswith("~"):
+        return []
+    names = [name for name in word.split("/") if name not in ("", ".")]
+    if ".." not in names:
+        return []
+    starts: list[list[str]] = []
+    if word.startswith("/"):
+        # //server/share は別の機械の共有
+        if not word.startswith("//") or word.startswith("///"):
+            starts = [[]]
+    elif here and not ntpath.splitdrive(word)[0]:
+        starts = [parts for parts, _ in _shell_views(here, roots, temp)]
+    found = [_folded_over_a_link(start, names) for start in starts]
+    return list(dict.fromkeys("/" + "/".join(parts) for parts in found if parts is not None))
+
+
+def _folded_over_a_link(start: list[str], names: list[str]) -> list[str] | None:
+    """``start`` に ``names`` を継ぎ ``..`` を畳んだ名前の列（リンクを戻らなければ None）。"""
+    parts = list(start)
+    over = False
+    for name in names:
+        if name != "..":
+            parts.append(name)
+            continue
+        over = over or _may_be_dir_link(parts)
+        del parts[-1:]
+    return parts if over else None
+
+
+def _may_be_dir_link(parts: list[str]) -> bool:
+    """``parts`` が、ディレクトリへのリンク（``/`` の別名・``cwd``・``/dev/fd``）であり得るか。"""
+    if len(parts) == 2 and _may_be(parts[0], "dev"):
+        return _may_be(parts[1], "fd")
+    if len(parts) not in (2, 3) or not _may_be(parts[0], "proc"):
+        return False
+    wanted = ("cygdrive",) if len(parts) == 2 else ("root", "cwd")
+    return any(_may_be(parts[-1], name) for name in wanted)
+
+
 def _shell_views(here: str, roots: Sequence[str], temp: str | None) -> list[tuple[list[str], int]]:
     """``here`` をシェルが呼び得る名前の列と、その置き場所の深さ（マウントと、シェルの根）。"""
     # どの呼び方になるかは、そこへの移り方で決まるので、当たる物をすべて返す。順は、マウント

@@ -343,6 +343,8 @@ def test_the_shell_root_has_no_parent(ws: Path, command: str) -> None:
         "cd / && cd m && rm -rf ws/build",
         "cd /bin && rm -rf ../m/ws/build",
         "cd /bin && cd .. && cd m && rm -rf ws/build",
+        "cd /proc/cygdrive/m/ws/build && cd .. && rm -rf build",
+        "cd /proc/cygdrive/m && cd ws/build/.. && rm -rf build",
         "cd /usr/bin && rm -rf ../share/x",
         "rm -rf ../x",
         "cd build && rm -rf ../build",

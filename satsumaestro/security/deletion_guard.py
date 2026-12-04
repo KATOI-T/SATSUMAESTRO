@@ -15,6 +15,7 @@ from satsumaestro.osdep.host import effective_uid
 from satsumaestro.osdep.paths import (
     foreign_share,
     names_component,
+    shell_cd_readings,
     shell_link,
     shell_readings,
     windows_anchored,
@@ -1058,7 +1059,16 @@ def _cd(operands: list[str], here: _Place, cdpath: bool) -> list[_Place]:
     beside = raw.startswith(("/", "./", "../", "~")) or raw in (".", "..")
     if raw == "-" or (cdpath and not (beside or windows_anchored(raw))):
         return [None]
-    return _destinations(raw, here)
+    return list(dict.fromkeys([*_destinations(raw, here), *_folded_destinations(raw, here)]))
+
+
+def _folded_destinations(raw: str, here: _Place) -> list[_Place]:
+    """cd がリンクの上の ``..`` を名前の上で畳んで移る行き先（Git Bash だけ。無ければ空）。"""
+    # ほかのコマンドの読み方（リンクの先から辿る）は、_destinations が返す
+    roots = [str(root) for root in _shell_roots()]
+    spot = None if here is None else str(here)
+    words = shell_cd_readings(raw, here=spot, roots=roots, temp=shell_temp())
+    return [end for word in words for end in _destinations(word, here)]
 
 
 def _destination(raw: str, here: _Place) -> _Place:
