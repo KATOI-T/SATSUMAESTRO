@@ -139,8 +139,11 @@ What is different on Windows:
   Windows system state (`reg`, `taskkill`, `icacls`, `robocopy`, `attrib` and others) always asks,
   also in `danger-full-access`. It does not run in `read-only` mode and cannot be remembered with
   `a`. These commands are known by name from a fixed list; a Windows command that is not on the
-  list is treated like any other command. The Git install folder and existing paths under
-  `C:\Windows`, `C:\Program Files` and `C:\ProgramData` cannot be deleted.
+  list is treated like any other command.
+- A deletion of the Git install folder or of an existing path under `C:\Windows`,
+  `C:\Program Files` or `C:\ProgramData` is refused, whether it comes from a file tool or from
+  `rm`, `rmdir`, `unlink` or `find -delete` in bash. This check does not look inside another shell
+  that you allow, such as `cmd`: a command run there can still delete these paths.
 - The file tools refuse names that Windows reads as something else: alternate data streams
   (`a.txt:s`), reserved names (`NUL`, `CON` and others) and names that end with a dot or a space.
 
