@@ -666,9 +666,10 @@ def _apply_cd(
     if "CDPATH" in env:
         return None, [], "CDPATH is set"
     args = seg.words[1:]
-    flags = [t for t in args if t.startswith("-") and t != "-"]
-    targets = [t for t in args if not (t.startswith("-") and t != "-")]
-    if any(f not in ("-L", "-P") for f in flags) or len(targets) != 1 or targets[0] == "-":
+    # シェルは行き先の後ろの語をオプションとして読まない（捨てるか、cd を失敗させる）ので、
+    # オプションは行き先の前だけ、行き先は最後の 1 語だけを受ける
+    flags, targets = args[:-1], args[-1:]
+    if any(f not in ("-L", "-P") for f in flags) or not targets or targets[0].startswith("-"):
         return None, [], "cd requires exactly one directory"
     tok = targets[0]
     if tok.startswith("~") or _BRACE_EXPANSION.search(tok) or any(c in tok for c in _GLOB_CHARS):
@@ -678,7 +679,8 @@ def _apply_cd(
         resolved = jail.resolve(candidate)
     except PathEscapeError:
         return None, [], f"outside workspace: {tok}"
-    if not resolved.is_dir():
+    # 入れないディレクトリの下の名前は調べられない。ディレクトリと分からなければ通さない
+    if not os.path.isdir(resolved):
         return None, [], f"cd target is not a directory: {tok}"
     if not os.access(resolved, os.X_OK):
         return None, [], f"cd target cannot be entered: {tok}"
@@ -690,7 +692,7 @@ def _apply_cd(
     # cd は .. を、シェルが今の場所を呼ぶ名前の上で畳んでから移る（リンクの中からの .. は
     # リンクのある場所）。どの名前から畳んでも、リンクの先から辿った場所と同じときだけ通す
     moved = [_named_target(name, tok) for name in names]
-    if any(m is None or not m.is_dir() or m.resolve() != resolved for m in moved):
+    if any(m is None or not os.path.isdir(m) or m.resolve() != resolved for m in moved):
         return None, [], f"cd through a link: {tok}"
     return resolved, list(dict.fromkeys(m for m in moved if m is not None)), None
 
@@ -702,7 +704,7 @@ def _named_target(name: Path, tok: str) -> Path | None:
     for part in joined.parts[1:]:
         if part != "..":
             kept = kept / part
-        elif kept.is_dir():
+        elif os.path.isdir(kept):
             kept = kept.parent
         else:
             # bash は、.. で戻る前の名前がディレクトリでないと移らない

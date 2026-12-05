@@ -139,6 +139,56 @@ def test_a_physical_cd_through_a_directory_that_cannot_be_entered_asks(ws: Path)
         closed.chmod(0o700)
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root は権限を見ずに入る")
+@pytest.mark.parametrize(
+    ("chain", "place", "reason"),
+    [
+        ("cd closed/sub/../..", ".", "cd through a link: closed/sub/../.."),
+        ("cd closed/sub", ".", "cd target is not a directory: closed/sub"),
+        ("cd sub; cd ../closed/sub/../../sub", "sub", "cd through a link: ../closed/sub/../../sub"),
+    ],
+)
+def test_a_cd_under_a_directory_that_cannot_be_entered_asks(
+    ws: Path, chain: str, place: str, reason: str
+) -> None:
+    # 入れないディレクトリの下の名前は調べられない。例外にせず、確認に回す
+    closed = ws / "closed"
+    (closed / "sub").mkdir(parents=True)
+    closed.chmod(0o600)
+    try:
+        assert _bash_place(chain, ws) == (ws / place).resolve()
+        v = _verdict(ws, f"{chain}; cat a/y.txt")
+        assert v.kind == "reject" and v.reason == f"cd: {reason}"
+    finally:
+        closed.chmod(0o700)
+
+
+@pytest.mark.parametrize(
+    "chain", ["cd l -P && cd ../..", "cd l -P; cd ../..", "cd l -L -P && cd ../.."]
+)
+def test_an_option_after_the_directory_asks(ws: Path, chain: str) -> None:
+    # シェルは行き先の後ろの -P を読まない。古い bash は捨てて名前の上で移り、新しい bash は
+    # cd を失敗させる。どちらも、-P で移ったと読んだ場所（a）には着かない
+    assert _bash_place(chain, ws) != ws / "a"
+    v = _verdict(ws, f"{chain} && cat y.txt")
+    assert v.kind == "reject" and v.reason == "cd: cd requires exactly one directory"
+
+
+def test_an_option_after_the_directory_does_not_move_the_check(ws: Path) -> None:
+    # 新しい bash は余分な引数で cd を失敗させ、後ろのコマンドは元の場所から ../.. を辿る
+    v = _verdict(ws, "cd a/b -L; cat ../../a/y.txt")
+    assert v.kind == "reject" and v.reason == "cd: cd requires exactly one directory"
+
+
+def test_an_option_alone_is_not_a_directory(ws: Path) -> None:
+    # cd -P は行き先なしの cd（ホームへ移る）。同じ名前のディレクトリがあっても、行き先に読まない
+    (ws / "-P").mkdir()
+    (ws / "-P" / "f.txt").write_text("f\n")
+    assert _bash_place("cd -P", ws) != ws / "-P"
+    v = _verdict(ws, "cd -P && cat f.txt")
+    assert v.kind == "reject" and v.reason == "cd: cd requires exactly one directory"
+
+
 def test_the_name_from_pwd_is_followed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # PWD が作業場所をリンクの名前で呼んでいれば、bash はその名前から .. を畳む
     top = tmp_path.resolve()
