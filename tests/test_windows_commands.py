@@ -57,6 +57,7 @@ _WINDOWS_COMMANDS = [
     ("timeout 5 robocopy a b //MIR", "Windows system state"),
     ("attrib -r note.txt", "Windows system state"),
     ("shutdown //s //t 0", "Windows system state"),
+    ("wevtutil cl Application", "Windows system state"),
     ("winpty cmd //c del x", "another shell"),
     ("winpty -Xallow-non-tty reg add HKCU/x", "Windows system state"),
     ("$COMSPEC //c del x", "another shell"),

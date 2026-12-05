@@ -105,7 +105,7 @@ _WINDOWS_PROFILES: dict[str, CommandProfile] = {
     **_group(
         "reg regedit regini setx bcdedit diskpart format schtasks sc net netsh wmic fsutil "
         "vssadmin cipher powercfg runas takeown icacls cacls msiexec winget choco scoop "
-        "shutdown logoff",
+        "shutdown logoff wevtutil",
         CommandKind.ADMIN,
         mutates=True,
     ),

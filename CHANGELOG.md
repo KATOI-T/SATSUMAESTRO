@@ -16,11 +16,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   timeout or Ctrl+C stops all of them. The file tools accept the paths Git Bash prints
   (`/c/Users/...`) and refuse names that Windows reads as something else, such as `a.txt:s`, `NUL`
   and `a.txt.`. The permission checks read command names, paths, `..` and the links under `/proc`
-  the way Git Bash does. A command that runs another shell or changes Windows system state asks
-  every time, also in `danger-full-access`, and does not run in `read-only` mode. The model is told
-  that commands run in Git Bash. `satsumaestro update` shows the upgrade command on Windows and asks
-  you to quit every SATSUMAESTRO before running it. Commands do not run in PowerShell, cmd or WSL.
-  See "Windows" in the README.
+  the way Git Bash does. A command whose name is on a list of Windows commands that run another
+  shell (`cmd`, `powershell`, `wsl` and others) or change system state (`reg`, `taskkill`, `attrib`
+  and others) asks every time, also in `danger-full-access`, and does not run in `read-only` mode.
+  The model is told that commands run in Git Bash. `satsumaestro update` shows the upgrade command
+  on Windows and asks you to quit every SATSUMAESTRO before running it. Commands do not run in
+  PowerShell, cmd or WSL. See "Windows" in the README.
 - `satsumaestro doctor` shows the shell that runs commands (`shell`) and the hooks that are set
   (`hooks`). When hooks are set and no shell can run them, the REPL says so when it starts.
 

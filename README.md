@@ -138,8 +138,9 @@ What is different on Windows:
 - A command that runs another shell (`cmd`, `powershell`, `wsl`, `start` and others) or changes
   Windows system state (`reg`, `taskkill`, `icacls`, `robocopy`, `attrib` and others) always asks,
   also in `danger-full-access`. It does not run in `read-only` mode and cannot be remembered with
-  `a`. The Git install folder and existing paths under `C:\Windows`, `C:\Program Files` and
-  `C:\ProgramData` cannot be deleted.
+  `a`. These commands are known by name from a fixed list; a Windows command that is not on the
+  list is treated like any other command. The Git install folder and existing paths under
+  `C:\Windows`, `C:\Program Files` and `C:\ProgramData` cannot be deleted.
 - The file tools refuse names that Windows reads as something else: alternate data streams
   (`a.txt:s`), reserved names (`NUL`, `CON` and others) and names that end with a dot or a space.
 

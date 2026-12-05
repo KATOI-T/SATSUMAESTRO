@@ -133,8 +133,9 @@ Windows で違うところ:
   バックグラウンドのコマンドの停止で、全部が止まります
 - ほかのシェルを動かすコマンド（`cmd`・`powershell`・`wsl`・`start` など）と、Windows のシステムの状態を
   変えるコマンド（`reg`・`taskkill`・`icacls`・`robocopy`・`attrib` など）は、`danger-full-access` でも
-  毎回確認します。`read-only` のモードでは動かさず、`a` で覚えることもできません。Git の入れ先のフォルダと、
-  `C:\Windows`・`C:\Program Files`・`C:\ProgramData` の下にある物は消せません
+  毎回確認します。`read-only` のモードでは動かさず、`a` で覚えることもできません。どちらも決まった名前の
+  一覧で見分けるので、一覧にない Windows のコマンドは、ほかのコマンドと同じ扱いです。Git の入れ先の
+  フォルダと、`C:\Windows`・`C:\Program Files`・`C:\ProgramData` の下にある物は消せません
 - ファイル系のツールは、Windows が別の物として読む名前を断ります。代替データストリーム（`a.txt:s`）・
   予約名（`NUL`・`CON` など）・末尾がドットか空白の名前です
 
