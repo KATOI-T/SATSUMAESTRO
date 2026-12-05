@@ -26,6 +26,7 @@ from satsumaestro.security.auto_allow import (
 from satsumaestro.security.jail import WorkspaceJail
 
 WINDOWS = Host("windows", "AMD64")
+POSIX = Host("posix", "arm64")
 
 windows_only = pytest.mark.skipif(sys.platform != "win32", reason="Windows の実物で確かめる")
 
@@ -287,7 +288,10 @@ def test_a_cd_to_a_name_windows_reads_as_another_place_is_refused(ws: Path) -> N
 # ── POSIX ──
 
 
-def test_posix_reads_the_words_as_written(tmp_path: Path) -> None:
+def test_posix_reads_the_words_as_written(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Windows の上でも POSIX と見せて読む（本物の Windows では /m/ws を M:\ws に写すので）
+    for module in (shell_mod, paths_mod, jail_mod):
+        monkeypatch.setattr(module, "current_host", lambda: POSIX)
     root = tmp_path.resolve() / "ws"
     root.mkdir()
     (root / ".env").write_text("K=1\n")
