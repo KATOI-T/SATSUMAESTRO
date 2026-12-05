@@ -80,6 +80,20 @@ def test_a_cd_that_bash_does_not_make_asks(ws: Path) -> None:
     assert v.kind == "reject" and v.reason == "cd: cd through a link: nothing/../sub"
 
 
+@pytest.mark.parametrize(
+    "target", ["nothing/../sub", "nothing/../../ws/sub", "{ws}/nothing/../sub", "a.txt/../sub"]
+)
+@pytest.mark.parametrize("flags", ["-P", "-L -P"])
+def test_a_physical_cd_that_bash_does_not_make_asks(ws: Path, flags: str, target: str) -> None:
+    # -P では OS が書いたパスを辿るので、.. の前の名前が無いかディレクトリでなければ移らない
+    (ws / "a.txt").write_text("a\n")
+    target = target.format(ws=ws)
+    chain = f"cd {flags} {target}"
+    assert _bash_place(chain, ws) == ws
+    v = _verdict(ws, f"{chain}; cat ../outside.txt")
+    assert v.kind == "reject" and v.reason == f"cd: cd target cannot be entered: {target}"
+
+
 @pytest.mark.skipif(os.geteuid() == 0, reason="root は権限を見ずに入る")
 def test_a_directory_that_cannot_be_entered_asks(ws: Path) -> None:
     closed = ws / "closed"
@@ -88,6 +102,19 @@ def test_a_directory_that_cannot_be_entered_asks(ws: Path) -> None:
         assert _bash_place("cd closed", ws) == ws
         v = _verdict(ws, "cd closed; cat ../outside.txt")
         assert v.kind == "reject" and v.reason == "cd: cd target cannot be entered: closed"
+    finally:
+        closed.chmod(0o700)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root は権限を見ずに入る")
+def test_a_physical_cd_through_a_directory_that_cannot_be_entered_asks(ws: Path) -> None:
+    # -P の closed/.. は closed の中を通るので、入れなければ移らない
+    closed = ws / "closed"
+    closed.mkdir(mode=0o600)
+    try:
+        assert _bash_place("cd -P closed/..", ws) == ws
+        v = _verdict(ws, "cd -P closed/..; cat ../outside.txt")
+        assert v.kind == "reject" and v.reason == "cd: cd target cannot be entered: closed/.."
     finally:
         closed.chmod(0o700)
 
@@ -122,6 +149,8 @@ def test_the_name_from_pwd_is_followed(tmp_path: Path, monkeypatch: pytest.Monke
         ("cd l && cd sub && cd ..", "f.txt"),
         ("cd -P l && cd ../..", "y.txt"),
         ("cd -L -P l && cd ../..", "y.txt"),
+        ("cd -P l/..", "x.txt"),
+        ("cd -P l/../..", "y.txt"),
         ("cd a/b && cd ..", "y.txt"),
         ("cd sub && cd ../a", "y.txt"),
     ],

@@ -683,6 +683,9 @@ def _apply_cd(
     if not os.access(resolved, os.X_OK):
         return None, [], f"cd target cannot be entered: {tok}"
     if flags and flags[-1] == "-P":
+        # -P は書いたパスを OS がそのまま辿るので、無い名前や入れない名前の後の .. で戻れない
+        if not os.path.isdir(candidate):
+            return None, [], f"cd target cannot be entered: {tok}"
         return resolved, [resolved], None
     # cd は .. を、シェルが今の場所を呼ぶ名前の上で畳んでから移る（リンクの中からの .. は
     # リンクのある場所）。どの名前から畳んでも、リンクの先から辿った場所と同じときだけ通す
