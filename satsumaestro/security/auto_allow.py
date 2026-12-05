@@ -7,7 +7,7 @@ import glob
 import os
 import re
 import shlex
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -657,37 +657,85 @@ def _path_candidates(args: list[str]) -> Iterator[str]:
         yield tok
 
 
-def _apply_cd(seg: _Segment, cwd: Path, jail: WorkspaceJail) -> tuple[Path | None, str | None]:
-    """``cd`` を検査し、以降のセグメントが基準にする cwd を返す。"""
+def _apply_cd(
+    seg: _Segment, cwd: Path, names: list[Path], jail: WorkspaceJail, env: Mapping[str, str]
+) -> tuple[Path | None, list[Path], str | None]:
+    """``cd`` を検査し、以降のセグメントが基準にする cwd と、シェルがそこを呼ぶ名前を返す。"""
     if seg.sep_before not in (None, ";", "&&") or seg.sep_after not in (None, ";", "&&"):
-        return None, "cd combined with | or ||"
-    if "CDPATH" in os.environ:
-        return None, "CDPATH is set"
+        return None, [], "cd combined with | or ||"
+    if "CDPATH" in env:
+        return None, [], "CDPATH is set"
     args = seg.words[1:]
     flags = [t for t in args if t.startswith("-") and t != "-"]
     targets = [t for t in args if not (t.startswith("-") and t != "-")]
     if any(f not in ("-L", "-P") for f in flags) or len(targets) != 1 or targets[0] == "-":
-        return None, "cd requires exactly one directory"
+        return None, [], "cd requires exactly one directory"
     tok = targets[0]
     if tok.startswith("~") or _BRACE_EXPANSION.search(tok) or any(c in tok for c in _GLOB_CHARS):
-        return None, f"cd target not literal: {tok}"
+        return None, [], f"cd target not literal: {tok}"
     candidate = Path(tok) if Path(tok).is_absolute() else cwd / tok
     try:
         resolved = jail.resolve(candidate)
     except PathEscapeError:
-        return None, f"outside workspace: {tok}"
+        return None, [], f"outside workspace: {tok}"
     if not resolved.is_dir():
-        return None, f"cd target is not a directory: {tok}"
-    return resolved, None
+        return None, [], f"cd target is not a directory: {tok}"
+    if not os.access(resolved, os.X_OK):
+        return None, [], f"cd target cannot be entered: {tok}"
+    if flags and flags[-1] == "-P":
+        # -P は書いたパスを OS がそのまま辿るので、無い名前や入れない名前の後の .. で戻れない
+        if not os.path.isdir(candidate):
+            return None, [], f"cd target cannot be entered: {tok}"
+        return resolved, [resolved], None
+    # cd は .. を、シェルが今の場所を呼ぶ名前の上で畳んでから移る（リンクの中からの .. は
+    # リンクのある場所）。どの名前から畳んでも、リンクの先から辿った場所と同じときだけ通す
+    moved = [_named_target(name, tok) for name in names]
+    if any(m is None or not m.is_dir() or m.resolve() != resolved for m in moved):
+        return None, [], f"cd through a link: {tok}"
+    return resolved, list(dict.fromkeys(m for m in moved if m is not None)), None
+
+
+def _named_target(name: Path, tok: str) -> Path | None:
+    """場所の名前 ``name`` から ``cd tok`` で移る名前（移れなければ None）。"""
+    joined = name / tok
+    kept = Path(joined.anchor)
+    for part in joined.parts[1:]:
+        if part != "..":
+            kept = kept / part
+        elif kept.is_dir():
+            kept = kept.parent
+        else:
+            # bash は、.. で戻る前の名前がディレクトリでないと移らない
+            return None
+    return kept
+
+
+def _start_names(root: Path, env: Mapping[str, str]) -> list[Path]:
+    """シェルが作業場所を呼び得る名前（``env`` の PWD が作業場所を指していれば、その名前も）。"""
+    names = [root]
+    pwd = env.get("PWD", "")
+    try:
+        same = os.path.isabs(pwd) and os.path.samefile(pwd, root)
+    except OSError:
+        same = False
+    named = _named_target(Path(pwd), ".") if same else None
+    if named is not None:
+        names.append(named)
+    return list(dict.fromkeys(names))
 
 
 _CONTROL = re.compile(r"[\x00-\x08\x0a-\x1f\x7f]")
 
 
 def evaluate_auto_allow(
-    command: str, *, jail: WorkspaceJail, secrets: SecretMatcher
+    command: str,
+    *,
+    jail: WorkspaceJail,
+    secrets: SecretMatcher,
+    env: Mapping[str, str] | None = None,
 ) -> AutoAllowVerdict:
-    """``command`` が証明可能に read-only か判定する。"""
+    """``command`` が証明可能に read-only か判定する（``env`` は bash の子に渡す環境の元）。"""
+    env = os.environ if env is None else env
     if not command.strip():
         return _reject("empty command")
     if _CONTROL.search(command):
@@ -699,6 +747,7 @@ def evaluate_auto_allow(
         return _reject(segments)
 
     cwd = jail.root
+    names = _start_names(jail.root, env)
     hits: list[str] = []
     for seg in segments:
         head = seg.words[0]
@@ -716,7 +765,7 @@ def evaluate_auto_allow(
                 return _reject(f"{head}: {why}")
         candidates: list[str] = list(seg.extra_paths)
         if head == "cd":
-            new_cwd, why = _apply_cd(seg, cwd, jail)
+            new_cwd, names, why = _apply_cd(seg, cwd, names, jail, env)
             if new_cwd is None:
                 return _reject(f"cd: {why}")
             cwd = new_cwd
