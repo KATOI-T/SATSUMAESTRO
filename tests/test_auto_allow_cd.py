@@ -139,6 +139,30 @@ def test_a_physical_cd_through_a_directory_that_cannot_be_entered_asks(ws: Path)
         closed.chmod(0o700)
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root は権限を見ずに入る")
+@pytest.mark.parametrize(
+    ("chain", "place", "reason"),
+    [
+        ("cd closed/sub/../..", ".", "cd through a link: closed/sub/../.."),
+        ("cd closed/sub", ".", "cd target is not a directory: closed/sub"),
+        ("cd sub; cd ../closed/sub/../../sub", "sub", "cd through a link: ../closed/sub/../../sub"),
+    ],
+)
+def test_a_cd_under_a_directory_that_cannot_be_entered_asks(
+    ws: Path, chain: str, place: str, reason: str
+) -> None:
+    # 入れないディレクトリの下の名前は調べられない。例外にせず、確認に回す
+    closed = ws / "closed"
+    (closed / "sub").mkdir(parents=True)
+    closed.chmod(0o600)
+    try:
+        assert _bash_place(chain, ws) == (ws / place).resolve()
+        v = _verdict(ws, f"{chain}; cat a/y.txt")
+        assert v.kind == "reject" and v.reason == f"cd: {reason}"
+    finally:
+        closed.chmod(0o700)
+
+
 @pytest.mark.parametrize(
     "chain", ["cd l -P && cd ../..", "cd l -P; cd ../..", "cd l -L -P && cd ../.."]
 )
