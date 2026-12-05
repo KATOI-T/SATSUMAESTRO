@@ -77,13 +77,13 @@ def detect_install(
     if windows is None:
         windows = current_host().is_windows
     brew_prefix = _homebrew_prefix(root)
+    # 走っている .exe は Windows では置き換えられないので、Windows ではどの入れ方でも回さない
     if brew_prefix is not None:
         brew = brew_prefix / "bin" / "brew"
-        found = str(brew) if brew.is_file() else which("brew")
+        found = None if windows else (str(brew) if brew.is_file() else which("brew"))
         return Install("brew", _COMMANDS["brew"], found, windows)
     for kind, marker in _MARKERS:
         if (root / marker).is_file():
-            # 走っている .exe は Windows では置き換えられない
             found = None if windows else which(_COMMANDS[kind][0])
             return Install(kind, _COMMANDS[kind], found, windows)
     return Install("pip", _COMMANDS["pip"], None, windows)

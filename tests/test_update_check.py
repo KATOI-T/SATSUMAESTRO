@@ -83,6 +83,20 @@ def test_homebrew_falls_back_to_the_brew_on_path_and_then_only_shows_the_command
     assert missing.argv == []
 
 
+def test_homebrew_on_windows_only_shows_the_command(tmp_path: Path) -> None:
+    keg = tmp_path / "Cellar" / "satsumaestro" / "0.5.3" / "libexec"
+    keg.mkdir(parents=True)
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / "brew").write_text("")
+
+    in_prefix = detect_install(keg, editable=False, windows=True, which=_no_tools)
+    on_path = detect_install(keg, editable=False, windows=True, which=_tools)
+
+    for found in (in_prefix, on_path):
+        assert (found.kind, found.runnable, found.windows) == ("brew", False, True)
+        assert found.shown == "brew upgrade satsumaestro"
+
+
 def test_another_formula_in_the_cellar_is_not_taken_for_satsumaestro(tmp_path: Path) -> None:
     other = tmp_path / "Cellar" / "python@3.15" / "3.15.0" / "libexec"
     other.mkdir(parents=True)
