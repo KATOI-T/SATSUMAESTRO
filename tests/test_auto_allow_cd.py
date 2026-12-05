@@ -32,6 +32,12 @@ BASH = shutil.which("bash")
 pytestmark = pytest.mark.skipif(BASH is None, reason="bash で確かめる")
 
 
+@pytest.fixture(autouse=True)
+def _no_cdpath(monkeypatch: pytest.MonkeyPatch) -> None:
+    """利用者が CDPATH を出していても、判定と bash を CDPATH なしで比べる。"""
+    monkeypatch.delenv("CDPATH", raising=False)
+
+
 @pytest.fixture
 def ws(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """作業場所 ``top/ws``。``l`` は中の深いディレクトリ ``a/b/c`` へのリンク。"""
@@ -210,7 +216,6 @@ def test_the_start_name_comes_from_the_environment_the_child_gets(
 def test_cdpath_is_read_from_the_environment_the_child_gets(
     ws: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("CDPATH", raising=False)
     v = _verdict(ws, "cd sub && ls", {"CDPATH": str(ws / "a")})
     assert v.kind == "reject" and v.reason == "cd: CDPATH is set"
     monkeypatch.setenv("CDPATH", str(ws / "a"))
@@ -254,7 +259,7 @@ async def test_the_runtime_checks_with_the_environment_it_gives_bash(
     # 作業場所のパスを書くと ../ の一般の注意が出ないので、自動許可の判定だけで決まる
     root, named = _named_workspace(tmp_path)
     monkeypatch.delenv("PWD", raising=False)
-    env = {k: v for k, v in os.environ.items() if k != "CDPATH"}
+    env = dict(os.environ)
     command = f"{_CLIMB} && cat f.txt {root}/sub/f.txt"
     assert await _cards(root, command, {**env, "PWD": str(named)}) == 1
     assert await _cards(root, command, env) == 0
