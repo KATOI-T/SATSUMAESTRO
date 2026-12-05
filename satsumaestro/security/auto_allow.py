@@ -729,6 +729,27 @@ def _path_candidates(args: list[str]) -> Iterator[str]:
 
 # 最初の位置引数が検索語のコマンド
 _PATTERN_FIRST = frozenset({"grep", "egrep", "fgrep", "rg"})
+# grep が値を取るオプション（-e・-f は検索語を渡す形なので、_unopened が先に見る）
+_GREP_VALUE_OPTS = frozenset(
+    {
+        "-A",
+        "--after-context",
+        "-B",
+        "--before-context",
+        "-C",
+        "--context",
+        "-m",
+        "--max-count",
+        "-D",
+        "--devices",
+        "--label",
+        "--include",
+        "--exclude",
+        "--exclude-dir",
+        "--exclude-from",
+        "--binary-files",
+    }
+)
 
 
 def _unopened(head: str, args: list[str], count: int) -> Sequence[int]:
@@ -749,9 +770,32 @@ def _unopened(head: str, args: list[str], count: int) -> Sequence[int]:
                 return ()
         elif tok.startswith("-") and ("e" in tok or "f" in tok):
             return ()
-    # 候補はオプションの値が先に並ぶ（_path_candidates）。その次が最初の位置引数
+    # 候補はオプションに付いた値が先に並び、その次に位置引数が並ぶ（_path_candidates）。
+    # 検索語は、オプションが次の語で取る値（-A 1 の 1）を飛ばした最初の位置引数
+    takes = _RG_VALUE_OPTS if head == "rg" else _GREP_VALUE_OPTS
     slot = sum(1 for _ in _option_values(args))
+    value_next = False
+    for tok in options:
+        if tok.startswith("-"):
+            value_next = _value_follows(tok, takes)
+        elif value_next:
+            value_next = False
+            slot += 1
+        else:
+            break
     return (slot,) if slot < count else ()
+
+
+def _value_follows(tok: str, takes: frozenset[str]) -> bool:
+    """オプション ``tok`` の値が次の語か（``takes`` は値を取るオプション）。"""
+    if tok.startswith("--"):
+        # --opt=value は値を持っている
+        return tok in takes
+    # まとめ書き（-nA）は、値を取る字が最後にあるときだけ、次の語が値
+    for i, letter in enumerate(tok[1:], start=1):
+        if f"-{letter}" in takes:
+            return i == len(tok) - 1
+    return False
 
 
 def _apply_cd(seg: _Segment, cwd: Path, jail: WorkspaceJail) -> tuple[Path | None, str | None]:

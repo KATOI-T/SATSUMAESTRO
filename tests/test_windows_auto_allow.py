@@ -236,6 +236,14 @@ def test_another_share_is_refused_without_touching_it(
         'rg -n "x:" a.txt',
         "tr ':' '-' < a.txt",
         "cat a.txt | grep -n 'TODO: x'",
+        # 値を次の語で取るオプションの後ろ（値を検索語と取り違えない）
+        'grep -A 1 "TODO:" a.txt',
+        'grep -n -m 2 "TODO:" a.txt',
+        'grep -nA 1 -B1 "TODO:" a.txt',
+        'grep --max-count 2 "TODO:" a.txt',
+        'grep -C 2 -- "TODO:" a.txt',
+        'rg -g "*.txt" -m 1 "x:" a.txt',
+        'rg --max-count 1 "x:" a.txt',
     ],
 )
 def test_a_pattern_is_not_refused_as_a_name(ws: Path, command: str) -> None:
@@ -253,6 +261,9 @@ def test_a_pattern_is_not_refused_as_a_name(ws: Path, command: str) -> None:
         ('grep --reg="TODO" a.txt.', "a.txt."),
         ("grep -fa.txt sub/f.txt.", "sub/f.txt."),
         ("grep - a.txt.", "a.txt."),
+        ('grep -A 1 "TODO" a.txt.', "a.txt."),
+        ('grep -m 1 "TODO:" a.txt:x', "a.txt:x"),
+        ('grep --exclude-from a.txt. "TODO:" sub/f.txt', "a.txt."),
         ("rg --files a.txt. sub/f.txt", "a.txt."),
         ("git show HEAD:a.txt", "HEAD:a.txt"),
     ],
