@@ -666,9 +666,10 @@ def _apply_cd(
     if "CDPATH" in env:
         return None, [], "CDPATH is set"
     args = seg.words[1:]
-    flags = [t for t in args if t.startswith("-") and t != "-"]
-    targets = [t for t in args if not (t.startswith("-") and t != "-")]
-    if any(f not in ("-L", "-P") for f in flags) or len(targets) != 1 or targets[0] == "-":
+    # シェルは行き先の後ろの語をオプションとして読まない（捨てるか、cd を失敗させる）ので、
+    # オプションは行き先の前だけ、行き先は最後の 1 語だけを受ける
+    flags, targets = args[:-1], args[-1:]
+    if any(f not in ("-L", "-P") for f in flags) or not targets or targets[0].startswith("-"):
         return None, [], "cd requires exactly one directory"
     tok = targets[0]
     if tok.startswith("~") or _BRACE_EXPANSION.search(tok) or any(c in tok for c in _GLOB_CHARS):
