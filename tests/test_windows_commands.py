@@ -122,6 +122,27 @@ def test_a_command_too_complex_to_read_goes_to_the_card(tmp_path: Path) -> None:
     assert remember_blocker("bash", {"command": "echo {1..2000}"}) == UNPARSABLE
 
 
+_HIDDEN_SHELL = "bash <<< 'cmd //c del x'"
+
+
+@pytest.mark.usefixtures("on_windows")
+@pytest.mark.parametrize(
+    "command",
+    [
+        f"{_HIDDEN_SHELL}; echo {{1..2000}}",
+        f"f() {{ f; }}; f; {_HIDDEN_SHELL}",
+        "".join(f"true && cd /tmp/c{k}; " for k in range(16)) + _HIDDEN_SHELL,
+    ],
+    ids=["braces", "recursion", "places"],
+)
+def test_a_command_too_complex_to_read_stops_in_read_only(tmp_path: Path, command: str) -> None:
+    # 読み切れない文は、中の Windows のシェルも見えないので、read-only では確認に回さずに止める
+    assert review_command(command, RO, tmp_path).kind == "block"
+    for mode in (WW, DFA):
+        verdict = review_command(command, mode, tmp_path)
+        assert verdict.kind == "warn" and "too complex" in verdict.message, (mode, verdict)
+
+
 @pytest.mark.usefixtures("on_windows")
 def test_ordinary_commands_are_unchanged_on_windows(tmp_path: Path) -> None:
     for command in ("ls -la", "git status", "grep -rn foo .", "echo format", "winpty ls -la"):

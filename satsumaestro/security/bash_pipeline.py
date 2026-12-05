@@ -498,8 +498,14 @@ def _windows_warning(found: WindowsCommand | None) -> Verdict:
 def _windows_in_read_only(found: WindowsCommand | None, mode: PermissionMode) -> Verdict:
     """read-only で、文のどこかにある Windows のシェルと状態を変えるコマンドを止める。"""
     # read-only の検査が読まない所（シェルへの入力・env -S の中）にある名前も、同じ理由で止める
-    if mode is not PermissionMode.READ_ONLY or found is None or found.kind == "complex":
+    if mode is not PermissionMode.READ_ONLY or found is None:
         return _PASS
+    if found.kind == "complex":
+        # 読み切れない文は、中にシェルやコマンドがあっても見えないので、確認に回さずに止める
+        return _stop(
+            "the command is too complex to check for other shells and Windows commands; "
+            "read-only mode does not allow it"
+        )
     return _review_simple(found.name, [], 0)
 
 
