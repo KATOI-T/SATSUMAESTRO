@@ -111,7 +111,7 @@ async def test_unrequested_rm_of_session_output_is_blocked_without_a_card(tmp_pa
     user = _Capture()
     await rt.run_turn("ダッシュボードを作成して", user)  # type: ignore[arg-type]
     script += [
-        _bash("r1", f"cd {tmp_path} && rm -rf dashboards"),
+        _bash("r1", f"cd {tmp_path.as_posix()} && rm -rf dashboards"),
         [TextDelta(text="確認しました。"), MessageStop()],
     ]
     summary = await rt.run_turn("続けて", user)  # type: ignore[arg-type]
@@ -190,7 +190,7 @@ def test_state_dir_deletion_is_prohibited(tmp_path: Path) -> None:
     for command in (
         "rm -rf .satsuma",
         "rm -rf .satsuma/plans/plan.md",
-        f"cd {tmp_path} && rm -rf .satsuma/sessions",
+        f"cd {tmp_path.as_posix()} && rm -rf .satsuma/sessions",
         "find .satsuma -delete",
     ):
         reason = check_bash(command, tmp_path)
@@ -210,7 +210,7 @@ def test_config_home_is_prohibited(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     workspace = tmp_path / "work"
     workspace.mkdir()
     monkeypatch.setenv("SATSUMA_CONFIG_HOME", str(home))
-    assert check_bash(f"rm -rf {home}/logs", workspace) is not None
+    assert check_bash(f"rm -rf {home.as_posix()}/logs", workspace) is not None
     assert check_path(str(home), workspace) is not None
 
 
@@ -232,9 +232,12 @@ def test_similar_names_are_not_state_dirs(tmp_path: Path) -> None:
 def test_bash_targets(tmp_path: Path) -> None:
     root = tmp_path.resolve()
     assert bash_targets("rm -rf a b && ls", tmp_path) == [root / "a", root / "b"]
-    assert bash_targets(f"cd {tmp_path}/x && rm y", tmp_path) == [root / "y", root / "x" / "y"]
+    assert bash_targets(f"cd {tmp_path.as_posix()}/x && rm y", tmp_path) == [
+        root / "y",
+        root / "x" / "y",
+    ]
     (tmp_path / "x").mkdir()
-    assert bash_targets(f"cd {tmp_path}/x && rm y", tmp_path) == [root / "x" / "y"]
+    assert bash_targets(f"cd {tmp_path.as_posix()}/x && rm y", tmp_path) == [root / "x" / "y"]
     assert bash_targets("ls -la", tmp_path) == []
 
 

@@ -212,7 +212,8 @@ def ws(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 def _call(ws: Path, case: _Case) -> ToolUse:
     target = ws / "conf.env"
     if isinstance(case.before, str):
-        target.write_text(case.before, encoding="utf-8")
+        # 行末は書かれたまま置く（Windows の write_text は \n を \r\n に変える）
+        target.write_bytes(case.before.encode("utf-8"))
     elif isinstance(case.before, bytes):
         target.write_bytes(case.before)
     return ToolUse(id="p", name=case.tool, input={"path": "conf.env", **case.inp})

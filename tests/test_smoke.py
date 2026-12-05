@@ -36,6 +36,11 @@ REQUIRED_ENV_KEYS = [
 ]
 
 
+# Windows のアプリ制御（スマート アプリ コントロールなど）が実行ファイルを止めたときの WinError。
+# 署名の無い .venv\Scripts\satsumaestro.exe が当たる（python -m の側は下のテストが確かめる）
+_BLOCKED_BY_APP_CONTROL = 4551
+
+
 @pytest.mark.parametrize("module", SUBPACKAGES)
 def test_smoke_import(module: str) -> None:
     """各サブパッケージが例外なく import できる。"""
@@ -46,12 +51,17 @@ def test_smoke_version() -> None:
     """``satsumaestro --version`` がサブプロセスで 0 終了しバージョンを出力する。"""
     from satsumaestro import __version__
 
-    result = subprocess.run(
-        ["satsumaestro", "--version"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    try:
+        result = subprocess.run(
+            ["satsumaestro", "--version"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError as error:
+        if getattr(error, "winerror", None) != _BLOCKED_BY_APP_CONTROL:
+            raise
+        pytest.skip("Windows application control blocks the launcher in .venv\\Scripts")
     assert result.returncode == 0, result.stderr
     assert __version__ in result.stdout
 

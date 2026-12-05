@@ -28,13 +28,7 @@ FORBIDDEN = {
 
 # まだ osdep に移していない呼び出しと、それが残っているファイル。移したら外す
 PENDING = {
-    ".geteuid": {"security/deletion_guard.py"},
-    "shutil.which": {
-        "evals/agents.py",
-        "tools/lsp/servers.py",
-        "tools/syntax_check.py",
-        "util/install.py",
-    },
+    "shutil.which": {"evals/agents.py", "util/install.py"},
     # 構文検査の一時ファイルに書くだけ（利用者のファイルではない）
     "tools: .write_text": {"tools/syntax_check.py"},
 }
@@ -55,8 +49,8 @@ def os_specific_uses(source: str, *, in_tools: bool = False) -> set[str]:
             found.add(f".{node.attr}")
             if isinstance(node.value, ast.Name):
                 found.add(f"{node.value.id}.{node.attr}")
-            if in_tools and node.attr == "write_text":
-                found.add("tools: .write_text")
+            if in_tools and node.attr in ("write_text", "rmtree"):
+                found.add(f"tools: .{node.attr}")
         elif isinstance(node, ast.ImportFrom):
             found.update(f".{alias.name}" for alias in node.names)
             found.update(f"{node.module}.{alias.name}" for alias in node.names)
@@ -165,3 +159,43 @@ def test_os_specific_process_calls_stay_in_osdep(name: str) -> None:
 @pytest.mark.parametrize("name", sorted(PENDING))
 def test_calls_not_yet_moved_are_only_where_listed(name: str) -> None:
     assert uses_outside_osdep().get(name, set()) == PENDING[name]
+
+
+def test_tools_delete_through_osdep() -> None:
+    # 利用者のファイルを消すツールは osdep.files を通す（Windows のジャンクション・読み取り専用）
+    assert uses_outside_osdep().get("tools: .rmtree", set()) == set()
+
+
+_SPAWN_KWARGS = frozenset({"isolate_kwargs", "foreground_kwargs"})
+
+
+def adoption_gap(source: str) -> int:
+    """``source`` で、切り離して起こす引数を作る呼び出しの数から ``adopt`` の呼び出しの数を引く。"""
+    spawns = adopts = 0
+    for node in ast.walk(ast.parse(source)):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        name = func.id if isinstance(func, ast.Name) else getattr(func, "attr", None)
+        spawns += name in _SPAWN_KWARGS
+        adopts += name == "adopt"
+    return spawns - adopts
+
+
+def test_the_adoption_check_counts_calls_not_imports() -> None:
+    imported_only = (
+        "from satsumaestro.osdep.process import adopt, isolate_kwargs\n"
+        "async def run(spawn):\n"
+        "    proc = await spawn(**isolate_kwargs())\n"
+    )
+    assert adoption_gap(imported_only) == 1
+    assert adoption_gap(imported_only + "    adopt(proc)\n") == 0
+    assert adoption_gap(imported_only + "    process.adopt(proc)\n") == 0
+
+
+def test_isolated_children_are_adopted() -> None:
+    # Windows は止めて起こすので、起こした直後に adopt しないと子が動かない（孫も Job に入らない）
+    uses = uses_outside_osdep()
+    spawners = uses.get(".isolate_kwargs", set()) | uses.get(".foreground_kwargs", set())
+    gaps = {rel: adoption_gap((PACKAGE / rel).read_text(encoding="utf-8")) for rel in spawners}
+    assert spawners and all(gap <= 0 for gap in gaps.values()), gaps

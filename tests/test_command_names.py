@@ -6,6 +6,9 @@ from pathlib import Path
 
 import pytest
 
+from satsumaestro.osdep import paths as paths_mod
+from satsumaestro.osdep import shell as shell_mod
+from satsumaestro.osdep.host import Host
 from satsumaestro.security import deletion_guard, self_invocation_guard, state_write_guard
 from satsumaestro.security.deletion_guard import simple_commands
 
@@ -129,7 +132,10 @@ def test_ordinary_aliases_and_deletions_still_run(ws: Path, command: str) -> Non
     assert state_write_guard.check_bash(command, ws) is None
 
 
-def test_simple_commands_keep_the_letter_case() -> None:
+def test_simple_commands_keep_the_letter_case(monkeypatch: pytest.MonkeyPatch) -> None:
+    # POSIX のシェルは名前の大小を区別する（Windows が畳むのは test_windows_permissions で見る）
+    for module in (shell_mod, paths_mod):
+        monkeypatch.setattr(module, "current_host", lambda: Host("posix", "arm64"))
     assert simple_commands("LS -l; ENV rm x; sudo RM -rf b") == [
         (False, "LS", ["-l"]),
         (False, "ENV", ["rm", "x"]),

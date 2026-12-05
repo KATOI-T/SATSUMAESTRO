@@ -25,7 +25,9 @@ def _renderer(loading_model: str | None) -> RichRenderer:
 
 def _status(r: RichRenderer) -> str:
     out = io.StringIO()
-    Console(file=out, force_terminal=False, width=100).print(r._live_renderable())
+    # 古い Windows コンソールと判定されると、バーが - になる（pytest の取り込みの下で起きる）
+    console = Console(file=out, force_terminal=False, width=100, legacy_windows=False)
+    console.print(r._live_renderable())
     return out.getvalue()
 
 

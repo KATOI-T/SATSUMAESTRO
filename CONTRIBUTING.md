@@ -10,8 +10,8 @@ welcome. By taking part you agree to follow the [Code of Conduct](CODE_OF_CONDUC
 
 ## Development setup
 
-You need Python 3.12 or later, [uv](https://docs.astral.sh/uv/), git and make. macOS and Linux are
-supported; on Windows, work inside WSL2.
+You need Python 3.12 or later, [uv](https://docs.astral.sh/uv/), git and make. macOS, Linux and
+Windows are supported (on Windows, see [Developing on Windows](#developing-on-windows)).
 
 ```bash
 git clone https://github.com/<you>/SATSUMAESTRO.git   # your fork
@@ -46,6 +46,25 @@ need a model or a GPU.
 
 `make help` lists every target. The targets are thin wrappers around `uv run <tool>`, so you can also
 run the tools directly.
+
+### Developing on Windows
+
+Install [Git for Windows](https://gitforwindows.org/): commands and hooks run in its Git Bash, and some
+tests start it. Windows has no `make`, so install it or run the commands behind the targets, which
+are thin wrappers around uv:
+
+```powershell
+uv sync
+uv run python -m pre_commit install
+uv run python -m pytest -m "not smoke"
+```
+
+- The REPL smoke tests (`make smoke`) drive the REPL in a pty and run only on macOS and Linux. Tests
+  marked `posix_only` are skipped on Windows.
+- Tests that create symbolic links are skipped when the account cannot create them (no Developer
+  Mode or admin rights).
+- Smart App Control can block the unsigned launchers in `.venv\Scripts` (`pytest.exe` and others).
+  Start the tools with `python -m`, as the Makefile and the pre-commit hooks do.
 
 ### Pre-commit hooks
 

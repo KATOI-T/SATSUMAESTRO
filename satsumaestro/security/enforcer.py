@@ -7,6 +7,7 @@ from pathlib import Path, PurePath
 from typing import Any
 
 from satsumaestro.osdep.paths import names_component, resolve_from
+from satsumaestro.osdep.shell import host_path
 from satsumaestro.util.paths import inside_entry
 
 
@@ -90,9 +91,11 @@ def _targets_git_dir(inp: Any, root: Path | None = None) -> bool:
         if value is None and isinstance(inp, dict):
             value = inp.get(key)
         if isinstance(value, str) and value:
-            if names_component(PurePath(value), ".git"):
+            # Windows は jail と同じく Git Bash の形（/c/x）を写してから見る
+            target = host_path(value)
+            if any(names_component(PurePath(v), ".git") for v in (value, target)):
                 return True
-            if root is not None and _resolves_into_git(value, root):
+            if root is not None and _resolves_into_git(target, root):
                 return True
     return False
 

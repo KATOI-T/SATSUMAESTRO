@@ -10,9 +10,10 @@ from typing import ClassVar, Literal
 
 from pydantic import BaseModel, Field
 
-from satsumaestro.osdep.process import foreground_kwargs, kill_foreground
+from satsumaestro.osdep.host import current_host
+from satsumaestro.osdep.process import adopt, foreground_kwargs, kill_foreground
 from satsumaestro.osdep.proctext import decode_output
-from satsumaestro.osdep.shell import current_shell
+from satsumaestro.osdep.shell import command_name, current_shell
 from satsumaestro.security.enforcer import PermissionMode
 from satsumaestro.security.sandbox import (
     AUTO_ALLOWED_GIT_CONFIG,
@@ -63,9 +64,9 @@ def benign_exit(command: str, returncode: int | None) -> bool:
             continue
         last.append(tok)
     words = [w for w in last if not ("=" in w and not w.startswith("-"))]
-    while words and os.path.basename(words[0]) in _ASSIGNMENT_OR_WRAPPER:
+    while words and command_name(words[0]) in _ASSIGNMENT_OR_WRAPPER:
         words = words[1:]
-    return bool(words) and os.path.basename(words[0]) in _EXIT1_IS_ANSWER
+    return bool(words) and command_name(words[0]) in _EXIT1_IS_ANSWER
 
 
 _TEST_RUNNERS = frozenset(
@@ -110,7 +111,7 @@ def _simple_commands(command: str) -> list[list[str]]:
 
 def _head(words: list[str]) -> list[str]:
     """代入と前置きを外した、実際に走るコマンドからの語の並び（小文字・パスは名前だけ）。"""
-    rest = [os.path.basename(w).lower() for w in words if not ("=" in w and not w.startswith("-"))]
+    rest = [command_name(w).lower() for w in words if not ("=" in w and not w.startswith("-"))]
     while rest:
         if rest[0] in _PREFIXES:
             rest = rest[1:]
@@ -158,14 +159,19 @@ def _clip_output(text: str) -> str:
 
 MAX_TIMEOUT_S = 600.0
 
+# モデルにどのシェルで動くかを伝える。ツールの定義は読み込みの時点で決まるので、OS もそこで見る
+COMMAND_DESCRIPTION = (
+    "Shell command to run with Git Bash (bash) from the workspace root."
+    if current_host().is_windows
+    else "Shell command to run with /bin/sh from the workspace root."
+)
+
 
 class Bash(Tool):
     """workspace 内でのシェルコマンド実行。"""
 
     class Input(BaseModel):
-        command: str = Field(
-            description="Shell command to run with /bin/sh from the workspace root."
-        )
+        command: str = Field(description=COMMAND_DESCRIPTION)
         timeout_s: float = Field(
             default=120.0,
             gt=0.0,
@@ -246,15 +252,17 @@ class Bash(Tool):
                     f'Read incremental output with bash_output(task_id="{task.task_id}").'
                 )
             )
+        argv, shell_env = current_shell().launch(inp.command, env)
         proc = await asyncio.create_subprocess_exec(
-            *current_shell().argv(inp.command),
+            *argv,
             cwd=ctx.workspace_root,
-            env=env,
+            env=shell_env,
             stdin=DEVNULL,
             stdout=PIPE,
             stderr=STDOUT,
             **foreground_kwargs(),
         )
+        adopt(proc)  # Windows: 子ごとの Job に入れる
         timeout_s = min(inp.timeout_s, MAX_TIMEOUT_S)
         try:
             out, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout_s)

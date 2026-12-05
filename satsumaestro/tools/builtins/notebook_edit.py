@@ -121,5 +121,8 @@ class NotebookEdit(Tool):
             summary = f"deleted cell {inp.cell_id}"
 
         text = json.dumps(nb, ensure_ascii=False, indent=1) + "\n"
-        await asyncio.to_thread(write_text_file, real, text, doc.newline, doc.bom)
+        try:
+            await asyncio.to_thread(write_text_file, real, text, doc.newline, doc.bom)
+        except OSError as e:
+            raise ToolError(fs_errors.describe(e, inp.notebook_path)) from e
         return ToolResult(output=f"{summary}; notebook now has {len(cells)} cells")

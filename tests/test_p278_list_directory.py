@@ -41,9 +41,9 @@ def ws(tmp_path: Path) -> Path:
     root = tmp_path / "ws"
     root.mkdir()
     (root / "src").mkdir()
-    (root / "src" / "app.py").write_text("print('a')\n", encoding="utf-8")
+    (root / "src" / "app.py").write_bytes(b"print('a')\n")
     (root / "tests").mkdir()
-    (root / "README.md").write_text("# demo\n", encoding="utf-8")
+    (root / "README.md").write_bytes(b"# demo\n")
     (root / "big.bin").write_bytes(b"\0" * 2048)
     return root
 
@@ -64,10 +64,10 @@ def test_format_size() -> None:
 
 
 async def test_ignore_rules_skip_entries_and_count_them(ws: Path) -> None:
-    (ws / ".gitignore").write_text("node_modules/\n*.log\n", encoding="utf-8")
+    (ws / ".gitignore").write_bytes(b"node_modules/\n*.log\n")
     (ws / "node_modules" / "left-pad").mkdir(parents=True)
-    (ws / "node_modules" / "left-pad" / "index.js").write_text("x\n", encoding="utf-8")
-    (ws / "debug.log").write_text("noise\n", encoding="utf-8")
+    (ws / "node_modules" / "left-pad" / "index.js").write_bytes(b"x\n")
+    (ws / "debug.log").write_bytes(b"noise\n")
     (ws / ".git").mkdir()
     (ws / "__pycache__").mkdir()
     (ws / ".github").mkdir()

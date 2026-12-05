@@ -10,7 +10,8 @@ from pathlib import Path
 
 from satsumaestro.config.models import RuntimeConfig
 from satsumaestro.i18n.state import LanguageState
-from satsumaestro.osdep.process import isolate_kwargs, kill_tree, resolve_executable
+from satsumaestro.osdep.host import Host, current_host
+from satsumaestro.osdep.process import adopt, isolate_kwargs, kill_tree, resolve_executable
 from satsumaestro.osdep.proctext import decode_output
 from satsumaestro.prompt.instructions import discover_instructions
 from satsumaestro.util import chunking
@@ -350,13 +351,7 @@ class SystemPromptBuilder:
 
     def _env_lines(self, cwd: Path) -> str:
         """cwd / OS / 日付（可変値は必ず境界後）。"""
-        today = datetime.date.today().isoformat()
-        return (
-            "# Environment\n"
-            f"- Working directory: {cwd}\n"
-            f"- Platform: {platform.system()} ({platform.machine()})\n"
-            f"- Date: {today}"
-        )
+        return env_lines(cwd, datetime.date.today().isoformat())
 
     async def _git_status_diff(self, cwd: Path) -> str:
         """system の git 節（``git status --short`` ＋ ファイルごとの増減行数。非 git は空）。"""
@@ -446,6 +441,28 @@ def _is_claude_model(model: str) -> bool:
     return any(k in m for k in ("claude", "opus", "sonnet", "haiku", "anthropic"))
 
 
+# Windows で bash ツールが動かすシェルの案内（モデルが読む文なので英語）
+WINDOWS_SHELL_LINE = (
+    "- Shell: Git Bash (bash) on Windows. Use bash syntax and forward slashes in paths (bash "
+    "reads a backslash as an escape character); C:\\Users\\me is /c/Users/me in the shell."
+)
+
+
+def env_lines(cwd: Path, today: str, host: Host | None = None) -> str:
+    """system prompt の環境の節（Windows はシェルの 1 行を足し、場所を / 区切りで出す）。"""
+    # C:/Users/me/proj は Git Bash でも Windows のプログラムでも通る。POSIX の文面は変えない
+    windows = (host or current_host()).is_windows
+    lines = [
+        "# Environment",
+        f"- Working directory: {cwd.as_posix() if windows else cwd}",
+        f"- Platform: {platform.system()} ({platform.machine()})",
+    ]
+    if windows:
+        lines.append(WINDOWS_SHELL_LINE)
+    lines.append(f"- Date: {today}")
+    return "\n".join(lines)
+
+
 async def _git_config(cwd: Path, *opts: str) -> str | None:
     # 読めないバイトを置き換えの字にして、名前の読めないフィルタを打ち消せないと分かるようにする。
     data = await _git_bytes(cwd, "config", "--list", *opts, "--null")
@@ -502,6 +519,7 @@ async def _git_bytes(cwd: Path, *args: str) -> bytes | None:
             stderr=asyncio.subprocess.DEVNULL,
             **isolate_kwargs(),
         )
+        adopt(proc)  # Windows: 子ごとの Job に入れる
     except OSError:
         return None
 

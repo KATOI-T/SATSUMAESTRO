@@ -72,10 +72,15 @@ def find_workspace_root(start: Path) -> Path:
     git_root = find_git_root(start)
     if git_root is not None:
         return git_root
-    config_home = _resolved(default_config_home())
+    # ホームの .satsuma は、設定の置き場所を SATSUMA_CONFIG_HOME で移していても作業場所の印にしない
+    config_homes = {_resolved(default_config_home())}
+    home = Path(os.path.expanduser("~"))
+    if home.is_absolute():
+        config_homes.add(_resolved(home / AGENT_DIRNAME))
     for parent in (start, *start.parents):
         state_dir = parent / AGENT_DIRNAME
-        if (state_dir.is_dir() and state_dir != config_home) or (
+        # リンクの .satsuma（dotfiles の置き場など）は、指す先で比べる
+        if (state_dir.is_dir() and _resolved(state_dir) not in config_homes) or (
             parent / f"{AGENT_DIRNAME}.json"
         ).is_file():
             return parent

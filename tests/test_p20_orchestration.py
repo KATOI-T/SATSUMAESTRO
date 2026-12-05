@@ -671,6 +671,7 @@ async def test_bash_cancel_kills_subprocess(
 
 async def test_bash_cancel_after_process_exit_keeps_cancelled() -> None:
     class _ExitedProc:
+        pid = 999_999
         returncode = 0
         waited = False
 

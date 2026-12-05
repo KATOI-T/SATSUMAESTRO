@@ -7,6 +7,7 @@ from collections.abc import Iterable
 from pathlib import Path
 
 from satsumaestro.i18n.text import ui
+from satsumaestro.osdep.paths import display
 
 UNREQUESTED_DELETION_PREFIX = "deletion stopped:"
 
@@ -84,7 +85,7 @@ def _names(files: list[Path], workspace: Path, *, screen: bool = False) -> str:
 
 
 def _label(path: Path, workspace: Path, *, screen: bool) -> str:
-    name = str(path.relative_to(workspace)) if path.is_relative_to(workspace) else str(path)
+    name = display(path.relative_to(workspace)) if path.is_relative_to(workspace) else str(path)
     if not screen:
         return name
     try:

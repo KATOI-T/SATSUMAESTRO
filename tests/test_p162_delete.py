@@ -91,7 +91,8 @@ def test_prohibited_paths_for_delete_tool(ws: Path) -> None:
         assert reason is not None and reason.startswith(PROHIBITED_DELETION_PREFIX), path
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root はどこでも消せる")
+@pytest.mark.posix_only  # 権限ビットで書き込みを止める
+@pytest.mark.skipif(getattr(os, "geteuid", lambda: 1)() == 0, reason="root はどこでも消せる")
 def test_needs_privilege(ws: Path) -> None:
     locked = ws / "locked"
     locked.mkdir()

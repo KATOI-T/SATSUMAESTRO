@@ -43,6 +43,7 @@ def _arg(argv: list[str], flag: str) -> str:
     return argv[argv.index(flag) + 1]
 
 
+@pytest.mark.posix_only  # 偽のプログラムが shebang のスクリプト（Windows は起こせない）
 @pytest.mark.usefixtures("exercise")
 def test_aider_runs_like_the_official_benchmark_and_resumes_its_history(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -73,6 +74,7 @@ def test_aider_runs_like_the_official_benchmark_and_resumes_its_history(
     assert result.iterations == 4 and result.usage.input_tokens == 100
 
 
+@pytest.mark.posix_only  # 採点は scripts の run_group（プロセスグループ）で回す
 @pytest.mark.usefixtures("exercise")
 def test_opencode_continues_the_same_session(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -133,6 +135,7 @@ def test_official_test_commands_for_cpp_go_and_java() -> None:
         pg.test_command("cobol")
 
 
+@pytest.mark.posix_only  # true は Windows に無い（run_group もプロセスグループを使う）
 def test_java_disabled_tests_are_turned_on(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     src = tmp_path / "src"
     test = "src/test/java/ATest.java"
@@ -247,11 +250,11 @@ def test_build_outputs_are_removed_after_the_exercise(tmp_path: Path) -> None:
         (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / rel).write_text("x")
     pg.remove_build_outputs(tmp_path)
-    assert sorted(str(p.relative_to(tmp_path)) for p in tmp_path.rglob("*") if p.is_file()) == [
-        "src/keep.rs"
-    ]
+    left = sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*") if p.is_file())
+    assert left == ["src/keep.rs"]
 
 
+@pytest.mark.posix_only  # 採点は scripts の run_group（プロセスグループ）で回す
 @pytest.mark.usefixtures("exercise")
 def test_satsuma_gets_the_effort_through_the_copied_settings(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -271,6 +274,7 @@ def test_satsuma_gets_the_effort_through_the_copied_settings(
     assert seen[0]["provider"]["sampling"]["reasoning_effort"] == "high"  # type: ignore[index]
 
 
+@pytest.mark.posix_only  # 偽のプログラムが shebang のスクリプト（Windows は起こせない）
 def test_relative_places_reach_the_harnesses_as_absolute_paths(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

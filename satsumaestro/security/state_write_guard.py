@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import shlex
 from collections.abc import Iterable
-from pathlib import Path
+from pathlib import Path, PurePath
 
+from satsumaestro.osdep.paths import foreign_share
 from satsumaestro.security import command_words
 from satsumaestro.security.auto_allow import (
     _AUTO_ALLOW_COMMANDS,
@@ -16,23 +17,27 @@ from satsumaestro.security.auto_allow import (
 from satsumaestro.security.deletion_guard import (
     _DIR_ACTIONS,
     _absolute,
+    _as_read,
     _directory_change,
     _expand,
     _find_actions,
     _find_reaches_state,
+    _Here,
     _in_agent_state,
     _in_shell,
     _located_commands,
+    _may_name,
     _moved,
     _named_state_dirs,
-    _Place,
     _place,
     _runs_deleter,
     _scripts,
     _sets_cdpath,
     _settled,
     _unwrap,
+    _where,
     script_places,
+    start_places,
 )
 from satsumaestro.tools.mkdir_hint import pure_mkdir_targets
 from satsumaestro.util.paths import AGENT_DIRNAME
@@ -126,22 +131,36 @@ def config_file_tool(name: str, path: str, cwd: Path) -> Path | None:
     """ファイル書き込みツールの対象がエージェントの設定ファイルなら、そのパス。"""
     if name not in _WRITE_TOOL_PATH_FIELDS or not path:
         return None
-    return next((t for t in _expand(path, cwd.resolve()) if is_config_file(t)), None)
+    workspace = cwd.resolve()
+    return next((t for t in _expand(path, workspace) if is_config_file(t, workspace)), None)
 
 
 def config_file_bash(command: str, cwd: Path) -> Path | None:
     """bash がエージェントの設定ファイルを書き換え得るなら、そのパス。"""
     workspace = cwd.resolve()
-    touched = [t for t in _mentioned_paths(command, workspace) if is_config_file(t)]
+    paths, unplaced = _mentions(command, workspace, True)
+    placed = paths + _named_state_dirs(unplaced, workspace)
+    touched = [t for t in placed if is_config_file(t, workspace)]
+    # 場所の決まらない語（行き先の読めないリンクの先など）は、どこにも当てはめず、書かれた名前で見る
+    touched += [Path(raw) for raw in unplaced if _names_config_file(raw)]
     if not touched or _read_only(command, workspace):
         return None
     return touched[0]
 
 
-def is_config_file(target: Path) -> bool:
+def is_config_file(target: Path, workspace: Path) -> bool:
     """エージェントの設定ファイル（リンクならリンク先も見る）か。"""
-    names = {target.name.lower(), target.resolve().name.lower()}
+    names = {target.name.lower()}
+    # 別の共有には触れない（触れると接続する）
+    if not foreign_share(target, workspace):
+        names.add(target.resolve().name.lower())
     return bool(names & AGENT_CONFIG_FILES)
+
+
+def _names_config_file(raw: str) -> bool:
+    """場所の決まらない語 ``raw`` の最後の名前（グロブでもよい）が、設定ファイルを指し得るか。"""
+    leaf = PurePath(raw).name
+    return any(_may_name(leaf, name) for name in AGENT_CONFIG_FILES)
 
 
 def _reason(target: Path) -> str:
@@ -172,30 +191,36 @@ def _find_writes_state(command: str, workspace: Path) -> Path | None:
 
 def _mentioned_paths(command: str, workspace: Path, *, find_patterns: bool = True) -> list[Path]:
     """コマンドに出てくるパスらしい語（引数・リダイレクト先・``of=`` の右辺）を絶対パスにする。"""
+    paths, unplaced = _mentions(command, workspace, find_patterns)
+    return paths + _named_state_dirs(unplaced, workspace)
+
+
+def _mentions(command: str, workspace: Path, find_patterns: bool) -> tuple[list[Path], list[str]]:
+    """パスらしい語の絶対パスと、場所の決まらない語（書かれたまま）。"""
     unplaced: list[str] = []
     tokens = command_words.tokenize(command, complete_lines=True)
     if tokens is None:
-        return []
-    paths = _paths_and_place(tokens, [workspace], find_patterns, 0, unplaced)[0]
-    return paths + _named_state_dirs(unplaced, workspace)
+        return [], []
+    starts = start_places(workspace)
+    return _paths_and_place(tokens, starts, find_patterns, 0, unplaced)[0], unplaced
 
 
 def _paths_and_place(
     tokens: list[command_words.Token],
-    starts: list[_Place],
+    starts: list[_Here],
     find_patterns: bool,
     depth: int,
     unplaced: list[str],
     *,
     functions: command_words.Functions | None = None,
     cdpath: bool = False,
-) -> tuple[list[Path], list[_Place]]:
+) -> tuple[list[Path], list[_Here]]:
     """コマンドに出てくるパスらしい語と、読み終えた場所の候補（cd と eval の中の cd をたどる）。"""
     # 場所の分からない所（find -execdir の中・cd - の後など）の相対のパスは、どこに届くかが
     # 決まらないので unplaced に足す（状態ディレクトリの名前を通るかを後で見る）
     cdpath = cdpath or _sets_cdpath(tokens)
     paths: list[Path] = []
-    places: dict[command_words.Scope | None, list[_Place]] = {None: starts}
+    places: dict[command_words.Scope | None, list[_Here]] = {None: starts}
     scope: command_words.Scope | None = None
     heres = starts
     words: list[str] = []
@@ -203,9 +228,9 @@ def _paths_and_place(
     here_strings: list[str] = []
     heredocs = 0
     # ヒアドキュメントの本文は改行の後に来るので、渡す先のコマンドとその場所を順に控えておく
-    owners: list[tuple[str, list[str], list[_Place], list[_Place]]] = []
+    owners: list[tuple[str, list[str], list[_Here], list[_Here]]] = []
 
-    def read(script: str | list[command_words.Token], bases: list[_Place]) -> list[_Place]:
+    def read(script: str | list[command_words.Token], bases: list[_Here]) -> list[_Here]:
         if depth >= command_words.MAX_DEPTH:
             limit = command_words.MAX_DEPTH
             raise command_words.CommandTooComplex(f"commands are nested more than {limit} deep")
@@ -226,14 +251,20 @@ def _paths_and_place(
         paths.extend(found)
         return ends
 
-    def mention(raw: str) -> None:
-        for here in heres:
-            if here is not None:
-                paths.extend(_expand(raw, here))
-            elif _absolute(raw) or raw.startswith("$"):
-                paths.extend(_expand(raw, Path("/")))
-            else:
-                unplaced.append(raw)
+    def mention(written: str) -> None:
+        for here in dict.fromkeys(map(_where, heres)):
+            reads = _as_read(written, here)
+            if reads is None:
+                # 行き先の読めないリンクを通る書き方は、通る名前だけを見る
+                unplaced.append(written)
+                continue
+            for raw, place in reads:
+                if place is not None:
+                    paths.extend(_expand(raw, place))
+                elif _absolute(raw) or raw.startswith("$"):
+                    paths.extend(_expand(raw, Path("/")))
+                else:
+                    unplaced.append(raw)
 
     def flush() -> None:
         nonlocal heres, here_strings, heredocs
@@ -243,7 +274,7 @@ def _paths_and_place(
         # 呼んだ関数の本体は、呼んだ所のシェルで動く（同じ名前の組み込みは動かない）
         body = known.called(start)
         own, own_args = _in_shell(start) if body is None else ("", [])
-        bases = list(dict.fromkeys(_moved(here, moves) for here in heres))
+        bases = list(dict.fromkeys(to for here in heres for to in _moved(here, moves)))
         moved_to = None
         for script in _scripts(inner, inner_args, here_strings):
             end = read(script, script_places(inner, bases))

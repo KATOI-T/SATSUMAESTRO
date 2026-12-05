@@ -11,6 +11,8 @@ from importlib import metadata
 from pathlib import Path
 from typing import Literal
 
+from satsumaestro.osdep.host import current_host
+
 PACKAGE = "satsumaestro"
 
 InstallKind = Literal["brew", "uv", "pipx", "pip", "editable"]
@@ -35,6 +37,8 @@ class Install:
     kind: InstallKind
     command: tuple[str, ...]
     executable: str | None = None
+    # Windows で判定した入れ方（動く間はファイルを置き換えられない）
+    windows: bool = False
 
     @property
     def runnable(self) -> bool:
@@ -71,18 +75,18 @@ def detect_install(
     except OSError:
         pass
     if windows is None:
-        windows = sys.platform == "win32"
+        windows = current_host().is_windows
     brew_prefix = _homebrew_prefix(root)
+    # 走っている .exe は Windows では置き換えられないので、Windows ではどの入れ方でも回さない
     if brew_prefix is not None:
         brew = brew_prefix / "bin" / "brew"
-        found = str(brew) if brew.is_file() else which("brew")
-        return Install("brew", _COMMANDS["brew"], found)
+        found = None if windows else (str(brew) if brew.is_file() else which("brew"))
+        return Install("brew", _COMMANDS["brew"], found, windows)
     for kind, marker in _MARKERS:
         if (root / marker).is_file():
-            # 走っている .exe は Windows では置き換えられない
             found = None if windows else which(_COMMANDS[kind][0])
-            return Install(kind, _COMMANDS[kind], found)
-    return Install("pip", _COMMANDS["pip"])
+            return Install(kind, _COMMANDS[kind], found, windows)
+    return Install("pip", _COMMANDS["pip"], None, windows)
 
 
 def _homebrew_prefix(root: Path) -> Path | None:

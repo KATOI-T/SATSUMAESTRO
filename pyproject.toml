@@ -100,5 +100,8 @@ testpaths = ["tests"]
 # 擬似プロバイダ＋pty の REPL 煙テスト。`uv run pytest` は飛ばし、`make smoke`
 # （`uv run pytest -m smoke tests/smoke`）で回す。`-m` は上書き型なので、コマンド行の `-m smoke` が
 # ここに勝つ（ファイル名だけを指定しても飛ばされる）。
-markers = ["smoke: 擬似プロバイダ＋pty で本物の REPL を動かす煙テスト（make smoke。GPU 不要・約 30 秒）"]
+markers = [
+    "smoke: 擬似プロバイダ＋pty で本物の REPL を動かす煙テスト（make smoke。GPU 不要・約 30 秒）",
+    "posix_only: POSIX のシグナル・/bin/sh・プロセスグループ・権限ビットを使うテスト（Windows では飛ばす）",
+]
 addopts = "-m 'not smoke'"

@@ -8,6 +8,8 @@ from collections import ChainMap
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 
+from satsumaestro.osdep.host import read_settings_from
+
 WORKER_DOTENV_ENV = "SATSUMA_WORKER_DOTENV"
 
 _FIRST: dict[str, str] = {}
@@ -16,6 +18,7 @@ _LAST: dict[str, str] = {}
 _FROM_DOTENV: dict[str, Path] = {}
 
 ENVIRON: Mapping[str, str] = ChainMap(_FIRST, _PASSED, os.environ, _LAST)
+read_settings_from(ENVIRON)
 
 
 def adopt_passed_dotenv() -> None:

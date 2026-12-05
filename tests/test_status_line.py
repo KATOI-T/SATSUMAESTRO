@@ -55,7 +55,8 @@ def _status(r: RichRenderer, *, width: int = 120) -> str:
     status = r._status_row()
     assert status is not None
     out = io.StringIO()
-    Console(file=out, force_terminal=False, width=width).print(status)
+    # 古い Windows コンソールと判定されると、バーが - になる（pytest の取り込みの下で起きる）
+    Console(file=out, force_terminal=False, width=width, legacy_windows=False).print(status)
     return out.getvalue()
 
 

@@ -279,6 +279,7 @@ def run_update(
     if latest is None:
         console.print(Text(ui("cli.updates.could_not_get_the", where=_where(source)), style="red"))
         console.print(ui("cli.updates.command", command=command))
+        _quit_others_first(console, install)
         return 1
     if not is_newer(latest, current):
         console.print(ui("cli.updates.is_the_latest_version", current=current))
@@ -287,6 +288,7 @@ def run_update(
     console.print(ui("cli.updates.command", command=command))
     if not install.runnable:
         console.print(ui("cli.updates.run_it_yourself"))
+        _quit_others_first(console, install)
         return 0
     if not yes:
         if not interactive:
@@ -309,6 +311,12 @@ def run_update(
         return 0
     console.print(Text(failed.replace("{code}", str(code)), style="red"))
     return code
+
+
+def _quit_others_first(console: Console, install: Install) -> None:
+    # Windows は使用中の .exe と .pyd を置き換えられないので、ほかの窓で動く分も止めてもらう
+    if install.windows:
+        console.print(ui("cli.updates.on_windows_a_running"))
 
 
 def _confirmed(console: Console) -> bool:

@@ -333,6 +333,7 @@ async def test_disabled_explanation_does_not_call_the_model(tmp_path: Path) -> N
     assert detail.model_text == "では x を作ります。"
 
 
+@pytest.mark.posix_only  # Windows の os.kill(SIGINT) は自分を強制終了する（ハンドラを呼ばない）
 async def test_ctrl_c_stops_only_the_explanation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
