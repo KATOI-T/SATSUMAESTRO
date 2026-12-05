@@ -436,16 +436,9 @@ def _touches_system_path(command: str) -> bool:
 
 def _windows_system_prefixes() -> list[str]:
     """Windows のシステムのパスの書き方（小文字・``/`` 区切り・Git Bash の形と変数も）。"""
-    prefixes = [
-        "$systemroot",
-        "$windir",
-        "$programfiles",
-        "$programdata",
-        "%systemroot%",
-        "%windir%",
-        "%programfiles%",
-        "%programdata%",
-    ]
+    # 変数は $name・${name}（${name:-x} なども）・%name% の書き方を見る
+    names = ("systemroot", "windir", "programfiles", "programdata")
+    prefixes = [form for name in names for form in (f"${name}", f"${{{name}", f"%{name}%")]
     for path in windows_system_dirs():
         drive, rest = ntpath.splitdrive(path)
         slashed = rest.replace("\\", "/").lower()
@@ -455,31 +448,59 @@ def _windows_system_prefixes() -> list[str]:
     return prefixes
 
 
-def windows_warning(command: str, workspace: Path) -> Verdict:
-    """Windows で、入れ子のシェルと Windows の状態を変えるコマンドを確認に回す（POSIX は通す）。"""
+@dataclass(frozen=True)
+class WindowsCommand:
+    """文の中に見つけた、Windows の入れ子のシェルか状態を変えるコマンド。"""
+
+    # complex は、読み切れない文（名前はない）
+    kind: Literal["shell", "state", "complex"]
+    name: str = ""
+
+
+def windows_command(command: str, workspace: Path) -> WindowsCommand | None:
+    """Windows で、文のどこかにある入れ子のシェルか状態を変えるコマンド（POSIX は ``None``）。"""
     if not current_host().is_windows:
-        return _PASS
-    # 削除の守りと同じ範囲（包み・sh -c・eval・関数・置き換えの中）の名前を見る
+        return None
+    # 削除の守りと同じ範囲（包み・sh -c・eval・関数・シェルへの入力・置き換えの中）の名前を見る
     try:
         names = [name for _privileged, name, _args, _place in _located_commands(command, workspace)]
     except CommandTooComplex:
+        return WindowsCommand("complex")
+    for name in names:
+        if windows_shell(name):
+            return WindowsCommand("shell", name)
+        if windows_destructive(name):
+            return WindowsCommand("state", name)
+    return None
+
+
+def _windows_warning(found: WindowsCommand | None) -> Verdict:
+    """Windows で、入れ子のシェルと Windows の状態を変えるコマンドを確認に回す（POSIX は通す）。"""
+    if found is None:
+        return _PASS
+    if found.kind == "complex":
         return _flag(
             "the command is too complex to check for other shells and Windows commands. Check "
             "the whole command before allowing it."
         )
-    for name in names:
-        if windows_shell(name):
-            return _flag(
-                f"'{name}' runs commands in another shell that SATSUMAESTRO cannot check "
-                "(deletion limits, workspace limits and read-only checks do not apply inside "
-                "it). Check the whole command before allowing it."
-            )
-        if windows_destructive(name):
-            return _flag(
-                f"'{name}' changes Windows system state or files without the usual checks. "
-                "Check the target before allowing it."
-            )
-    return _PASS
+    if found.kind == "shell":
+        return _flag(
+            f"'{found.name}' runs commands in another shell that SATSUMAESTRO cannot check "
+            "(deletion limits, workspace limits and read-only checks do not apply inside "
+            "it). Check the whole command before allowing it."
+        )
+    return _flag(
+        f"'{found.name}' changes Windows system state or files without the usual checks. "
+        "Check the target before allowing it."
+    )
+
+
+def _windows_in_read_only(found: WindowsCommand | None, mode: PermissionMode) -> Verdict:
+    """read-only で、文のどこかにある Windows のシェルと状態を変えるコマンドを止める。"""
+    # read-only の検査が読まない所（シェルへの入力・env -S の中）にある名前も、同じ理由で止める
+    if mode is not PermissionMode.READ_ONLY or found is None or found.kind == "complex":
+        return _PASS
+    return _review_simple(found.name, [], 0)
 
 
 def review_sed(command: str, mode: PermissionMode) -> Verdict:
@@ -525,11 +546,13 @@ def command_kind(command: str) -> CommandKind:
 
 def review_command(command: str, mode: PermissionMode, workspace: Path) -> Verdict:
     """全部の検査を順に掛け、最初に通らなかった結果を返す（全部通れば allow）。"""
+    windows = windows_command(command, workspace)
     for verdict in (
         review_for_mode(command, mode),
+        _windows_in_read_only(windows, mode),
         review_sed(command, mode),
         hazard_warning(command),
-        windows_warning(command, workspace),
+        _windows_warning(windows),
         review_paths(command, workspace),
     ):
         if verdict.kind != "allow":

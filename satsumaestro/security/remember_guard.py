@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 from collections.abc import Mapping
+from pathlib import Path
 
 from satsumaestro.i18n.text import ui
 from satsumaestro.osdep.shell import command_name
@@ -12,6 +13,7 @@ from satsumaestro.security.bash_pipeline import (
     GIT_OPTIONS_WITH_VALUE,
     exec_wrapper,
     hazard_warning,
+    windows_command,
     windows_destructive,
     windows_shell,
 )
@@ -61,7 +63,7 @@ def remember_blocker(tool_name: str, tool_input: Mapping[str, object]) -> str | 
             return None
         if _mentions_config_file(command):
             return AGENT_CONFIG
-        return _command_blocker(command)
+        return _command_blocker(command) or _windows_blocker(command)
     field = tool_path_field(tool_name)
     if field is not None and _is_config_name(str(tool_input.get(field) or "")):
         return AGENT_CONFIG
@@ -93,6 +95,16 @@ def _command_blocker(command: str) -> str | None:
     if hazard_warning(command).kind == "warn":
         return DESTRUCTIVE
     return None
+
+
+def _windows_blocker(command: str) -> str | None:
+    """Windows で、文のどこかに入れ子のシェルか状態を変えるコマンドがあれば、その理由の種類。"""
+    # 確認カードの警告と同じ範囲（シェルへの入力・env -S の中も）を読む。名前だけを見るので、
+    # 場所は決めない
+    found = windows_command(command, Path("/"))
+    if found is None:
+        return None
+    return DESTRUCTIVE if found.kind == "state" else UNPARSABLE
 
 
 def _simple_blocker(name: str, args: list[str]) -> str | None:

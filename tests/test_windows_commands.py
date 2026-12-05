@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import pytest
@@ -12,14 +13,19 @@ from satsumaestro.osdep.host import Host
 from satsumaestro.security import bash_pipeline
 from satsumaestro.security.bash_pipeline import CommandKind, command_kind, review_command
 from satsumaestro.security.enforcer import PermissionMode
+from satsumaestro.security.jail import WorkspaceJail
 from satsumaestro.security.remember_guard import DESTRUCTIVE, UNPARSABLE, remember_blocker
+from satsumaestro.tools.bash_validation import validate_bash
 from satsumaestro.tools.builtins.bash import _runs_tests, benign_exit
+from satsumaestro.util.errors import PathEscapeError
 
 WINDOWS = Host("windows", "AMD64")
 POSIX = Host("posix", "arm64")
 RO = PermissionMode.READ_ONLY
 WW = PermissionMode.WORKSPACE_WRITE
 DFA = PermissionMode.DANGER_FULL_ACCESS
+
+windows_only = pytest.mark.skipif(sys.platform != "win32", reason="Windows の実物で確かめる")
 
 
 @pytest.fixture
@@ -84,23 +90,36 @@ def test_windows_commands_go_to_the_card_and_stop_in_read_only(
     [
         "f() { reg add HKCU/x; }; f",
         "bash <<< 'cmd //c del x'",
+        "bash <<EOF\ncmd //c del x\nEOF",
+        "sh -s <<< 'reg add HKCU/x'",
         "{cmd,} //c del x",
         "env -S 'cmd //c del x'",
         "cat <(cmd //c dir)",
     ],
 )
-def test_the_card_reads_windows_commands_wherever_the_guards_read(
-    tmp_path: Path, command: str
-) -> None:
+def test_windows_commands_are_read_wherever_the_guards_read(tmp_path: Path, command: str) -> None:
     # 削除の守りと同じ範囲を読む（関数・シェルへの入力・ブレース展開・env -S・置き換え）
     for mode in (WW, DFA):
         assert review_command(command, mode, tmp_path).kind == "warn", (command, mode)
+    stopped = review_command(command, RO, tmp_path)
+    assert stopped.kind == "block" and "read-only mode" in stopped.message, stopped
+    assert remember_blocker("bash", {"command": command}) in (UNPARSABLE, DESTRUCTIVE)
+
+
+@pytest.mark.usefixtures("on_windows")
+def test_a_windows_name_in_text_a_shell_does_not_run_is_not_a_command(tmp_path: Path) -> None:
+    # シェルに渡さない入力と引数の中の名前は、コマンドではない
+    for command in ("cat <<EOF\ncmd is a word\nEOF", "bash <<< 'echo cmd'", "grep -n reg a.txt"):
+        assert review_command(command, RO, tmp_path).kind == "allow", command
+        assert review_command(command, WW, tmp_path).kind == "allow", command
+        assert remember_blocker("bash", {"command": command}) is None, command
 
 
 @pytest.mark.usefixtures("on_windows")
 def test_a_command_too_complex_to_read_goes_to_the_card(tmp_path: Path) -> None:
     verdict = review_command("echo {1..2000}", DFA, tmp_path)
     assert verdict.kind == "warn" and "too complex" in verdict.message
+    assert remember_blocker("bash", {"command": "echo {1..2000}"}) == UNPARSABLE
 
 
 @pytest.mark.usefixtures("on_windows")
@@ -114,7 +133,15 @@ def test_ordinary_commands_are_unchanged_on_windows(tmp_path: Path) -> None:
 @pytest.mark.usefixtures("on_posix")
 def test_posix_does_not_learn_the_windows_vocabulary(tmp_path: Path) -> None:
     # Windows の名前は、POSIX では知らない語のまま
-    for command in ("cmd //c del x", "reg add x", "attrib -r a", "winpty rm -r x", "wt x"):
+    for command in (
+        "cmd //c del x",
+        "reg add x",
+        "attrib -r a",
+        "winpty rm -r x",
+        "wt x",
+        "bash <<< 'cmd //c del x'",
+        "env -S 'reg add x'",
+    ):
         assert review_command(command, RO, tmp_path).kind == "allow", command
         assert review_command(command, WW, tmp_path).kind == "allow", command
         assert remember_blocker("bash", {"command": command}) is None, command
@@ -186,6 +213,10 @@ def test_posix_names_of_the_other_checks_are_unchanged() -> None:
         "cp a.txt C:/ProgramData/x",
         "mv a '/c/Program Files/app/'",
         "cp a $SYSTEMROOT/x",
+        'cp a "${SYSTEMROOT}/System32/x"',
+        'cp a "${WinDir}/x"',
+        'mv a "${ProgramFiles}/app/"',
+        'cp a "${PROGRAMDATA:-C:/tmp}/x"',
         "CP.exe a.txt /C/WINDOWS/x",
     ],
 )
@@ -205,6 +236,25 @@ def test_writes_to_windows_system_paths_go_to_the_card(
 @pytest.mark.usefixtures("on_windows")
 def test_reading_windows_system_paths_runs(tmp_path: Path) -> None:
     assert review_command("ls /c/Windows/System32", WW, tmp_path).kind == "allow"
+
+
+@windows_only
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo x > /c/Windows/System32/x",
+        'echo x >> "C:/ProgramData/x"',
+        'echo x > "$SYSTEMROOT/x"',
+        'echo x > "${SYSTEMROOT}/x"',
+    ],
+)
+def test_a_redirect_to_a_windows_system_path_is_refused_before_it_runs(
+    tmp_path: Path, command: str
+) -> None:
+    # 書き込み先が作業場所の外のリダイレクトは、どのモードでも、コマンドの種類に関係なく動かさない
+    for mode in (WW, DFA):
+        with pytest.raises(PathEscapeError):
+            validate_bash(command, WorkspaceJail(tmp_path), mode=mode, workspace=tmp_path)
 
 
 @pytest.mark.usefixtures("on_posix")
