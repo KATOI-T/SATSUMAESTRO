@@ -7,7 +7,7 @@ import glob
 import os
 import re
 import shlex
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -658,12 +658,12 @@ def _path_candidates(args: list[str]) -> Iterator[str]:
 
 
 def _apply_cd(
-    seg: _Segment, cwd: Path, names: list[Path], jail: WorkspaceJail
+    seg: _Segment, cwd: Path, names: list[Path], jail: WorkspaceJail, env: Mapping[str, str]
 ) -> tuple[Path | None, list[Path], str | None]:
     """``cd`` を検査し、以降のセグメントが基準にする cwd と、シェルがそこを呼ぶ名前を返す。"""
     if seg.sep_before not in (None, ";", "&&") or seg.sep_after not in (None, ";", "&&"):
         return None, [], "cd combined with | or ||"
-    if "CDPATH" in os.environ:
+    if "CDPATH" in env:
         return None, [], "CDPATH is set"
     args = seg.words[1:]
     flags = [t for t in args if t.startswith("-") and t != "-"]
@@ -710,10 +710,10 @@ def _named_target(name: Path, tok: str) -> Path | None:
     return kept
 
 
-def _start_names(root: Path) -> list[Path]:
-    """シェルが作業場所を呼び得る名前（環境の PWD が作業場所を指していれば、その名前も）。"""
+def _start_names(root: Path, env: Mapping[str, str]) -> list[Path]:
+    """シェルが作業場所を呼び得る名前（``env`` の PWD が作業場所を指していれば、その名前も）。"""
     names = [root]
-    pwd = os.environ.get("PWD", "")
+    pwd = env.get("PWD", "")
     try:
         same = os.path.isabs(pwd) and os.path.samefile(pwd, root)
     except OSError:
@@ -728,9 +728,14 @@ _CONTROL = re.compile(r"[\x00-\x08\x0a-\x1f\x7f]")
 
 
 def evaluate_auto_allow(
-    command: str, *, jail: WorkspaceJail, secrets: SecretMatcher
+    command: str,
+    *,
+    jail: WorkspaceJail,
+    secrets: SecretMatcher,
+    env: Mapping[str, str] | None = None,
 ) -> AutoAllowVerdict:
-    """``command`` が証明可能に read-only か判定する。"""
+    """``command`` が証明可能に read-only か判定する（``env`` は bash の子に渡す環境の元）。"""
+    env = os.environ if env is None else env
     if not command.strip():
         return _reject("empty command")
     if _CONTROL.search(command):
@@ -742,7 +747,7 @@ def evaluate_auto_allow(
         return _reject(segments)
 
     cwd = jail.root
-    names = _start_names(jail.root)
+    names = _start_names(jail.root, env)
     hits: list[str] = []
     for seg in segments:
         head = seg.words[0]
@@ -760,7 +765,7 @@ def evaluate_auto_allow(
                 return _reject(f"{head}: {why}")
         candidates: list[str] = list(seg.extra_paths)
         if head == "cd":
-            new_cwd, names, why = _apply_cd(seg, cwd, names, jail)
+            new_cwd, names, why = _apply_cd(seg, cwd, names, jail, env)
             if new_cwd is None:
                 return _reject(f"cd: {why}")
             cwd = new_cwd

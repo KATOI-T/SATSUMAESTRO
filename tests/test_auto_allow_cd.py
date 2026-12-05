@@ -9,13 +9,24 @@ from pathlib import Path
 
 import pytest
 
+from satsumaestro.config.models import HookConfig, RuntimeConfig
+from satsumaestro.engine.events import MessageStop, ToolUse
+from satsumaestro.engine.runtime import ConversationRuntime
+from satsumaestro.hooks.runner import HookRunner
+from satsumaestro.prompt.builder import SystemPromptBuilder
 from satsumaestro.security.auto_allow import (
     _DEFAULT_SECRET_PATTERNS,
     AutoAllowVerdict,
     SecretMatcher,
     evaluate_auto_allow,
 )
+from satsumaestro.security.enforcer import PermissionMode
 from satsumaestro.security.jail import WorkspaceJail
+from satsumaestro.security.policy import PermissionOutcome, default_policy
+from satsumaestro.session.store import JSONLSessionStore, new_session
+from satsumaestro.tools import default_registry
+from satsumaestro.util.errors import MaxIterationsError
+from tests.fixtures.mock_provider import MockProvider
 
 BASH = shutil.which("bash")
 pytestmark = pytest.mark.skipif(BASH is None, reason="bash で確かめる")
@@ -38,9 +49,12 @@ def ws(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return root
 
 
-def _verdict(root: Path, command: str) -> AutoAllowVerdict:
+def _verdict(root: Path, command: str, env: dict[str, str] | None = None) -> AutoAllowVerdict:
     return evaluate_auto_allow(
-        command, jail=WorkspaceJail(root), secrets=SecretMatcher(_DEFAULT_SECRET_PATTERNS)
+        command,
+        jail=WorkspaceJail(root),
+        secrets=SecretMatcher(_DEFAULT_SECRET_PATTERNS),
+        env=env,
     )
 
 
@@ -161,3 +175,86 @@ def test_a_cd_that_lands_where_the_check_reads_runs_without_asking(
     place = _bash_place(chain, ws)
     assert place.is_relative_to(ws) and (place / read).is_file()
     assert _verdict(ws, f"{chain} && cat {read}").kind == "allow"
+
+
+def _named_workspace(tmp_path: Path) -> tuple[Path, Path]:
+    """作業場所 ``g/x/ws`` と、別の木の ``g2/y/z`` からそこを指すリンクの名前。"""
+    top = tmp_path.resolve()
+    root = top / "g" / "x" / "ws"
+    (root / "sub").mkdir(parents=True)
+    (root / "sub" / "f.txt").write_text("in\n")
+    (top / "g2" / "x" / "ws" / "sub").mkdir(parents=True)
+    (top / "g2" / "x" / "ws" / "sub" / "f.txt").write_text("OUTSIDE\n")
+    (top / "g2" / "y").mkdir()
+    os.symlink(root, top / "g2" / "y" / "z")
+    return root, top / "g2" / "y" / "z"
+
+
+_CLIMB = "cd ../../x/ws/sub"
+
+
+def test_the_start_name_comes_from_the_environment_the_child_gets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # bash の子が使うのは渡した環境の PWD で、プロセスの PWD ではない
+    root, named = _named_workspace(tmp_path)
+    monkeypatch.delenv("PWD", raising=False)
+    assert _bash_place(_CLIMB, root, pwd=named) == named.parent.parent / "x" / "ws" / "sub"
+    v = _verdict(root, f"{_CLIMB} && cat f.txt", {"PWD": str(named)})
+    assert v.kind == "reject" and v.reason == f"cd: cd through a link: {_CLIMB[3:]}"
+    monkeypatch.setenv("PWD", str(named))
+    assert _bash_place(_CLIMB, root) == root / "sub"
+    assert _verdict(root, f"{_CLIMB} && cat f.txt", {}).kind == "allow"
+
+
+def test_cdpath_is_read_from_the_environment_the_child_gets(
+    ws: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("CDPATH", raising=False)
+    v = _verdict(ws, "cd sub && ls", {"CDPATH": str(ws / "a")})
+    assert v.kind == "reject" and v.reason == "cd: CDPATH is set"
+    monkeypatch.setenv("CDPATH", str(ws / "a"))
+    assert _verdict(ws, "cd sub && ls", {}).kind == "allow"
+    assert _verdict(ws, "cd sub && ls").reason == "cd: CDPATH is set"
+
+
+class _CountingPrompter:
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def decide(self, *_: object, **__: object) -> PermissionOutcome:
+        self.calls += 1
+        return PermissionOutcome(decision="deny", reason="counted")
+
+
+async def _cards(root: Path, command: str, env: dict[str, str]) -> int:
+    """``env`` を持つ実行で ``command`` を出したとき、確認のカードが開いた数。"""
+    rt = ConversationRuntime(
+        session=new_session(root, "mock-model"),
+        provider=MockProvider(  # type: ignore[arg-type]
+            [ToolUse(id="b1", name="bash", input={"command": command}), MessageStop()]
+        ),
+        tools=default_registry(),
+        policy=default_policy(PermissionMode.WORKSPACE_WRITE),
+        prompt_builder=SystemPromptBuilder(),
+        store=JSONLSessionStore(),
+        hooks=HookRunner(HookConfig(), root),
+        config=RuntimeConfig(max_iterations=1),
+        env=env,
+    )
+    prompter = _CountingPrompter()
+    with pytest.raises(MaxIterationsError):
+        await rt.run_turn("go", prompter=prompter)  # type: ignore[arg-type]
+    return prompter.calls
+
+
+async def test_the_runtime_checks_with_the_environment_it_gives_bash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 作業場所のパスを書くと ../ の一般の注意が出ないので、自動許可の判定だけで決まる
+    root, named = _named_workspace(tmp_path)
+    monkeypatch.delenv("PWD", raising=False)
+    env = {k: v for k, v in os.environ.items() if k != "CDPATH"}
+    command = f"{_CLIMB} && cat f.txt {root}/sub/f.txt"
+    assert await _cards(root, command, {**env, "PWD": str(named)}) == 1
+    assert await _cards(root, command, env) == 0
