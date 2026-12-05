@@ -2742,7 +2742,10 @@ class ConversationRuntime:
             ):
                 command = str(getattr(effective_input, "command", ""))
                 verdict_aa = evaluate_auto_allow(
-                    command, jail=self._ctx.jail, secrets=self._secret_matcher
+                    command,
+                    jail=self._ctx.jail,
+                    secrets=self._secret_matcher,
+                    env=self._ctx.env,
                 )
                 if verdict_aa.kind == "allow":
                     outcome = PermissionOutcome(
