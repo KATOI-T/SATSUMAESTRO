@@ -774,23 +774,32 @@ def _unopened(head: str, args: list[str], count: int) -> Sequence[int]:
     # 検索語は、オプションが次の語で取る値（-A 1 の 1）を飛ばした最初の位置引数
     takes = _RG_VALUE_OPTS if head == "rg" else _GREP_VALUE_OPTS
     slot = sum(1 for _ in _option_values(args))
-    value_next = False
+    value_next: bool | None = False
     for tok in options:
-        if tok.startswith("-"):
-            value_next = _value_follows(tok, takes)
-        elif value_next:
+        if value_next:
+            # 値は - で始まっていても値（--label -A）。候補に並ぶのは、- で始まらない値だけ
             value_next = False
-            slot += 1
+            if not tok.startswith("-"):
+                slot += 1
+        elif tok.startswith("-"):
+            value_next = _value_follows(tok, takes)
+            if value_next is None:
+                return ()
         else:
             break
     return (slot,) if slot < count else ()
 
 
-def _value_follows(tok: str, takes: frozenset[str]) -> bool:
-    """オプション ``tok`` の値が次の語か（``takes`` は値を取るオプション）。"""
+def _value_follows(tok: str, takes: frozenset[str]) -> bool | None:
+    """オプション ``tok`` の値が次の語か（決められなければ None）。``takes`` は値を取る名前。"""
     if tok.startswith("--"):
         # --opt=value は値を持っている
-        return tok in takes
+        if "=" in tok:
+            return False
+        if tok in takes:
+            return True
+        # GNU の長い名前は途中まででも通る。値を取るオプションの省略かもしれない語は決めない
+        return None if any(name.startswith(tok) for name in takes) else False
     # まとめ書き（-nA）は、値を取る字が最後にあるときだけ、次の語が値
     for i, letter in enumerate(tok[1:], start=1):
         if f"-{letter}" in takes:

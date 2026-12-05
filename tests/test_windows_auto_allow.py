@@ -242,6 +242,7 @@ def test_another_share_is_refused_without_touching_it(
         'grep -nA 1 -B1 "TODO:" a.txt',
         'grep --max-count 2 "TODO:" a.txt',
         'grep -C 2 -- "TODO:" a.txt',
+        'grep --label -A "TODO:" a.txt',
         'rg -g "*.txt" -m 1 "x:" a.txt',
         'rg --max-count 1 "x:" a.txt',
     ],
@@ -264,6 +265,12 @@ def test_a_pattern_is_not_refused_as_a_name(ws: Path, command: str) -> None:
         ('grep -A 1 "TODO" a.txt.', "a.txt."),
         ('grep -m 1 "TODO:" a.txt:x', "a.txt:x"),
         ('grep --exclude-from a.txt. "TODO:" sub/f.txt', "a.txt."),
+        # 値は - で始まっていても値（--label の値が -A）。その次が検索語で、ファイルは検査する
+        ('grep --label -A "TODO" a.txt.', "a.txt."),
+        ('grep -m -1 "TODO" a.txt.', "a.txt."),
+        # 途中までの長い名前は、値を取るか決められないので、どの語も検査する
+        ('grep --lab -A "TODO" a.txt.', "a.txt."),
+        ('grep --max 2 "TODO:" a.txt', "TODO:"),
         ("rg --files a.txt. sub/f.txt", "a.txt."),
         ("git show HEAD:a.txt", "HEAD:a.txt"),
     ],
