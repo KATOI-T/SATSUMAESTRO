@@ -40,6 +40,7 @@ class RunStats:
     syntax_warnings: int
     edit_mismatches: int
     edit_reindents: int
+    line_numbers_removed: int
     edit_stale_notes: int
     related_code_notes: int
     overwrite_rejects: int
@@ -148,6 +149,7 @@ def load_run(path: Path) -> RunStats:
         syntax_warnings=sum(int(r.get("syntax_warnings", 0)) for r in results),
         edit_mismatches=sum(int(r.get("edit_mismatches", 0)) for r in results),
         edit_reindents=sum(int(r.get("edit_reindents", 0)) for r in results),
+        line_numbers_removed=sum(int(r.get("line_numbers_removed", 0)) for r in results),
         edit_stale_notes=sum(int(r.get("edit_stale_notes", 0)) for r in results),
         related_code_notes=sum(int(r.get("related_code_notes", 0)) for r in results),
         overwrite_rejects=sum(int(r.get("overwrite_rejects", 0)) for r in results),
@@ -220,6 +222,7 @@ _METRICS: list[tuple[str, str, str]] = [
     ("通っていたファイルを壊した書き込み", "syntax_warnings", "f1"),
     ("edit_file の不一致", "edit_mismatches", "f1"),
     ("字下げを合わせて適用", "edit_reindents", "f1"),
+    ("本文から read_file の行番号を外した", "line_numbers_removed", "f1"),
     ("不一致に読み直しを添えた", "edit_stale_notes", "f1"),
     ("派生クラスに基底クラスの生成箇所を添えた", "related_code_notes", "f1"),
     ("途中の部分での置き換えの差し戻し", "overwrite_rejects", "f1"),

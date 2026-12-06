@@ -239,9 +239,14 @@ async def test_read_file_past_the_end_reports_the_line_count(tmp_path: Path) -> 
         "read_file: f.txt has 226 lines; nothing to read from line 227."
     )
     tail = await ReadFile().run(ReadFile.Input(path="f.txt", offset=226, limit=20), ctx)
-    assert tail.output == "row 226\n"
+    assert tail.output == (
+        "   226\trow 226\n[read_file: showing lines 226-226 of 226 (end of file).]"
+    )
     head = await ReadFile().run(ReadFile.Input(path="f.txt", offset=1, limit=2), ctx)
-    assert head.output == "row 1\nrow 2\n"
+    assert head.output == (
+        "     1\trow 1\n     2\trow 2\n"
+        "[read_file: showing lines 1-2 of 226. To read on, use offset=3.]"
+    )
     (tmp_path / "e.txt").write_text("", encoding="utf-8")
     assert (await ReadFile().run(ReadFile.Input(path="e.txt", offset=5), ctx)).output == (
         "read_file: e.txt is empty (0 lines)."

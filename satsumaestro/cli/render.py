@@ -50,6 +50,7 @@ from satsumaestro.i18n.text import ui
 from satsumaestro.osdep.files import is_link
 from satsumaestro.osdep.paths import foreign_share
 from satsumaestro.osdep.shell import host_path
+from satsumaestro.osdep.textio import read_text_file
 from satsumaestro.providers.detect import LocalKind
 from satsumaestro.providers.notices import ProviderNotice
 from satsumaestro.providers.notices import describe as describe_notice
@@ -61,6 +62,7 @@ from satsumaestro.session.redact import (
     secret_values,
 )
 from satsumaestro.tools import edit_match
+from satsumaestro.tools.builtins import read_file
 from satsumaestro.util.partial_json import partial_json_string
 
 _TOOL_RESULT_LIMIT = 2000
@@ -1398,13 +1400,14 @@ def action_preview(
     warning: str | None = None,
     *,
     redact: bool = False,
+    cwd: Path | None = None,
 ) -> RenderableType:
     """権限確認カード: 「何を実行するか」をツール別に整形する（``redact`` なら出す所を伏せる）。"""
     title = ui("cli.render.permission", name=call.name, required=required)
     if redact:
-        body = _preview_body(_redacted_call(call), detailed, real=call, split=_shown_lines)
+        body = _preview_body(_redacted_call(call), detailed, real=call, split=_shown_lines, cwd=cwd)
     else:
-        body = _preview_body(call, detailed)
+        body = _preview_body(call, detailed, cwd=cwd)
     if warning is not None:
         body = Group(Text(f"⚠ {warning}", style="yellow bold"), body)
     return Panel(body, title=title, border_style="yellow", expand=False)
@@ -1427,6 +1430,10 @@ def change_preview(
     if call.name == "edit_file":
         old, new = str(inp.get("old", "")), str(inp.get("new", ""))
         current = _read_current(cwd, path)
+        # read_file の行番号ごと写した old は、ツールと同じ判断で外した編集を出す。
+        unnumbered = read_file.unnumbered_for(_decision_text(current, cwd, path), old, new)
+        if unnumbered is not None:
+            old, new = unnumbered
         if isinstance(current, str) and old and old in current:
             after = (
                 current.replace(old, new)
@@ -1443,7 +1450,7 @@ def change_preview(
     if call.name == "delete_path":
         return _delete_preview(path, cwd)
     if call.name == "write_file":
-        content = str(inp.get("content", ""))
+        content = read_file.unnumbered_content(str(inp.get("content", "")))[0]
         current = _read_current(cwd, path)
         if current is _MISSING:
             return new_file_view(content, path, max_rows=_NEW_FILE_PREVIEW_LINES, split=split)
@@ -1451,7 +1458,7 @@ def change_preview(
             return diff_view(current, content, path, max_rows=_DIFF_PREVIEW_LINES, split=split)
         return _write_preview(shown_path, content, False, split)
     if call.name == "append_file":
-        content = str(inp.get("content", ""))
+        content = read_file.unnumbered_content(str(inp.get("content", "")))[0]
         current = _read_current(cwd, path)
         if current is _MISSING:
             return new_file_view(content, path, max_rows=_NEW_FILE_PREVIEW_LINES, split=split)
@@ -1469,10 +1476,11 @@ def _shown_lines(text: str) -> list[str]:
 
 _PREVIEW_READ_LIMIT = 1_000_000
 _MISSING = object()
+_TOO_LARGE = object()
 
 
-def _read_current(cwd: Path | None, path: str) -> str | object | None:
-    """変更前の内容。"""
+def _read_current(cwd: Path | None, path: str, *, whole: bool = False) -> str | object | None:
+    """変更前の内容。``whole`` なら差分の上限より大きいファイルも読む。"""
     if cwd is None or not path:
         return None
     path = host_path(path)  # Windows は jail と同じく Git Bash の形を写す
@@ -1483,11 +1491,21 @@ def _read_current(cwd: Path | None, path: str) -> str | object | None:
             return None
         if not target.exists():
             return _MISSING
-        if not target.is_file() or target.stat().st_size > _PREVIEW_READ_LIMIT:
+        if not target.is_file():
             return None
-        return target.read_text(encoding="utf-8")
+        if not whole and target.stat().st_size > _PREVIEW_READ_LIMIT:
+            return _TOO_LARGE
+        # ツールと同じ読み方（BOM を外し、改行を \n にそろえる）
+        return read_text_file(target).text
     except (OSError, UnicodeDecodeError):
         return None
+
+
+def _decision_text(current: str | object | None, cwd: Path | None, path: str) -> str | None:
+    """番号の判断に使う全文。差分には大きすぎるファイルも、判断のためには読む。"""
+    if current is _TOO_LARGE:
+        current = _read_current(cwd, path, whole=True)
+    return current if isinstance(current, str) else None
 
 
 _DELETE_PREVIEW_ENTRIES = 10
@@ -1548,6 +1566,7 @@ def _preview_body(
     *,
     real: ToolUse | None = None,
     split: Callable[[str], list[str]] = str.splitlines,
+    cwd: Path | None = None,
 ) -> RenderableType:
     """カードの本文（``real`` があれば、ファイルの変更の差分と行数は元の値で数える）。"""
     inp = call.input
@@ -1560,6 +1579,11 @@ def _preview_body(
             str(raw.get("old", "")),
             str(raw.get("new", "")),
         )
+        # 行番号ごと写した old・new は、ツールと同じ判断（ファイルも見る）で外して見せる。
+        shown = _read_current(cwd, str(raw.get("path", "")))
+        old, new = read_file.unnumbered_for(
+            _decision_text(shown, cwd, str(raw.get("path", ""))), old, new
+        ) or (old, new)
         if detailed:
             return _diff_preview(path, old, new, True, split)
         add, rm = _diff_stats(old, new)
@@ -1573,7 +1597,8 @@ def _preview_body(
             ),
         )
     if call.name in ("write_file", "append_file"):
-        path, content = str(inp.get("path", "")), str(raw.get("content", ""))
+        path = str(inp.get("path", ""))
+        content = read_file.unnumbered_content(str(raw.get("content", "")))[0]
         if detailed:
             return _write_preview(path, content, True, split)
         append = call.name == "append_file"

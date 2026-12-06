@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+import re
+from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any
 
 from satsumaestro.i18n.text import ui
 from satsumaestro.session.models import (
@@ -14,7 +14,7 @@ from satsumaestro.session.models import (
     ToolResultBlock,
     ToolUseBlock,
 )
-from satsumaestro.tools.builtins.read_file import FULL_READ_CAP_NOTE
+from satsumaestro.tools.builtins.read_file import file_line_count, shown_range
 from satsumaestro.util.tokens import estimate_upper
 
 _MIN_BUDGET_TOKENS = 1_000
@@ -24,6 +24,8 @@ _MESSAGE_OVERHEAD = 4
 _LOWER_CHARS_PER_TOKEN = 8
 _ARG_ESCAPED = "<>&"
 _ARG_ESCAPE_TOKENS = 5
+# 一度切り詰めた結果の末尾の 1 行。行数が分かっていれば「of N」がある。
+_CUT_TOTAL = re.compile(r"\n\[read_file: this result was cut [^\n]*? of ([\d,]{1,13}) \(about ")
 
 
 def estimate_lower(text: str) -> int:
@@ -144,21 +146,20 @@ class ResultCut:
 
 
 def fit_tool_results(
-    results: Sequence[ToolResultBlock], calls: Sequence[ToolUseBlock], budget: int
+    results: Sequence[ToolResultBlock], budget: int
 ) -> tuple[list[ToolResultBlock], list[ResultCut]]:
     """結果の合計が ``budget`` を超えたら、大きい結果から同じ量まで切る。"""
     sizes = [estimate_upper(r.output) for r in results]
     if sum(sizes) <= budget:
         return list(results), []
     level = max(_water_level(sizes, budget), _MIN_KEEP_TOKENS)
-    inputs = {c.id: c.input for c in calls}
     fitted: list[ToolResultBlock] = []
     cuts: list[ResultCut] = []
     for block, size in zip(results, sizes, strict=True):
         if size <= level:
             fitted.append(block)
             continue
-        cut_block, cut = _cut(block, size, level, budget, inputs.get(block.tool_use_id, {}))
+        cut_block, cut = _cut(block, size, level, budget)
         fitted.append(cut_block)
         cuts.append(cut)
     return fitted, cuts
@@ -171,8 +172,7 @@ def fit_history_results(
     results = [
         b for m in messages if m.role == "tool" for b in m.blocks if isinstance(b, ToolResultBlock)
     ]
-    calls = [b for m in messages for b in m.blocks if isinstance(b, ToolUseBlock)]
-    fitted, cuts = fit_tool_results(results, calls, budget)
+    fitted, cuts = fit_tool_results(results, budget)
     if not cuts:
         return list(messages), []
     replaced = {id(old): new for old, new in zip(results, fitted, strict=True) if old is not new}
@@ -216,8 +216,14 @@ def _prefix_chars(text: str, size: int, level: int) -> int:
     return end
 
 
+def _earlier_total(text: str) -> int | None:
+    """前の切り詰めの注記が残していたファイルの行数。"""
+    m = _CUT_TOTAL.match(text[text.rfind("\n") :])
+    return int(m.group(1).replace(",", "")) if m is not None else None
+
+
 def _cut(
-    block: ToolResultBlock, size: int, level: int, budget: int, args: Mapping[str, Any]
+    block: ToolResultBlock, size: int, level: int, budget: int
 ) -> tuple[ToolResultBlock, ResultCut]:
     text = block.output
     head = text[: _prefix_chars(text, size, level)]
@@ -225,23 +231,18 @@ def _cut(
     if newline >= len(head) // 2:
         head = head[: newline + 1]
     kept = estimate_upper(head)
+    lines = None
     if block.tool_name == "read_file" and not block.is_error and head.endswith("\n"):
-        first = max(_int_arg(args, "offset"), 1)
-        last = first + head.count("\n") - 1
-        end = _line_count(text, first)
-        if _int_arg(args, "limit") > 0:
-            total = None
-            whole = f"of the requested {first:,}-{end:,}"
-        elif text.endswith(FULL_READ_CAP_NOTE):
-            total = None
-            whole = f"of more than {last:,}"
-        else:
-            total = end
-            whole = f"of {total:,}"
-        cut = ResultCut(block.tool_name, kept, size, budget, (first, last), total)
+        lines = shown_range(head)  # 行番号の無い結果（この形より前の記録）は文字数で知らせる
+    if lines is not None:
+        first, last = lines
+        # 2 度目の切り詰めでは、1 度目の注記が残したファイルの行数を引き継ぐ。
+        total = file_line_count(text) or _earlier_total(text)
+        cut = ResultCut(block.tool_name, kept, size, budget, lines, total)
+        of = f" of {total:,}" if total is not None else ""
         note = (
             f"\n[read_file: this result was cut to fit the context window. Shown: lines "
-            f"{first:,}-{last:,} {whole} (about {kept:,} of {size:,} tokens; the tool results "
+            f"{first:,}-{last:,}{of} (about {kept:,} of {size:,} tokens; the tool results "
             f"of one reply may use about {budget:,} tokens). Read the rest in parts, e.g. "
             f"read_file offset={last + 1} limit={last - first + 1}.]"
         )
@@ -254,17 +255,6 @@ def _cut(
             "time (a narrower range, path or pattern) to see the rest.]"
         )
     return block.model_copy(update={"output": head + note}), cut
-
-
-def _int_arg(args: Mapping[str, Any], name: str) -> int:
-    value = args.get(name)
-    return value if isinstance(value, int) and not isinstance(value, bool) else 0
-
-
-def _line_count(text: str, first: int) -> int:
-    """結果の本文が ``first`` 行目から始まるときの、最後の行の番号。"""
-    lines = text.count("\n") + (0 if text.endswith("\n") or not text else 1)
-    return first + lines - 1
 
 
 __all__ = [

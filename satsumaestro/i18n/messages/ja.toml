@@ -129,6 +129,7 @@ requests_truncated_by_the_server = "サーバが要求を切り詰めた {count}
 first_reply_waits_extended_for = "読み直しのために最初の応答までの待ちを延ばした {count} 回"
 edit_file_mismatches = "edit_file の不一致 {count} 回"
 applied_with_matched_indentation = "字下げを合わせて適用 {count} 回"
+line_numbers_removed = "本文から read_file の行番号を外した {count} 回"
 arguments_only_json_replies = "引数だけの JSON の本文 {count} 回"
 completion_reports_without_edits = "編集 0 回の完了報告 {count} 回"
 unknown_tool_names = "存在しないツール名 {count} 回"

@@ -6,6 +6,7 @@ import asyncio
 import signal
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Any
 
 from prompt_toolkit import PromptSession
@@ -153,11 +154,17 @@ class InteractivePrompter:
     """``ask`` を実行内容カード＋``[y/n/a/d]`` で解決する対話プロンプタ。"""
 
     def __init__(
-        self, console: Console | None = None, *, plan_steps: bool = False, redact: bool = False
+        self,
+        console: Console | None = None,
+        *,
+        plan_steps: bool = False,
+        redact: bool = False,
+        cwd: Path | None = None,
     ) -> None:
         self.console = console or Console()
         self._plan_steps = plan_steps
         self._redact = redact
+        self._cwd = cwd
         self._plan_budget: tuple[PlanBudget, Sequence[PlanStep], BudgetVerdict | None] | None = None
 
     def set_plan_budget(
@@ -172,7 +179,9 @@ class InteractivePrompter:
         self, call: ToolUse, required: PermissionMode, warning: str | None = None
     ) -> PermissionOutcome:
         self.console.print(
-            action_preview(call, required.value, warning=warning, redact=self._redact)
+            action_preview(
+                call, required.value, warning=warning, redact=self._redact, cwd=self._cwd
+            )
         )
         blocker = remember_blocker(call.name, call.input)
         if blocker is not None:
@@ -198,7 +207,12 @@ class InteractivePrompter:
         self.console.print(_detail_panel(detail, _hider(call) if self._redact else _as_is))
         if call.name in _FULL_DETAIL_TOOLS:
             card = action_preview(
-                call, required.value, detailed=True, warning=warning, redact=self._redact
+                call,
+                required.value,
+                detailed=True,
+                warning=warning,
+                redact=self._redact,
+                cwd=self._cwd,
             )
             self.console.print(card)
         blocker = remember_blocker(call.name, call.input)
