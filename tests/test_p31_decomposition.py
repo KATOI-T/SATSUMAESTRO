@@ -579,7 +579,6 @@ def _hooked_runtime(
             orchestrator=orch,
             config=cfg,
             provider=parent,  # type: ignore[arg-type]
-            model="mock-model",
             session=session,
             cwd=tmp_path,
             env={},

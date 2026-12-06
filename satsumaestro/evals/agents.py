@@ -338,13 +338,13 @@ class SatsumaAgent:
                 cwd=workspace,
                 provider_builder=self._provider_builder,
                 language=language,
+                session=session,
             )
             orchestrator = Orchestrator(factory=factory, config=config.orchestration, cwd=workspace)
             decomposition = DecompositionCoordinator(
                 orchestrator=orchestrator,
                 config=config,
                 provider=self._provider,
-                model=self._model,
                 session=session,
                 cwd=workspace,
                 env=self._env,

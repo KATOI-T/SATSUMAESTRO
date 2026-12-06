@@ -498,6 +498,7 @@ async def _assemble_runtime(
             background=background,
             lsp=lsp_registry,
             language=language,
+            session=session,
         )
         orchestrator: Orchestrator | None = None
         if orch_enabled:
@@ -518,7 +519,6 @@ async def _assemble_runtime(
                 orchestrator=orchestrator,
                 config=cfg,
                 provider=provider,
-                model=resolved,
                 session=session,
                 cwd=cwd,
                 env=ENVIRON,
