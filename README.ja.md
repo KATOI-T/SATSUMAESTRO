@@ -38,7 +38,7 @@ SATSUMAESTROは、コードを読み、計画を立て、ファイルを書き�
 
 同じモデル・同じ題・同じ条件で、ハーネスだけを替えて、Aider Polyglotの全225題（C++・Go・Java・JavaScript・Python・Rust）を解かせました（当社調べ・2026-10-30）。
 
-![Aider Polyglotの225題（gpt-oss:120b）。合格した題はSATSUMAESTRO 212・OpenCode 219・aider 105。合格1題あたりのトークンは10.4万・22.1万・2.8万。1題の時間の中央値は73秒・75秒・62秒。言語ごとの合格率は下の表のとおり。](docs/images/polyglot-comparison.ja.png)
+![Aider Polyglotの225題（gpt-oss:120b）。合格した題はSATSUMAESTRO 212・OpenCode 219・aider 105。合格1題あたりのトークンは10.4万・22.1万・2.8万。1題の時間の中央値は73秒・75秒・62秒。](docs/images/polyglot-comparison.ja.png)
 
 | | SATSUMAESTRO | OpenCode 2.1.2 | aider 0.86.2 |
 |---|--:|--:|--:|
@@ -49,23 +49,7 @@ SATSUMAESTROは、コードを読み、計画を立て、ファイルを書き�
 | 合格1題あたりのトークン | 約10.4万 | 約22.1万 | 約2.8万 |
 | 1題の往復（中央値） | 8 | 13 | 2 |
 
-言語ごとの合格（2回まで）:
-
-| 言語 | 題の数 | SATSUMAESTRO | OpenCode | aider |
-|---|--:|--:|--:|--:|
-| C++ | 26 | 25 | 26 | 7 |
-| Go | 39 | 37 | 39 | 18 |
-| Java | 47 | 46 | 47 | 19 |
-| JavaScript | 49 | 44 | 48 | 30 |
-| Python | 34 | 33 | 34 | 17 |
-| Rust | 30 | 27 | 25 | 14 |
-| **合計** | **225** | **212** | **219** | **105** |
-
-- SATSUMAESTROの合格はOpenCodeをわずかに下回り（212対219）、時間はほぼ同じで、合格1題あたりのトークンは半分以下です（1往復で読み込む量が小さく、往復も少ないため）
-- aiderは、aiderの公式のbenchmarkと同じ作りで回しました。自分でテストを実行しないので、1回目の合格が低く出ます。また、この測定ではC++のヘッダ（`.h`）をCとして文法検査したので、C++が特に低くなりました
-- 各題1回ずつの結果なので、揺らぎがあります
-
-**条件**: gpt-oss:120b・推論の深さmedium（3つに同じ値）・Ollama 0.33.2・窓131072・Apple M3 Ultra 96 GB・各題2回まで（1回目に落ちたら、テストの出力を見せてもう1回。1回20分・テスト3分）・3つを1題ずつ交互に回す・ウェブは使わない。SATSUMAESTROは0.5.0の直前の開発版で測りました。自分で回す手順は[CONTRIBUTING.md](CONTRIBUTING.md#evaluations)（英語）にあります。
+SATSUMAESTROは0.5.0の直前の開発版で測りました。自分で回す手順は[CONTRIBUTING.md](CONTRIBUTING.md#evaluations)（英語）にあります。
 
 ## REPLの使い方
 

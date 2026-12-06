@@ -40,7 +40,7 @@ is done. It is built to work well with local LLMs, and it can also use cloud LLM
 Same model, same tasks, same conditions, only the harness changed: all 225 tasks of Aider Polyglot
 (C++, Go, Java, JavaScript, Python and Rust). Measured by us on 2026-10-30.
 
-![Aider Polyglot, 225 tasks with gpt-oss:120b. Tasks passed: SATSUMAESTRO 212, OpenCode 219, aider 105. Tokens per passed task: 104K, 221K and 28K. Median time per task: 73 s, 75 s and 62 s. The pass rate by language follows below in a table.](https://raw.githubusercontent.com/KATOI-T/SATSUMAESTRO/main/docs/images/polyglot-comparison.png)
+![Aider Polyglot, 225 tasks with gpt-oss:120b. Tasks passed: SATSUMAESTRO 212, OpenCode 219, aider 105. Tokens per passed task: 104K, 221K and 28K. Median time per task: 73 s, 75 s and 62 s.](https://raw.githubusercontent.com/KATOI-T/SATSUMAESTRO/main/docs/images/polyglot-comparison.png)
 
 | | SATSUMAESTRO | OpenCode 2.1.2 | aider 0.86.2 |
 |---|--:|--:|--:|
@@ -51,31 +51,8 @@ Same model, same tasks, same conditions, only the harness changed: all 225 tasks
 | Tokens per passed task | 104K | 221K | 28K |
 | Round trips per task, median | 8 | 13 | 2 |
 
-Passed tasks by language (up to 2 tries):
-
-| Language | Tasks | SATSUMAESTRO | OpenCode | aider |
-|---|--:|--:|--:|--:|
-| C++ | 26 | 25 | 26 | 7 |
-| Go | 39 | 37 | 39 | 18 |
-| Java | 47 | 46 | 47 | 19 |
-| JavaScript | 49 | 44 | 48 | 30 |
-| Python | 34 | 33 | 34 | 17 |
-| Rust | 30 | 27 | 25 | 14 |
-| **Total** | **225** | **212** | **219** | **105** |
-
-- SATSUMAESTRO passed slightly fewer tasks than OpenCode (212 vs 219) in about the same time, and
-  used less than half the tokens per passed task (it reads less per round trip and makes fewer
-  round trips).
-- aider was run the same way as aider's official benchmark. It does not run the tests itself, so its
-  first-try pass rate is low. In this run it also checked C++ headers (`.h`) as C, which lowered C++
-  in particular.
-- Each task was run once, so the numbers fluctuate.
-
-**Conditions**: gpt-oss:120b, reasoning effort medium (the same for all three), Ollama 0.33.2,
-window 131072, Apple M3 Ultra 96 GB. Up to 2 tries per task (after a failed first try, the test
-output is shown for one more try; 20 minutes per try, 3 minutes for tests). The three harnesses took
-turns task by task. No web access. SATSUMAESTRO was the development version just before 0.5.0.
-How to run it yourself is in [CONTRIBUTING.md](https://github.com/KATOI-T/SATSUMAESTRO/blob/main/CONTRIBUTING.md#evaluations).
+SATSUMAESTRO was measured at the development version just before 0.5.0. How to run it yourself is
+in [CONTRIBUTING.md](https://github.com/KATOI-T/SATSUMAESTRO/blob/main/CONTRIBUTING.md#evaluations).
 
 ## Using the REPL
 
