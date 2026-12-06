@@ -1,13 +1,22 @@
-# SATSUMAESTRO
+<h1 align="center">SATSUMAESTRO</h1>
+<p align="center">An agentic coding CLI for the terminal that also runs on local LLMs.</p>
+<p align="center">
+  <a href="https://pypi.org/project/satsumaestro/"><img alt="PyPI" src="https://img.shields.io/pypi/v/satsumaestro?style=flat-square" /></a>
+  <a href="https://pypi.org/project/satsumaestro/"><img alt="Python" src="https://img.shields.io/pypi/pyversions/satsumaestro?style=flat-square" /></a>
+  <a href="https://github.com/KATOI-T/SATSUMAESTRO/blob/main/LICENSE"><img alt="License" src="https://img.shields.io/pypi/l/satsumaestro?style=flat-square" /></a>
+  <a href="https://github.com/KATOI-T/homebrew-tap"><img alt="Homebrew" src="https://img.shields.io/badge/dynamic/regex?url=https%3A%2F%2Fraw.githubusercontent.com%2FKATOI-T%2Fhomebrew-tap%2Fmain%2FFormula%2Fsatsumaestro.rb&search=satsumaestro-(%5Cd%2B%5C.%5Cd%2B%5C.%5Cd%2B)&replace=%241&label=homebrew&style=flat-square" /></a>
+</p>
+<p align="center">
+  <a href="https://github.com/KATOI-T/SATSUMAESTRO/blob/main/README.md">English</a> |
+  <a href="https://github.com/KATOI-T/SATSUMAESTRO/blob/main/README.ja.md">日本語</a>
+</p>
 
-An agentic coding CLI for the terminal that also runs on local LLMs.
+---
 
 SATSUMAESTRO reads your code, plans, edits files and runs commands in a loop — it streams the
 model's reply, calls tools, checks permissions, runs them and returns the results — until the task
 is done. It is built to work well with models you run yourself on [Ollama](https://ollama.com), and
 it can also use OpenAI-compatible servers and cloud APIs.
-
-[日本語の README はこちら](https://github.com/KATOI-T/SATSUMAESTRO/blob/main/README.ja.md)
 
 - **Local first**: use a model on your own machine or LAN. Requests go to the endpoint you set, and
   web search and web fetch are off by default.

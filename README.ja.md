@@ -1,13 +1,22 @@
-# SATSUMAESTRO
+<h1 align="center">SATSUMAESTRO</h1>
+<p align="center">ローカル LLM でも動く、端末で使うエージェント型コーディング CLI です。</p>
+<p align="center">
+  <a href="https://pypi.org/project/satsumaestro/"><img alt="PyPI" src="https://img.shields.io/pypi/v/satsumaestro?style=flat-square" /></a>
+  <a href="https://pypi.org/project/satsumaestro/"><img alt="Python" src="https://img.shields.io/pypi/pyversions/satsumaestro?style=flat-square" /></a>
+  <a href="LICENSE"><img alt="License" src="https://img.shields.io/pypi/l/satsumaestro?style=flat-square" /></a>
+  <a href="https://github.com/KATOI-T/homebrew-tap"><img alt="Homebrew" src="https://img.shields.io/badge/dynamic/regex?url=https%3A%2F%2Fraw.githubusercontent.com%2FKATOI-T%2Fhomebrew-tap%2Fmain%2FFormula%2Fsatsumaestro.rb&search=satsumaestro-(%5Cd%2B%5C.%5Cd%2B%5C.%5Cd%2B)&replace=%241&label=homebrew&style=flat-square" /></a>
+</p>
+<p align="center">
+  <a href="README.md">English</a> |
+  <a href="README.ja.md">日本語</a>
+</p>
 
-ローカル LLM でも動く、端末で使うエージェント型コーディング CLI です。
+---
 
 SATSUMAESTRO は、コードを読み、計画を立て、ファイルを書き換え、コマンドを実行する、という作業を
 「モデルの応答を流す → ツールを呼ぶ → 権限を確かめる → 実行する → 結果を返す」の繰り返しで、作業が
 終わるまで進めます。自分で動かすモデル（[Ollama](https://ollama.com)）でうまく動くように作っていて、
 OpenAI 互換のサーバやクラウドの API も使えます。
-
-[English README](README.md)
 
 - **ローカルが先**: 手元や LAN の中のモデルで動きます。依頼は設定した接続先へ送り、Web 検索と
   Web 取得は既定で無効です
