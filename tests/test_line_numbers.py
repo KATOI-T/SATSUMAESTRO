@@ -7,10 +7,15 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+from rich.console import Console
+
 from satsumaestro.cli.render import action_preview, change_preview
+from satsumaestro.cli.repl import InteractivePrompter
 from satsumaestro.config.models import HookConfig, RuntimeConfig
 from satsumaestro.engine.events import MessageStop, TextDelta, ToolUse
 from satsumaestro.engine.runtime import ConversationRuntime
+from satsumaestro.engine.turn import PermissionDetail
 from satsumaestro.evals.models import TaskResult
 from satsumaestro.hooks.runner import HookRunner
 from satsumaestro.prompt.builder import SystemPromptBuilder
@@ -253,10 +258,10 @@ def test_previews_show_the_change_without_the_copied_numbers(tmp_path: Path) -> 
     out = _plain(change_preview(edit, tmp_path))
     assert "2 -b = 2" in out and "2 +b = 3" in out
     # 権限カードも、外した本文で数えて見せる（1 行の書き換え・番号は出さない）。
-    assert "+1 -1" in _plain(action_preview(edit, "workspace-write"))
-    detailed = _plain(action_preview(edit, "workspace-write", True))
+    assert "+1 -1" in _plain(action_preview(edit, "workspace-write", cwd=tmp_path))
+    detailed = _plain(action_preview(edit, "workspace-write", True, cwd=tmp_path))
     assert "-b = 2" in detailed and "2\tb = 2" not in detailed
-    card = _plain(action_preview(write, "workspace-write"))
+    card = _plain(action_preview(write, "workspace-write", cwd=tmp_path))
     assert "19 bytes" in card  # 番号を残すと 40 バイト
 
 
@@ -274,3 +279,57 @@ def test_ab_summary_shows_removed_line_numbers(tmp_path: Path) -> None:
         check=True,
     ).stdout
     assert "| 本文から read_file の行番号を外した | 0.0 | 2.0 | +2.0 |" in out
+
+
+async def test_the_preview_and_the_card_decide_like_the_tool(tool_ctx: ToolContext) -> None:
+    root = tool_ctx.workspace_root
+    # 外すと old と new が同じになる編集。ツールは書かないので、画面も変更なしで見せる。
+    (root / "notes.md").write_text("# Title\n\nbeta\n", encoding="utf-8")
+    same = ToolUse(
+        id="s", name="edit_file", input={"path": "notes.md", "old": "     3\tbeta", "new": "beta"}
+    )
+    # 画面の言語に依らず、本文は出ない（番号を消すだけの差分も出ない）。
+    assert "beta" not in _plain(change_preview(same, root))
+    assert "+0 -0" in _plain(action_preview(same, "workspace-write", cwd=root))
+    res = await EditFile().run(EditFile.Input(**same.input), tool_ctx)
+    assert res.is_error and "old and new are the same" in res.output
+    # ファイルが行番号そのものを持つとき、ツールは書かれたまま編集する。カードも外さない。
+    (root / "ids.tsv").write_text("     1\tAlice\n     2\tBob\n", encoding="utf-8")
+    kept = ToolUse(
+        id="k",
+        name="edit_file",
+        input={"path": "ids.tsv", "old": "     1\tAlice", "new": "     1\tAlicia"},
+    )
+    card = _plain(action_preview(kept, "workspace-write", True, cwd=root))
+    assert "-     1 Alice" in card and "+     1 Alicia" in card
+    res = await EditFile().run(EditFile.Input(**kept.input), tool_ctx)
+    assert not res.is_error and FLAG_LINE_NUMBERS not in res.flags
+    assert (root / "ids.tsv").read_text(encoding="utf-8").startswith("     1\tAlicia\n")
+    # 形の違う番号（ツールは外す）は、カードも外した本文で見せる。
+    (root / "t.py").write_text(SOURCE, encoding="utf-8")
+    shape = ToolUse(
+        id="p",
+        name="edit_file",
+        input={"path": "t.py", "old": "2\t    s = 0", "new": "2\t    s = 1"},
+    )
+    card = _plain(action_preview(shape, "workspace-write", True, cwd=root))
+    assert "-    s = 0" in card and "2\t" not in card
+    res = await EditFile().run(EditFile.Input(**shape.input), tool_ctx)
+    assert res.flags == [FLAG_LINE_NUMBERS]
+
+
+def test_the_prompter_card_reads_the_file(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """カードを出すプロンプタは作業場所を渡すので、ファイルにある番号は外れない。"""
+    (tmp_path / "ids.tsv").write_text("     1\tAlice\n     2\tBob\n", encoding="utf-8")
+    call = ToolUse(
+        id="t",
+        name="edit_file",
+        input={"path": "ids.tsv", "old": "     1\tAlice", "new": "     1\tAlicia"},
+    )
+    monkeypatch.setattr("builtins.input", lambda *a, **k: "n")
+    detail = PermissionDetail(explanation="名前を直します。", failure=None)
+    console = Console(width=120, record=True, color_system=None)
+    prompter = InteractivePrompter(console, cwd=tmp_path)
+    prompter.decide_with_detail(call, PermissionMode.WORKSPACE_WRITE, None, detail)
+    shown = console.export_text()
+    assert "-     1 Alice" in shown and "+     1 Alicia" in shown

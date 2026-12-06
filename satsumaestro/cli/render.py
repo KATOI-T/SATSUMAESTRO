@@ -1399,13 +1399,14 @@ def action_preview(
     warning: str | None = None,
     *,
     redact: bool = False,
+    cwd: Path | None = None,
 ) -> RenderableType:
     """権限確認カード: 「何を実行するか」をツール別に整形する（``redact`` なら出す所を伏せる）。"""
     title = ui("cli.render.permission", name=call.name, required=required)
     if redact:
-        body = _preview_body(_redacted_call(call), detailed, real=call, split=_shown_lines)
+        body = _preview_body(_redacted_call(call), detailed, real=call, split=_shown_lines, cwd=cwd)
     else:
-        body = _preview_body(call, detailed)
+        body = _preview_body(call, detailed, cwd=cwd)
     if warning is not None:
         body = Group(Text(f"⚠ {warning}", style="yellow bold"), body)
     return Panel(body, title=title, border_style="yellow", expand=False)
@@ -1428,13 +1429,11 @@ def change_preview(
     if call.name == "edit_file":
         old, new = str(inp.get("old", "")), str(inp.get("new", ""))
         current = _read_current(cwd, path)
-        # read_file の行番号ごと写した old は、ツールと同じく番号を外した編集を出す。
-        unnumbered = (
-            read_file.unnumbered_edit(current, old, new)
-            if isinstance(current, str) and old and old not in current
-            else None
+        # read_file の行番号ごと写した old は、ツールと同じ判断で外した編集を出す。
+        unnumbered = read_file.unnumbered_for(
+            current if isinstance(current, str) else None, old, new
         )
-        if unnumbered is not None and unnumbered[0] != unnumbered[1]:
+        if unnumbered is not None:
             old, new = unnumbered
         if isinstance(current, str) and old and old in current:
             after = (
@@ -1557,6 +1556,7 @@ def _preview_body(
     *,
     real: ToolUse | None = None,
     split: Callable[[str], list[str]] = str.splitlines,
+    cwd: Path | None = None,
 ) -> RenderableType:
     """カードの本文（``real`` があれば、ファイルの変更の差分と行数は元の値で数える）。"""
     inp = call.input
@@ -1569,8 +1569,11 @@ def _preview_body(
             str(raw.get("old", "")),
             str(raw.get("new", "")),
         )
-        # 行番号ごと写した old・new は、ツールと同じく番号を外した形で見せる。
-        old, new = read_file.unnumbered_pair(old, new) or (old, new)
+        # 行番号ごと写した old・new は、ツールと同じ判断（ファイルも見る）で外して見せる。
+        shown = _read_current(cwd, str(raw.get("path", "")))
+        old, new = read_file.unnumbered_for(
+            shown if isinstance(shown, str) else None, old, new
+        ) or (old, new)
         if detailed:
             return _diff_preview(path, old, new, True, split)
         add, rm = _diff_stats(old, new)

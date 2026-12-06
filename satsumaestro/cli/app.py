@@ -554,7 +554,7 @@ async def _assemble_runtime(
         rt.unconnected = connection.problem
         prompter: PermissionPrompter = (
             InteractivePrompter(
-                _console, plan_steps=cfg.guidance.plan_steps, redact=cfg.redaction.live
+                _console, plan_steps=cfg.guidance.plan_steps, redact=cfg.redaction.live, cwd=cwd
             )
             if interactive
             else DenyPrompter()

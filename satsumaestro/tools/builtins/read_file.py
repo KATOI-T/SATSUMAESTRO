@@ -222,6 +222,13 @@ def unnumbered_edit(text: str, old: str, new: str) -> tuple[str, str] | None:
     return stripped, _strip_new(new, exact=False, first=first, last=last)
 
 
+def unnumbered_for(text: str | None, old: str, new: str) -> tuple[str, str] | None:
+    """edit_file と同じ判断。``text`` が無ければ（読めなければ）ファイルを見ずに決める。"""
+    if text is None:
+        return unnumbered_pair(old, new)
+    return None if old in text else unnumbered_edit(text, old, new)
+
+
 def line_numbers_note(field: str) -> str:
     """番号を外したことを結果に添える（次からタブの後ろだけを写させる）。"""
     return (

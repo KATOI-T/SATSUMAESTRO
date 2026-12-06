@@ -61,7 +61,7 @@ class EditFile(Tool):
         old, new = inp.old, inp.new
         count = text.count(old)
         # 行番号ごと写した old は番号を外して照合し直す。外したことは以後のどの結果にも添える。
-        unnumbered = read_file.unnumbered_edit(text, old, new) if count == 0 else None
+        unnumbered = read_file.unnumbered_for(text, old, new)
         strip_note = ""
         strip_flags: list[str] = []
         if unnumbered is not None:
