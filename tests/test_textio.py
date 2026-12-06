@@ -347,9 +347,9 @@ async def test_bom_is_hidden_from_the_model_and_kept_on_disk(tool_ctx: ToolConte
     f = tool_ctx.workspace_root / "f.txt"
     f.write_bytes(BOM + b"a\nb\n")
     read = await ReadFile().run(ReadFile.Input(path="f.txt"), tool_ctx)
-    assert read.output == "a\nb\n"
+    assert read.output == "     1\ta\n     2\tb\n"
     ranged = await ReadFile().run(ReadFile.Input(path="f.txt", offset=1, limit=1), tool_ctx)
-    assert ranged.output == "a\n"
+    assert ranged.output.startswith("     1\ta\n[read_file: showing lines 1-1 of 2.")
     await EditFile().run(EditFile.Input(path="f.txt", old="a", new="A"), tool_ctx)
     assert f.read_bytes() == BOM + b"A\nb\n"
     await WriteFile().run(WriteFile.Input(path="f.txt", content="x\n"), tool_ctx)
@@ -366,9 +366,9 @@ async def test_grep_search_does_not_show_the_bom(tool_ctx: ToolContext) -> None:
 async def test_read_file_shows_crlf_files_with_lf(tool_ctx: ToolContext) -> None:
     (tool_ctx.workspace_root / "f.txt").write_bytes(b"a\r\nb\r\nc\r\n")
     whole = await ReadFile().run(ReadFile.Input(path="f.txt"), tool_ctx)
-    assert whole.output == "a\nb\nc\n"
+    assert whole.output == "     1\ta\n     2\tb\n     3\tc\n"
     ranged = await ReadFile().run(ReadFile.Input(path="f.txt", offset=2, limit=1), tool_ctx)
-    assert ranged.output == "b\n"
+    assert ranged.output.startswith("     2\tb\n[read_file: showing lines 2-2 of 3.")
 
 
 async def test_reading_a_bom_file_does_not_look_stale(tool_ctx: ToolContext) -> None:

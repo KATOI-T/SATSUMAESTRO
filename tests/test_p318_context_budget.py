@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from satsumaestro.config.models import CompactionConfig, HookConfig, RuntimeConfig
 from satsumaestro.engine.compaction import Compactor
 from satsumaestro.engine.context_budget import (
@@ -18,10 +20,11 @@ from satsumaestro.hooks.runner import HookRunner
 from satsumaestro.prompt.builder import SystemPromptBuilder
 from satsumaestro.security.enforcer import PermissionMode
 from satsumaestro.security.policy import default_policy
-from satsumaestro.session.models import ToolResultBlock, ToolUseBlock
+from satsumaestro.session.models import ToolResultBlock
 from satsumaestro.session.store import JSONLSessionStore, new_session
 from satsumaestro.tools import default_registry
-from satsumaestro.tools.builtins.read_file import FULL_READ_CAP_NOTE
+from satsumaestro.tools.builtins import read_file
+from satsumaestro.tools.builtins.read_file import number_lines
 from tests.fixtures.mock_provider import SequencedMockProvider
 
 
@@ -29,8 +32,16 @@ def _lines(first: int, count: int) -> str:
     return "".join(f"{i:06d} log line with some text\n" for i in range(first, first + count))
 
 
-def _read(cid: str, **args: object) -> ToolUseBlock:
-    return ToolUseBlock(id=cid, name="read_file", input={"path": "big.log", **args})
+def _numbered(first: int, count: int) -> str:
+    """read_file が返す形（行番号付き）。"""
+    return number_lines(_lines(first, count).splitlines(keepends=True), first)
+
+
+def _tool_read(tmp_path: Path, lines: int, offset: int = 1, limit: int = 0) -> str:
+    """``lines`` 行のファイルを本物の read_file の読み方で読んだ結果。"""
+    path = tmp_path / "big.log"
+    path.write_text(_lines(1, lines), encoding="utf-8")
+    return read_file._read(path, "big.log", offset, limit)
 
 
 def _result(cid: str, output: str, tool: str = "read_file") -> ToolResultBlock:
@@ -51,14 +62,14 @@ def test_the_budget_is_a_share_of_the_compaction_threshold() -> None:
 
 
 def test_results_within_the_budget_are_left_alone() -> None:
-    results = [_result("a", _lines(1, 10)), _result("b", "ok")]
-    fitted, cuts = fit_tool_results(results, [_read("a"), _read("b")], 1_000)
+    results = [_result("a", _numbered(1, 10)), _result("b", "ok")]
+    fitted, cuts = fit_tool_results(results, 1_000)
     assert fitted == results and cuts == []
 
 
 def test_a_whole_file_read_is_cut_at_a_line_with_where_to_read_next() -> None:
-    text = _lines(1, 20_000)
-    fitted, cuts = fit_tool_results([_result("a", text)], [_read("a")], 2_000)
+    text = _numbered(1, 20_000)
+    fitted, cuts = fit_tool_results([_result("a", text)], 2_000)
     out = fitted[0].output
     (cut,) = cuts
     assert cut.lines is not None
@@ -73,36 +84,52 @@ def test_a_whole_file_read_is_cut_at_a_line_with_where_to_read_next() -> None:
     assert "20,000 行のうち 1〜" in cut.describe()
 
 
-def test_an_offset_read_counts_lines_from_the_offset() -> None:
-    text = _lines(501, 5_000)
-    fitted, cuts = fit_tool_results([_result("a", text)], [_read("a", offset=501)], 1_000)
+def test_an_offset_read_counts_lines_from_the_offset(tmp_path: Path) -> None:
+    text = _tool_read(tmp_path, 5_500, offset=501)
+    fitted, cuts = fit_tool_results([_result("a", text)], 1_000)
     (cut,) = cuts
     assert cut.lines is not None and cut.lines[0] == 501
     assert cut.total_lines == 5_500
     assert f"offset={cut.lines[1] + 1}" in fitted[0].output
 
 
-def test_a_range_read_does_not_claim_the_file_length() -> None:
-    text = _lines(1, 5_000)
-    fitted, cuts = fit_tool_results([_result("a", text)], [_read("a", limit=5_000)], 1_000)
+def test_a_range_read_gives_the_file_length_it_counted(tmp_path: Path) -> None:
+    text = _tool_read(tmp_path, 5_500, limit=5_000)
+    fitted, cuts = fit_tool_results([_result("a", text)], 1_000)
     (cut,) = cuts
-    assert cut.total_lines is None
-    assert "of the requested 1-5,000" in fitted[0].output
+    assert cut.total_lines == 5_500
+    assert cut.lines is not None and f"-{cut.lines[1]:,} of 5,500 (" in fitted[0].output
 
 
-def test_a_read_cut_at_the_byte_cap_does_not_claim_the_file_length() -> None:
-    text = _lines(1, 5_000) + FULL_READ_CAP_NOTE
-    fitted, cuts = fit_tool_results([_result("a", text)], [_read("a")], 1_000)
+@pytest.mark.parametrize("limit", [0, 3_000], ids=["full-read-cap", "range-uncounted"])
+def test_a_read_that_stopped_early_does_not_claim_the_file_length(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, limit: int
+) -> None:
+    # 全文読みが上限で切れた／範囲より後ろを数えるのをやめたときは、ファイルの行数が分からない。
+    monkeypatch.setattr(read_file, "_BYTE_CAP", 100_000)
+    text = _tool_read(tmp_path, 9_000, limit=limit)
+    assert "\n[read_file: showing lines 1-" in text and " of " not in text[-120:]
+    fitted, cuts = fit_tool_results([_result("a", text)], 1_000)
     (cut,) = cuts
     assert cut.total_lines is None
-    assert cut.lines is not None and f"of more than {cut.lines[1]:,}" in fitted[0].output
+    assert cut.lines is not None
+    assert f"Shown: lines 1-{cut.lines[1]:,} (about" in fitted[0].output
+
+
+def test_a_read_result_without_line_numbers_gets_a_note_in_characters() -> None:
+    # 行番号を付ける前の形の記録（再開したセッション）。行の範囲を言わず、文字数で知らせる。
+    fitted, cuts = fit_tool_results([_result("a", _lines(1, 5_000))], 1_000)
+    (cut,) = cuts
+    assert cut.lines is None
+    assert "[read_file: this result was cut to fit the context window. Shown: the first" in (
+        fitted[0].output
+    )
 
 
 def test_large_results_are_cut_to_the_same_level_and_small_ones_are_kept() -> None:
     small = _result("s", "short error", tool="glob_search")
-    results = [_result("a", _lines(1, 3_000)), small, _result("b", _lines(1, 9_000))]
-    calls = [_read("a"), ToolUseBlock(id="s", name="glob_search", input={}), _read("b")]
-    fitted, cuts = fit_tool_results(results, calls, 2_000)
+    results = [_result("a", _numbered(1, 3_000)), small, _result("b", _numbered(1, 9_000))]
+    fitted, cuts = fit_tool_results(results, 2_000)
     assert fitted[1] == small
     assert len(cuts) == 2
     assert abs(cuts[0].kept_tokens - cuts[1].kept_tokens) < 50
@@ -111,8 +138,7 @@ def test_large_results_are_cut_to_the_same_level_and_small_ones_are_kept() -> No
 
 def test_other_tools_get_a_note_in_characters() -> None:
     page = "word " * 40_000
-    calls = [ToolUseBlock(id="w", name="web_fetch", input={"url": "https://example.com"})]
-    fitted, cuts = fit_tool_results([_result("w", page, tool="web_fetch")], calls, 1_000)
+    fitted, cuts = fit_tool_results([_result("w", page, tool="web_fetch")], 1_000)
     (cut,) = cuts
     assert cut.lines is None
     assert "[web_fetch: this result was cut to fit the context window. Shown: the first" in (
@@ -193,4 +219,4 @@ async def test_no_cut_when_the_share_is_zero(tmp_path: Path) -> None:
     summary = await rt.run_turn("big.log を全部読んで")
     assert summary.tool_result_cuts == 0
     sent = provider.requests[1].messages[-1].blocks[0]
-    assert isinstance(sent, ToolResultBlock) and sent.output == _lines(1, 20_000)
+    assert isinstance(sent, ToolResultBlock) and sent.output == _numbered(1, 20_000)

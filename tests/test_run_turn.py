@@ -76,7 +76,7 @@ async def test_run_turn_tool_roundtrip(tmp_path: Path) -> None:
     roles = [m.role for m in rt.session.messages]
     assert roles == ["user", "assistant", "tool", "assistant"]
     tool_msg = rt.session.messages[2]
-    assert tool_msg.blocks[0].output == "file body"
+    assert tool_msg.blocks[0].output == "     1\tfile body"
     assert tool_msg.blocks[0].is_error is False
     assert len(provider.requests) == 2
 

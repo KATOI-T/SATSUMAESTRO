@@ -259,15 +259,80 @@ async def test_read_offset_limit_large_file(tool_ctx: ToolContext) -> None:
     lines = [f"line{i}" for i in range(1, 10_001)]
     (root / "big.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
     result = await ReadFile().run(ReadFile.Input(path="big.txt", offset=5000, limit=3), tool_ctx)
-    assert result.output == "line5000\nline5001\nline5002\n"
+    assert result.output == (
+        "  5000\tline5000\n  5001\tline5001\n  5002\tline5002\n"
+        "[read_file: showing lines 5000-5002 of 10000. To read on, use offset=5003.]"
+    )
 
 
 async def test_read_full_truncated_at_max_bytes(tool_ctx: ToolContext) -> None:
     root = tool_ctx.workspace_root
     (root / "huge.txt").write_text("a" * (_BYTE_CAP + 100), encoding="utf-8")
     result = await ReadFile().run(ReadFile.Input(path="huge.txt"), tool_ctx)
-    assert result.output.endswith(f"... (truncated at {_BYTE_CAP} bytes)")
+    assert result.output.endswith(
+        f"\n[read_file: line 1 is longer than {_BYTE_CAP} bytes; only its start is shown.]"
+    )
     assert len(result.output) < _BYTE_CAP + 100
+    # 行が並ぶときは、上限で割れた行を見せず、その行から続きを読ませる。
+    (root / "huge.txt").write_text("a" * 999 + "\n" + "b" * _BYTE_CAP, encoding="utf-8")
+    result = await ReadFile().run(ReadFile.Input(path="huge.txt"), tool_ctx)
+    assert result.output == (
+        f"     1\t{'a' * 999}\n[read_file: showing lines 1-1; a full read stops at "
+        f"{_BYTE_CAP} bytes. To read on, use offset=2.]"
+    )
+
+
+async def test_range_reads_stop_at_max_bytes(
+    tool_ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from satsumaestro.tools.builtins import read_file
+
+    monkeypatch.setattr(read_file, "_BYTE_CAP", 100)
+    root = tool_ctx.workspace_root
+    (root / "log.txt").write_text("".join(f"line {i:04}\n" for i in range(1, 51)), "utf-8")
+    # limit 無しの範囲読みでも、残りを丸ごとは返さない。
+    result = await ReadFile().run(ReadFile.Input(path="log.txt", offset=2), tool_ctx)
+    assert result.output.endswith(
+        "    11\tline 0011\n"
+        "[read_file: showing lines 2-11; a read stops at 100 bytes. To read on, use offset=12.]"
+    )
+    (root / "long.txt").write_text("a\n" + "b" * 300 + "\n", encoding="utf-8")
+    result = await ReadFile().run(ReadFile.Input(path="long.txt", offset=2), tool_ctx)
+    assert result.output == (
+        f"     2\t{'b' * 100}\n"
+        "[read_file: line 2 is longer than 100 bytes; only its start is shown.]"
+    )
+
+
+async def test_a_range_read_ignores_bytes_it_does_not_show(tool_ctx: ToolContext) -> None:
+    root = tool_ctx.workspace_root
+    (root / "mixed.c").write_bytes(b"".join(b"int x%d;\n" % i for i in range(2999)) + b"caf\xe9\n")
+    result = await ReadFile().run(ReadFile.Input(path="mixed.c", offset=1, limit=2), tool_ctx)
+    assert result.output == (
+        "     1\tint x0;\n     2\tint x1;\n"
+        "[read_file: showing lines 1-2. To read on, use offset=3.]"
+    )
+    # 見せる範囲に UTF-8 でない字があれば、これまでどおり読めないと返す。
+    result = await ReadFile().run(ReadFile.Input(path="mixed.c", offset=2990), tool_ctx)
+    assert result.is_error and "not a UTF-8 text file" in result.output
+
+
+async def test_a_large_file_with_no_text_is_not_utf8(
+    tool_ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from satsumaestro.tools.builtins import read_file
+
+    monkeypatch.setattr(read_file, "_BYTE_CAP", 100)
+    (tool_ctx.workspace_root / "ff.bin").write_bytes(b"\xff" * 200)
+    result = await ReadFile().run(ReadFile.Input(path="ff.bin"), tool_ctx)
+    assert result.is_error and "not a UTF-8 text file" in result.output
+
+
+def test_read_file_has_no_invisible_bom_in_its_source() -> None:
+    from satsumaestro.tools.builtins import read_file
+
+    # BOM を外す所は "\ufeff" と書く（見えない字のままだと、消えても差分で気づけない）。
+    assert b"\xef\xbb\xbf" not in Path(read_file.__file__).read_bytes()
 
 
 async def test_glob_exclude_and_limit(tool_ctx: ToolContext) -> None:

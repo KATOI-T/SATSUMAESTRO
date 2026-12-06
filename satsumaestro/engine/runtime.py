@@ -1612,7 +1612,7 @@ class ConversationRuntime:
                 )
             )
             counters.edit_lines.extend(self._edit_lines(tool_calls, results))
-            results = self._fit_results(tool_calls, results, render, counters)
+            results = self._fit_results(results, render, counters)
             if (
                 self.session.plan_steps
                 and self.session.plan_step_index == 1
@@ -2136,7 +2136,6 @@ class ConversationRuntime:
 
     def _fit_results(
         self,
-        calls: list[ToolUseBlock],
         results: list[ToolResultBlock],
         render: Renderer,
         counters: _TurnCounters,
@@ -2147,7 +2146,7 @@ class ConversationRuntime:
         )
         if budget is None:
             return results
-        fitted, cuts = fit_tool_results(results, calls, budget)
+        fitted, cuts = fit_tool_results(results, budget)
         for cut in cuts:
             counters.tool_result_cuts += 1
             context_notice(render, cut.describe())
