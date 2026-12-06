@@ -1,5 +1,8 @@
-<h1 align="center">SATSUMAESTRO</h1>
-<p align="center">An agentic coding CLI for the terminal that also runs on local LLMs.</p>
+<p align="center">
+  <img alt="" src="https://raw.githubusercontent.com/KATOI-T/SATSUMAESTRO/main/docs/images/icon.svg" width="180" /><br />
+  <img alt="SATSUMAESTRO" src="https://raw.githubusercontent.com/KATOI-T/SATSUMAESTRO/main/docs/images/wordmark.svg" width="480" />
+</p>
+<p align="center">An agentic coding CLI that runs on local LLMs.</p>
 <p align="center">
   <a href="https://pypi.org/project/satsumaestro/"><img alt="PyPI" src="https://img.shields.io/pypi/v/satsumaestro?style=flat-square" /></a>
   <a href="https://pypi.org/project/satsumaestro/"><img alt="Python" src="https://img.shields.io/pypi/pyversions/satsumaestro?style=flat-square" /></a>

@@ -1,5 +1,8 @@
-<h1 align="center">SATSUMAESTRO</h1>
-<p align="center">ローカル LLM でも動く、端末で使うエージェント型コーディング CLI です。</p>
+<p align="center">
+  <img alt="" src="docs/images/icon.svg" width="180" /><br />
+  <img alt="SATSUMAESTRO" src="docs/images/wordmark.svg" width="480" />
+</p>
+<p align="center">ローカルLLMで動作するエージェント型コーディングCLIです。</p>
 <p align="center">
   <a href="https://pypi.org/project/satsumaestro/"><img alt="PyPI" src="https://img.shields.io/pypi/v/satsumaestro?style=flat-square" /></a>
   <a href="https://pypi.org/project/satsumaestro/"><img alt="Python" src="https://img.shields.io/pypi/pyversions/satsumaestro?style=flat-square" /></a>
