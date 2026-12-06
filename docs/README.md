@@ -9,3 +9,5 @@ English | [日本語](README.ja.md)
 - [Using the REPL](repl.md): commands, the input box, modes, languages and what the screen shows
 - [Servers and providers](providers.md): Ollama, LM Studio, llama.cpp and the cloud providers, and a
   server on another machine
+- [Settings](settings.md): settings files and trust, instruction files, web search and web fetch,
+  and optional features (RAG, LSP, MCP, skills)

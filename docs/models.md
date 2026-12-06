@@ -24,7 +24,7 @@ English | [日本語](models.ja.md)
    satsumaestro
    ```
    The first time you open a directory, SATSUMAESTRO asks whether to trust it (see
-   [Settings and trust](../README.md#settings-and-trust)). The first time you start the REPL, it asks which
+   [Settings and trust](settings.md#settings-and-trust)). The first time you start the REPL, it asks which
    language to use on screen.
 
 ## Choosing a model
