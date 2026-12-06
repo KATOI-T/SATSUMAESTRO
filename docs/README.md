@@ -6,3 +6,4 @@ English | [日本語](README.ja.md)
   Homebrew, updating, and Windows
 - [Models and the context window](models.md): a quick start with Ollama, choosing a model, and
   setting the context window
+- [Using the REPL](repl.md): commands, the input box, modes, languages and what the screen shows
