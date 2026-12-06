@@ -3,3 +3,4 @@
 [English](README.md) | 日本語
 
 - [動作環境と入れ方](install.ja.md): 対応する環境、uv・pipx・Homebrewでの入れ方、更新、Windows
+- [モデルと文脈の窓](models.ja.md): Ollamaで始める手順、モデルの選び方、文脈の窓の決め方

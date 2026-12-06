@@ -86,7 +86,7 @@ satsumaestro doctor
 
 The `shell` row should be `ok` with `Git Bash (…\bin\bash.exe)`. If `satsumaestro` is not found,
 run `uv tool update-shell` and open a new terminal. Then continue with the
-[quick start](../README.md#quick-start-with-ollama), with Ollama for Windows or another provider. `~` there is
+[quick start](models.md#quick-start-with-ollama), with Ollama for Windows or another provider. `~` there is
 your user folder, so the settings file is `%USERPROFILE%\.satsuma\settings.json`.
 
 What is different on Windows:
@@ -126,7 +126,7 @@ What is different on Windows:
    source $HOME/.local/bin/env        # or open a new terminal
    uv tool install satsumaestro
    ```
-4. Set up Ollama in one of two ways, then continue with the [quick start](../README.md#quick-start-with-ollama):
+4. Set up Ollama in one of two ways, then continue with the [quick start](models.md#quick-start-with-ollama):
    - **Inside Ubuntu** (simplest): `curl -fsSL https://ollama.com/install.sh | sh`. With an NVIDIA GPU,
      install the latest NVIDIA driver on Windows; WSL2 uses it, so do not install a GPU driver
      inside Ubuntu.

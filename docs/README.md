@@ -4,3 +4,5 @@ English | [日本語](README.ja.md)
 
 - [Requirements and installation](install.md): supported systems, installing with uv, pipx or
   Homebrew, updating, and Windows
+- [Models and the context window](models.md): a quick start with Ollama, choosing a model, and
+  setting the context window

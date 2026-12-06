@@ -66,7 +66,7 @@ uv tool install satsumaestro
 satsumaestro doctor
 ```
 
-shellの行が`ok`で`Git Bash (…\bin\bash.exe)`なら使えます。`satsumaestro`が見つからなければ、`uv tool update-shell`を回して端末を開き直します。その後は、Windows版のOllamaかほかのプロバイダで[Ollamaで始める](../README.ja.md#ollamaで始める)へ進みます。そこでの`~`はユーザーのフォルダなので、設定のファイルは`%USERPROFILE%\.satsuma\settings.json`です。
+shellの行が`ok`で`Git Bash (…\bin\bash.exe)`なら使えます。`satsumaestro`が見つからなければ、`uv tool update-shell`を回して端末を開き直します。その後は、Windows版のOllamaかほかのプロバイダで[Ollamaで始める](models.ja.md#ollamaで始める)へ進みます。そこでの`~`はユーザーのフォルダなので、設定のファイルは`%USERPROFILE%\.satsuma\settings.json`です。
 
 Windowsで違うところ:
 
@@ -91,7 +91,7 @@ Windowsで違うところ:
    source $HOME/.local/bin/env        # または端末を開き直す
    uv tool install satsumaestro
    ```
-4. Ollamaを次のどちらかで用意し、[Ollamaで始める](../README.ja.md#ollamaで始める)へ進みます
+4. Ollamaを次のどちらかで用意し、[Ollamaで始める](models.ja.md#ollamaで始める)へ進みます
    - **Ubuntuの中に入れる**（いちばん簡単）: `curl -fsSL https://ollama.com/install.sh | sh`。NVIDIAのGPUがあれば、Windows側に最新のNVIDIAのドライバを入れます。WSL2はそれを使うので、Ubuntuの中にGPUのドライバを入れないでください
    - **Windows版のOllamaを使う**: WSL2からWindowsのOllamaへつなぐ設定は、Microsoftの文書[WSLを使用したネットワーク アプリケーションへのアクセス](https://learn.microsoft.com/ja-jp/windows/wsl/networking)をご覧ください
 5. 作業するプロジェクトは`/mnt/c/`の下ではなく、Linux側（例: `~/projects`）に置いてください。WSL2からWindowsのファイルを読み書きすると、ずっと遅くなります
