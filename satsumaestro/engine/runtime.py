@@ -1283,6 +1283,7 @@ class ConversationRuntime:
             )
             self._last_request = req
             sent = len(self.session.messages)
+            repairs = repair.repairs
 
             try:
                 assistant = await self._request_reply(req, render, repair, counters)
@@ -1404,6 +1405,11 @@ class ConversationRuntime:
                 self.store.save(self.session)
                 continue
             total_usage = _add(total_usage, assistant.usage)
+            # 修復で送り直した写しは履歴と違う（誘導・修復用のモデル）ので、読まれる量も違う。
+            # 前の実測から引いた下限では見ず、文字数だけの下限で見る。
+            rewritten = repair.repairs != repairs
+            if rewritten:
+                sent_floor = request_floor(system.joined(), tools_json, self.session.messages)
             read = self._truncated_read(assistant.usage, sent_floor)
             if read is not None:
                 counters.context_truncations += 1
@@ -1437,6 +1443,9 @@ class ConversationRuntime:
                 notify(TurnAborted(iteration, truncated))
                 raise truncated
             self._note_sent(sent, assistant.usage, sent_estimate, digest)
+            if rewritten and self._sent is not None:
+                # 写しの実測は、次の要求の下限の起点にしない（見積もりの起点には使う）。
+                self._sent = replace(self._sent, floor=False)
             self._note_prefill(cached, assistant.usage, counters.stream_timing)
             if self.window_unconfirmed:
                 self.window_unconfirmed = False
