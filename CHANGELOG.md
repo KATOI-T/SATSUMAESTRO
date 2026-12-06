@@ -77,7 +77,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   link and still read the next commands inside it. Such a `cd` now asks, and so does a `cd` that
   bash does not make: one with a name before `..` that is not a directory, or one into a directory
   that cannot be entered. The shell starts from the name in `PWD` when that names the working
-  directory. `cd -P` is followed through links as before.
+  directory. `cd -P` is followed through links as before, but only when `-P` comes before the
+  directory: the shell does not read an option written after it, so `cd link -P` asks.
 
 ## [0.5.4] - 2026-11-30
 
