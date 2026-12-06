@@ -164,6 +164,15 @@ def test_a_cut_note_in_the_file_is_not_read_as_the_file_length() -> None:
     assert f"Shown: lines 1-{cut.lines[1]:,} (about" in fitted[0].output
 
 
+def test_a_cut_of_blank_lines_still_reports_the_line_range() -> None:
+    # 空行だけの範囲でも、切り詰めの知らせは文字数でなく行の範囲で出す。
+    text = number_lines(["\n"] * 4_000, 1)
+    fitted, cuts = fit_tool_results([_result("a", text)], 500)
+    (cut,) = cuts
+    assert cut.lines is not None and cut.lines[0] == 1
+    assert "Shown: lines 1-" in fitted[0].output
+
+
 def test_large_results_are_cut_to_the_same_level_and_small_ones_are_kept() -> None:
     small = _result("s", "short error", tool="glob_search")
     results = [_result("a", _numbered(1, 3_000)), small, _result("b", _numbered(1, 9_000))]

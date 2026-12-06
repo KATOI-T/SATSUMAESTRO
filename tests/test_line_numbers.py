@@ -33,6 +33,7 @@ from satsumaestro.tools.builtins.read_file import (
     ReadFile,
     file_line_count,
     number_lines,
+    shown_range,
     strip_line_numbers,
 )
 from satsumaestro.tools.builtins.write_file import WriteFile
@@ -407,6 +408,11 @@ async def test_an_added_line_survives_and_a_copied_note_is_dropped(tool_ctx: Too
     res = await EditFile().run(EditFile.Input(path="m.txt", old=old, new=new), tool_ctx)
     assert res.flags == [FLAG_LINE_NUMBERS], res.output
     assert (root / "m.txt").read_text(encoding="utf-8") == "alpha\nNEW LINE\nbeta\n"
+
+
+def test_blank_lines_alone_still_give_the_shown_range() -> None:
+    """空行だけの結果でも、見えている行の範囲は分かる。"""
+    assert shown_range("     1\t\n     2\t\n") == (1, 2)
 
 
 def test_a_notice_of_an_unfinished_read_gives_no_file_length() -> None:

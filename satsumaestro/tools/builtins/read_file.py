@@ -122,7 +122,8 @@ def number_lines(lines: Sequence[str], first: int) -> str:
 def shown_range(text: str) -> tuple[int, int] | None:
     """自分が付けた番号が並ぶ本文の、最初と最後の行の番号。その形でなければ ``None``。"""
     # 右詰め 6 桁で 1 つずつ続く番号だけを自分の出力と見る（タブ区切りの id の列は番号でない）。
-    found = _strip_copied(text, exact=True)
+    # 空行だけの範囲（空行のファイル）も自分の出力なので ``blank``。
+    found = _strip_copied(text, exact=True, blank=True)
     return (found[1], found[2]) if found is not None else None
 
 
