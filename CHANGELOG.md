@@ -36,6 +36,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- The summary a compaction writes, a subagent and the automatic task split follow the model the
+  session is on now, so `/model` and `--resume` no longer leave them on the model chosen at
+  startup. On a machine that holds one model at a time, that cost two model loads for every
+  compaction, child and split, while the conversation itself ran on the model switched to. A model
+  named in `provider.roles.summarize`, `.subagent` or `.decompose` still pins that role to its own
+  model, and the parallelism measured for the task split is now kept per model.
+  ([#104](https://github.com/KATOI-T/SATSUMAESTRO/issues/104))
 - `edit_file`, `write_file`, `append_file`, `notebook_edit` and language-server formatting no longer
   replace a file that is not writable, and tell the model to tell the user instead of changing its
   permissions. Before, the file was replaced anyway, because it is written as a new file that is
