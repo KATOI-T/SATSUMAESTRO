@@ -1,0 +1,173 @@
+"""read_file の行番号を、編集・書き込みの本文に写したときは外す。"""
+
+from __future__ import annotations
+
+from satsumaestro.tools import edit_match
+from satsumaestro.tools.base import ToolContext
+from satsumaestro.tools.builtins.append_file import AppendFile
+from satsumaestro.tools.builtins.edit_file import EditFile
+from satsumaestro.tools.builtins.read_file import (
+    FLAG_LINE_NUMBERS,
+    ReadFile,
+    number_lines,
+    strip_line_numbers,
+)
+from satsumaestro.tools.builtins.write_file import WriteFile
+
+SOURCE = "def total(xs):\n    s = 0\n    for x in xs:\n        s += x\n    return s\n"
+
+
+def test_numbers_are_removed_only_when_every_line_has_the_next_one() -> None:
+    copied = number_lines(["    s = 0\n", "    for x in xs:\n"], 2)
+    assert strip_line_numbers(copied, exact=True) == "    s = 0\n    for x in xs:\n"
+    # 空行の後ろのタブを落とした形も番号の写しと見る。
+    assert strip_line_numbers("    12\tif x:\n    13\n    14\t    y()", exact=True) == (
+        "if x:\n\n    y()"
+    )
+    assert strip_line_numbers("     1\ta\n\n", exact=True) == "a\n\n"  # 末尾の空行は残す
+    assert strip_line_numbers("     2\ta\n     4\tb", exact=True) is None  # 続いていない
+    assert strip_line_numbers("     2\ta\nb", exact=True) is None  # 番号の無い行がある
+    assert strip_line_numbers("1\n2\n3\n", exact=False) is None  # 数字だけのファイル
+    assert strip_line_numbers("", exact=False) is None
+    # 外すと空行しか残らない本文は写しと見ない（空の old で全文字に一致させない）。
+    assert strip_line_numbers("     2\t", exact=True) is None
+    assert strip_line_numbers("     2\n     3\t", exact=True) is None
+    # 数字の長い列は int() に渡さない（4300 桁を超えると ValueError）。
+    assert strip_line_numbers("7" * 5000 + "\n", exact=False) is None
+    # 範囲読みの結果を丸ごと写したときは、末尾の案内の行も落とす。
+    shown = number_lines(["a = 1\n", "b = 2\n"], 1) + (
+        "[read_file: showing lines 1-2 of 3. To read on, use offset=3.]"
+    )
+    assert strip_line_numbers(shown, exact=True) == "a = 1\nb = 2\n"
+
+
+def test_tab_separated_ids_are_kept_unless_the_numbers_have_the_read_file_width() -> None:
+    rows = "1\tAlice\n2\tBob\n"
+    assert strip_line_numbers(rows, exact=True) is None
+    assert strip_line_numbers(rows, exact=False) == "Alice\nBob\n"
+
+
+async def test_edit_file_matches_old_copied_with_line_numbers(tool_ctx: ToolContext) -> None:
+    (tool_ctx.workspace_root / "t.py").write_text(SOURCE, encoding="utf-8")
+    shown = (await ReadFile().run(ReadFile.Input(path="t.py"), tool_ctx)).output
+    old = "".join(shown.splitlines(keepends=True)[1:3]).rstrip("\n")
+    assert old == "     2\t    s = 0\n     3\t    for x in xs:"
+    # new の番号も外す。番号の無い行（足した行）はそのまま。
+    new = "     2\t    s = 0\n    xs = list(xs)\n     3\t    for x in xs:"
+    res = await EditFile().run(EditFile.Input(path="t.py", old=old, new=new), tool_ctx)
+    assert not res.is_error, res.output
+    assert res.flags == [FLAG_LINE_NUMBERS]
+    assert "started with a read_file line number and a tab" in res.output
+    assert (tool_ctx.workspace_root / "t.py").read_text(encoding="utf-8") == (
+        "def total(xs):\n    s = 0\n    xs = list(xs)\n    for x in xs:\n        s += x\n"
+        "    return s\n"
+    )
+
+
+async def test_an_unmatched_numbered_old_is_reported_without_its_numbers(
+    tool_ctx: ToolContext,
+) -> None:
+    (tool_ctx.workspace_root / "t.py").write_text(SOURCE, encoding="utf-8")
+    old = "     2\t    s = 1"
+    res = await EditFile().run(
+        EditFile.Input(path="t.py", old=old, new="     2\t    s = 2"), tool_ctx
+    )
+    assert res.is_error
+    assert res.flags == [edit_match.FLAG_MISMATCH, FLAG_LINE_NUMBERS]
+    assert "started with a read_file line number and a tab" in res.output
+    assert "     2\t" not in res.output.split("\nnote:")[0]
+
+
+async def test_an_old_that_is_only_numbers_does_not_touch_the_file(tool_ctx: ToolContext) -> None:
+    path = tool_ctx.workspace_root / "notes.md"
+    path.write_text("# Title\n\nbeta\n", encoding="utf-8")
+    # 空行の番号だけ: 外すと空の old になるので外さず、不一致で返す。
+    res = await EditFile().run(
+        EditFile.Input(path="notes.md", old="     2\t", new="     2\tintro", replace_all=True),
+        tool_ctx,
+    )
+    assert res.is_error and res.flags == [edit_match.FLAG_MISMATCH]
+    # 番号だけを消そうとした: 外すと old と new が同じなので書き込まない。
+    res = await EditFile().run(
+        EditFile.Input(path="notes.md", old="     3\tbeta", new="beta"), tool_ctx
+    )
+    assert res.is_error and res.flags == [edit_match.FLAG_MISMATCH, FLAG_LINE_NUMBERS]
+    assert "old and new are the same" in res.output
+    assert path.read_text(encoding="utf-8") == "# Title\n\nbeta\n"
+
+
+async def test_new_keeps_blank_lines_and_the_rows_the_model_added(tool_ctx: ToolContext) -> None:
+    root = tool_ctx.workspace_root
+    (root / "a.js").write_text("function f(x) {\n  if (x) {\n\n    y();\n  }\n}\n", "utf-8")
+    old = "     2\t  if (x) {\n     3\n     4\t    y();"
+    new = "     2\t  if (x) {\n     3\n     4\t    z();"
+    res = await EditFile().run(EditFile.Input(path="a.js", old=old, new=new), tool_ctx)
+    assert not res.is_error, res.output
+    assert (root / "a.js").read_text(encoding="utf-8") == (
+        "function f(x) {\n  if (x) {\n\n    z();\n  }\n}\n"
+    )
+    # 足した行の頭の数字（タブ区切りの id）は read_file の形でないので残す。
+    (root / "ids.tsv").write_text("id\tname\n1\tAlice\n2\tBob\n", encoding="utf-8")
+    res = await EditFile().run(
+        EditFile.Input(path="ids.tsv", old="     3\t2\tBob", new="     3\t2\tBob\n3\tCarol"),
+        tool_ctx,
+    )
+    assert res.flags == [FLAG_LINE_NUMBERS]
+    assert (root / "ids.tsv").read_text(encoding="utf-8") == (
+        "id\tname\n1\tAlice\n2\tBob\n3\tCarol\n"
+    )
+
+
+async def test_numbers_in_another_shape_are_removed_only_where_they_point(
+    tool_ctx: ToolContext,
+) -> None:
+    root = tool_ctx.workspace_root
+    (root / "t.py").write_text(SOURCE, encoding="utf-8")
+    # 1 行目の字下げを詰めた写し。外した本文が 2 行目の頭から一致するので外す。
+    old = "2\t    s = 0\n     3\t    for x in xs:"
+    new = "2\t    s = 1\n     3\t    for x in xs:"
+    res = await EditFile().run(EditFile.Input(path="t.py", old=old, new=new), tool_ctx)
+    assert res.flags == [FLAG_LINE_NUMBERS], res.output
+    assert "    s = 1\n" in (root / "t.py").read_text(encoding="utf-8")
+    # タブ区切りの id の列。外した「Bob」は 3 行目の頭でないので外さず、不一致で返す。
+    (root / "ids.tsv").write_text("id\tname\n1\tAlice\n2\tBob\n", encoding="utf-8")
+    res = await EditFile().run(
+        EditFile.Input(path="ids.tsv", old="3\tBob", new="3\tRobert"), tool_ctx
+    )
+    assert res.is_error and res.flags == [edit_match.FLAG_MISMATCH]
+    assert (root / "ids.tsv").read_text(encoding="utf-8") == "id\tname\n1\tAlice\n2\tBob\n"
+
+
+async def test_an_old_that_matches_as_written_is_left_alone(tool_ctx: ToolContext) -> None:
+    (tool_ctx.workspace_root / "ids.tsv").write_text("1\tAlice\n2\tBob\n", encoding="utf-8")
+    res = await EditFile().run(
+        EditFile.Input(path="ids.tsv", old="1\tAlice", new="1\tAlicia"), tool_ctx
+    )
+    assert not res.is_error and FLAG_LINE_NUMBERS not in res.flags
+    assert (tool_ctx.workspace_root / "ids.tsv").read_text(encoding="utf-8") == (
+        "1\tAlicia\n2\tBob\n"
+    )
+
+
+async def test_write_and_append_remove_copied_line_numbers(tool_ctx: ToolContext) -> None:
+    root = tool_ctx.workspace_root
+    (root / "src.py").write_text(SOURCE, encoding="utf-8")
+    shown = (await ReadFile().run(ReadFile.Input(path="src.py"), tool_ctx)).output
+    res = await WriteFile().run(WriteFile.Input(path="copy.py", content=shown), tool_ctx)
+    assert res.flags == [FLAG_LINE_NUMBERS] and "line number" in res.output
+    assert (root / "copy.py").read_text(encoding="utf-8") == SOURCE
+    more = number_lines(["\n", "print(total([1]))\n"], 6)
+    res = await AppendFile().run(AppendFile.Input(path="copy.py", content=more), tool_ctx)
+    assert res.flags == [FLAG_LINE_NUMBERS]
+    assert (root / "copy.py").read_text(encoding="utf-8") == SOURCE + "\nprint(total([1]))\n"
+
+
+async def test_tab_separated_data_is_written_as_given(tool_ctx: ToolContext) -> None:
+    rows = "1\tAlice\n2\tBob\n"
+    res = await WriteFile().run(WriteFile.Input(path="ids.tsv", content=rows), tool_ctx)
+    assert FLAG_LINE_NUMBERS not in res.flags
+    assert (tool_ctx.workspace_root / "ids.tsv").read_text(encoding="utf-8") == rows
+    digits = "7" * 5000 + "\n"
+    res = await WriteFile().run(WriteFile.Input(path="n.txt", content=digits), tool_ctx)
+    assert not res.is_error
+    assert (tool_ctx.workspace_root / "n.txt").read_text(encoding="utf-8") == digits

@@ -21,6 +21,12 @@ _BYTE_CAP = 2_000_000
 _NUMBER = re.compile(r" *(\d{1,9})\t")
 # 末尾の 1 行。ファイルの行数が分からないときは「of N」が無い。
 _FOOTER = re.compile(r"\n\[read_file: showing lines \d+-\d+(?: of (\d{1,9}))?")
+# 本文に写された末尾の 1 行（範囲読みの結果を丸ごと写したとき）。
+_FOOTER_LINE = re.compile(r"\[read_file: (?:showing lines |line \d+ is longer ).*\]")
+# 編集・書き込みの本文に写された行番号。番号だけの行は、空行の後ろのタブが落ちた形。
+_COPIED = re.compile(r"( *)(\d{1,9})(\t|$)")
+# 本文から行番号を外した（ToolResult.flags。runtime が数える）。
+FLAG_LINE_NUMBERS = "line-numbers-removed"
 
 
 def _slice(text: str, offset: int, limit: int) -> str:
@@ -122,6 +128,114 @@ def file_line_count(output: str) -> int | None:
         return int(m.group(1)) if m.group(1) else None
     span = shown_range(output)
     return span[1] if span is not None else None
+
+
+def _read_file_shape(m: re.Match[str]) -> bool:
+    """番号が read_file と同じ右詰め 6 桁の形か。"""
+    return m.group(1) + m.group(2) == f"{int(m.group(2)):>6}"
+
+
+def _strip_copied(text: str, *, exact: bool) -> tuple[str, int, int] | None:
+    """番号を外した本文と、最初・最後の番号。行番号の写しに見えなければ ``None``。"""
+    body = text.rstrip("\n")
+    end = text[len(body) :]  # 末尾の改行（空行）は番号が無くてもそのまま残す
+    lines = body.split("\n")
+    if len(lines) > 1 and _FOOTER_LINE.fullmatch(lines[-1]):
+        lines.pop()  # 写した末尾の案内。その前の改行は最後の行のもの
+        end = "\n"
+    kept: list[str] = []
+    first = 0
+    tabbed = False
+    for i, line in enumerate(lines):
+        m = _COPIED.match(line)
+        if m is None:
+            return None
+        n = int(m.group(2))
+        first = n if i == 0 else first
+        if n != first + i or (exact and not _read_file_shape(m)):
+            return None
+        tabbed = tabbed or bool(m.group(3))
+        kept.append(line[m.end() :])
+    # 番号だけが並ぶ本文（数字の行のファイル）と、外すと空行しか残らない本文は写しと見ない。
+    if not tabbed or not any(line.strip() for line in kept):
+        return None
+    return "\n".join(kept) + end, first, first + len(kept) - 1
+
+
+def strip_line_numbers(text: str, *, exact: bool) -> str | None:
+    """read_file の行番号を写した本文から番号を外す。そう見えなければ ``None``。"""
+    # すべての行が番号で始まり、番号が 1 ずつ続くときだけ外す。``exact`` なら番号の形も
+    # read_file と同じ右詰め 6 桁に限る（タブ区切りで連番の列を持つデータを外さないため）。
+    found = _strip_copied(text, exact=exact)
+    return found[0] if found is not None else None
+
+
+def _line_start(text: str, n: int) -> int | None:
+    """``\\n`` で数えた ``n`` 行目の頭の位置。ファイルがそれより短ければ ``None``。"""
+    pos = 0
+    for _ in range(n - 1):
+        pos = text.find("\n", pos) + 1
+        if pos == 0:
+            return None
+    return pos
+
+
+def _strip_new(new: str, *, exact: bool, first: int, last: int) -> str:
+    """``old`` が番号の写しだったときの ``new``。モデルが足した行の頭の数字は残す。"""
+    # 全体が番号の写しならすべて外す。そうでなければ ``exact`` は read_file の形の番号だけ、
+    # そうでなければ ``old`` に出てきた範囲の番号だけを外す（タブ区切りの id の列を残すため）。
+    whole = _strip_copied(new, exact=exact)
+    if whole is not None and (exact or whole[1] == first):
+        return whole[0]
+    out: list[str] = []
+    for line in new.split("\n"):
+        m = _COPIED.match(line)
+        if m is not None and (_read_file_shape(m) if exact else first <= int(m.group(2)) <= last):
+            line = line[m.end() :]
+        out.append(line)
+    return "\n".join(out)
+
+
+def unnumbered_pair(old: str, new: str) -> tuple[str, str] | None:
+    """``old`` がファイルを見ずに外せる形なら、外した ``old`` と ``new``。"""
+    found = _strip_copied(old, exact=True)
+    if found is None:
+        return None
+    stripped, first, last = found
+    return stripped, _strip_new(new, exact=True, first=first, last=last)
+
+
+def unnumbered_edit(text: str, old: str, new: str) -> tuple[str, str] | None:
+    """``old`` が read_file の行番号の写しなら、外した ``old`` と ``new``。"""
+    # read_file の形の番号はそのまま外す。形の違う番号（字下げを詰めた写しなど）は、外した本文が
+    # その番号の行の頭から一致するときだけ外す（タブ区切りの id の列と取り違えないため）。
+    pair = unnumbered_pair(old, new)
+    if pair is not None:
+        return pair
+    found = _strip_copied(old, exact=False)
+    if found is None:
+        return None
+    stripped, first, last = found
+    start = _line_start(text, first)
+    if start is None or not text.startswith(stripped, start):
+        return None
+    return stripped, _strip_new(new, exact=False, first=first, last=last)
+
+
+def line_numbers_note(field: str) -> str:
+    """番号を外したことを結果に添える（次からタブの後ろだけを写させる）。"""
+    return (
+        f"\nnote: each line of `{field}` started with a read_file line number and a tab. "
+        "They were removed (they are not part of the file); copy only the text after the tab."
+    )
+
+
+def unnumbered_content(content: str) -> tuple[str, str, list[str]]:
+    """write_file・append_file の本文。番号ごと写していれば、外した本文・注記・印を返す。"""
+    stripped = strip_line_numbers(content, exact=True)
+    if stripped is None:
+        return content, "", []
+    return stripped, line_numbers_note("content"), [FLAG_LINE_NUMBERS]
 
 
 def _footer(first: int, last: int, total: int | None, why: str = "") -> str:
