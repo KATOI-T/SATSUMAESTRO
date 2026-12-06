@@ -8,7 +8,7 @@
 .PHONY: setup
 setup: ## 依存を同期し（dev 込み）pre-commit フックを導入
 	uv sync
-	uv run pre-commit install
+	uv run python -m pre_commit install
 	@echo "セットアップ完了。'cp .env.example .env' で資格情報を設定してください。"
 
 .PHONY: sync
@@ -30,11 +30,11 @@ fmt-check: ## 整形済みか確認（書き換えない）
 
 .PHONY: type
 type: ## mypy で型チェック（strict）
-	uv run mypy satsumaestro
+	uv run python -m mypy satsumaestro
 
 .PHONY: test
 test: ## pytest
-	uv run pytest
+	uv run python -m pytest
 
 .PHONY: check
 check: lint fmt-check type test ## lint + format + type + test を一括実行
@@ -44,11 +44,11 @@ check: lint fmt-check type test ## lint + format + type + test を一括実行
 # `uv run pytest` は addopts で飛ばすので、-m smoke を明示する。check とは別に全 PR で回す。
 .PHONY: smoke
 smoke: ## 擬似プロバイダ＋pty の REPL 煙テスト（make check とは別・GPU 不要）
-	uv run pytest -m smoke tests/smoke -p no:cacheprovider --durations=3
+	uv run python -m pytest -m smoke tests/smoke -p no:cacheprovider --durations=3
 
 .PHONY: pre-commit
 pre-commit: ## pre-commit を全ファイルに実行
-	uv run pre-commit run --all-files
+	uv run python -m pre_commit run --all-files
 
 # ── 実行 ──────────────────────────────────────────────────
 # モデルは MODEL 変数で指定（未指定なら環境変数 OLLAMA_MODEL を採用）。
@@ -58,17 +58,17 @@ _MODEL_ARG := $(if $(strip $(MODEL)),--model "$(strip $(MODEL))",)
 
 .PHONY: run
 run: ## CLI を実行（例: make run ARGS="--version"）
-	uv run satsumaestro $(ARGS)
+	uv run python -m satsumaestro $(ARGS)
 
 # 注: エージェント機能（ツール実行）には tool calling 対応モデルが必要
 #     （例: llama3.1:8b / llama3.3:70b。qwen2.5-coder 等は tool 非対応）。
 .PHONY: repl
 repl: ## 対話 REPL を起動（例: make repl MODEL=llama3.1:8b）
-	uv run satsumaestro repl $(_MODEL_ARG)
+	uv run python -m satsumaestro repl $(_MODEL_ARG)
 
 .PHONY: prompt
 prompt: ## 一発プロンプト（例: make prompt TEXT="フィボナッチを書いて" MODEL=llama3.1:8b）
-	uv run satsumaestro prompt "$(TEXT)" $(_MODEL_ARG)
+	uv run python -m satsumaestro prompt "$(TEXT)" $(_MODEL_ARG)
 
 # ── 評価 ──────────────────────────────────────────────────
 # 既定は従来のコード解析タスク。WEB_ROUTING=1 のときだけ専用経路へ切り替える。
@@ -77,15 +77,15 @@ _EVAL_SELECTOR := $(if $(filter 1,$(WEB_ROUTING)),--web-routing,$(EVAL_TARGET))
 
 .PHONY: eval
 eval: ## 評価を実行（Web: make eval WEB_ROUTING=1 MODEL=gpt-oss:120b ARGS="--runs 1"）
-	uv run satsumaestro eval $(_EVAL_SELECTOR) $(_MODEL_ARG) $(ARGS)
+	uv run python -m satsumaestro eval $(_EVAL_SELECTOR) $(_MODEL_ARG) $(ARGS)
 
 .PHONY: doctor
 doctor: ## 設定・プロバイダ・鍵・ポリシーの健全性を診断
-	uv run satsumaestro doctor
+	uv run python -m satsumaestro doctor
 
 .PHONY: version
 version: ## バージョンを表示
-	uv run satsumaestro --version
+	uv run python -m satsumaestro --version
 
 # ── web_search バックエンド ───────────────────────────────
 # docker compose（v2 プラグイン）が無い環境ではスタンドアロンの docker-compose を使う。
@@ -96,7 +96,7 @@ COMPOSE := $(shell docker compose version >/dev/null 2>&1 && echo "docker compos
 searxng-up: ## SearXNG 自前ホストを起動（web_search 用。docker/searxng/ 参照）
 	$(COMPOSE) -f docker/searxng/compose.yaml up -d
 	@echo "設定例: .satsuma/settings.local.json に {\"web_search\": {\"provider\": \"searxng\", \"base_url\": \"http://localhost:$${SATSUMA_SEARXNG_PORT:-8080}\"}}"
-	@echo "疎通確認: uv run satsumaestro doctor --probe"
+	@echo "疎通確認: uv run python -m satsumaestro doctor --probe"
 
 .PHONY: searxng-down
 searxng-down: ## SearXNG 自前ホストを停止

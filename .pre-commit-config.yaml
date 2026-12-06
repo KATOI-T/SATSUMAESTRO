@@ -1,7 +1,7 @@
 # Runs the same checks as `make check` before each commit, with the tool versions in uv.lock.
 # コミットの前に `make check` と同じ検査を、uv.lock の版の道具で走らせる。
-#   uv run pre-commit install          # install the hooks / フックを入れる
-#   uv run pre-commit run --all-files  # run them all / すべて走らせる
+#   uv run python -m pre_commit install          # install the hooks / フックを入れる
+#   uv run python -m pre_commit run --all-files  # run them all / すべて走らせる
 repos:
   - repo: local
     hooks:
@@ -17,7 +17,7 @@ repos:
         types: [python]
       - id: mypy
         name: mypy (strict)
-        entry: uv run mypy satsumaestro
+        entry: uv run python -m mypy satsumaestro
         language: system
         types: [python]
         pass_filenames: false
@@ -25,7 +25,7 @@ repos:
         stages: [pre-commit]
       - id: pytest
         name: pytest
-        entry: uv run pytest
+        entry: uv run python -m pytest
         language: system
         types: [python]
         pass_filenames: false

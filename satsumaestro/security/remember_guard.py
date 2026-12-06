@@ -5,9 +5,18 @@ from __future__ import annotations
 import os
 import re
 from collections.abc import Mapping
+from pathlib import Path
 
 from satsumaestro.i18n.text import ui
-from satsumaestro.security.bash_pipeline import GIT_OPTIONS_WITH_VALUE, hazard_warning
+from satsumaestro.osdep.shell import command_name
+from satsumaestro.security.bash_pipeline import (
+    GIT_OPTIONS_WITH_VALUE,
+    exec_wrapper,
+    hazard_warning,
+    windows_command,
+    windows_destructive,
+    windows_shell,
+)
 from satsumaestro.security.deletion_guard import deletes, simple_commands
 from satsumaestro.security.state_write_guard import AGENT_CONFIG_FILES, tool_path_field
 
@@ -54,7 +63,7 @@ def remember_blocker(tool_name: str, tool_input: Mapping[str, object]) -> str | 
             return None
         if _mentions_config_file(command):
             return AGENT_CONFIG
-        return _command_blocker(command)
+        return _command_blocker(command) or _windows_blocker(command)
     field = tool_path_field(tool_name)
     if field is not None and _is_config_name(str(tool_input.get(field) or "")):
         return AGENT_CONFIG
@@ -88,14 +97,26 @@ def _command_blocker(command: str) -> str | None:
     return None
 
 
+def _windows_blocker(command: str) -> str | None:
+    """Windows で、文のどこかに入れ子のシェルか状態を変えるコマンドがあれば、その理由の種類。"""
+    # 確認カードの警告と同じ範囲（シェルへの入力・env -S の中も）を読む。名前だけを見るので、
+    # 場所は決めない
+    found = windows_command(command, Path("/"))
+    if found is None:
+        return None
+    return DESTRUCTIVE if found.kind == "state" else UNPARSABLE
+
+
 def _simple_blocker(name: str, args: list[str]) -> str | None:
     """単純コマンド 1 つの判定（包みの内側へ再帰する）。"""
     if name in _PRIVILEGE_COMMANDS:
         return PRIVILEGE
     if deletes(name, args):
         return DELETION
-    if name in _DESTRUCTIVE_COMMANDS or name.startswith("mkfs"):
+    if name in _DESTRUCTIVE_COMMANDS or name.startswith("mkfs") or windows_destructive(name):
         return DESTRUCTIVE
+    if windows_shell(name):
+        return UNPARSABLE
     if name == "git":
         return _git_blocker(args)
     if name in _SHELLS and "-c" in args:
@@ -106,13 +127,13 @@ def _simple_blocker(name: str, args: list[str]) -> str | None:
     if name == "find":
         for i, word in enumerate(args[:-1]):
             if word in _FIND_EXEC:
-                reason = _simple_blocker(os.path.basename(args[i + 1]), args[i + 2 :])
+                reason = _simple_blocker(command_name(args[i + 1]), args[i + 2 :])
                 if reason is not None:
                     return reason
         return None
-    if name in _EXEC_WRAPPERS:
+    if name in _EXEC_WRAPPERS or exec_wrapper(name):
         for i, word in enumerate(args):
-            reason = _simple_blocker(os.path.basename(word), args[i + 1 :])
+            reason = _simple_blocker(command_name(word), args[i + 1 :])
             if reason is not None:
                 return reason
     return None

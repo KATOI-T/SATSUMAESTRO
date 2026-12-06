@@ -6,6 +6,7 @@ import errno
 import logging
 import os
 import secrets
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -16,6 +17,12 @@ _log = logging.getLogger(__name__)
 _BOM = b"\xef\xbb\xbf"
 _TMP_NAME_CHARS = 40
 _TMP_TRIES = 100
+# Windows で、ほかのプログラム（エディタ・ウイルス対策・索引）が対象を開いている間に待つ秒
+_REPLACE_RETRY_DELAYS_S = (0.05, 0.1, 0.2, 0.4)
+
+
+class ReadOnlyFileError(PermissionError):
+    """書き換えようとしたファイルが書き込めない（読み取り専用の印・書き込み権限が無い）。"""
 
 
 @dataclass(frozen=True)
@@ -50,6 +57,9 @@ def read_existing(path: Path) -> TextFile | None:
 
 def write_text_file(path: Path, text: str, newline: str | None = None, bom: bool = False) -> None:
     """``text`` を ``newline`` の改行にそろえて（None なら本文のまま）、原子的に書く。"""
+    # os.replace はファイルの権限を見ないので、置き換えに任せると利用者の付けた印を素通りする
+    if path.is_file() and not os.access(path, os.W_OK):
+        raise ReadOnlyFileError(errno.EACCES, "read-only file", str(path))
     body = text if newline is None else to_lf(text).replace("\n", newline)
     replace_atomic(path, (_BOM if bom else b"") + body.encode("utf-8"))
 
@@ -59,8 +69,9 @@ def replace_atomic(path: Path, data: bytes, host: Host | None = None) -> None:
     if path.is_dir():
         raise IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), str(path))
     path.parent.mkdir(parents=True, exist_ok=True)
+    windows = (host or current_host()).is_windows
     # Windows のモードは読み取り専用の印だけ。写すと、置き換えに失敗した tmp を消せない。
-    mode = None if (host or current_host()).is_windows else _permission_bits(path)
+    mode = None if windows else _permission_bits(path)
     # 書き換える中身は、元のモードを写すまで持ち主だけが読める一時ファイルに置く。
     fd, tmp = _create_tmp(path, 0o666 if mode is None else 0o600)
     try:
@@ -68,9 +79,21 @@ def replace_atomic(path: Path, data: bytes, host: Host | None = None) -> None:
             f.write(data)
         if mode is not None:
             _copy_mode(tmp, mode, path)
-        os.replace(tmp, path)
+        _replace(tmp, path, retry=windows)
     finally:
         tmp.unlink(missing_ok=True)
+
+
+def _replace(tmp: Path, path: Path, *, retry: bool) -> None:
+    """``os.replace``（``retry`` なら、断られても書き込める対象のうちは待ってやり直す）。"""
+    for delay in (*_REPLACE_RETRY_DELAYS_S, None) if retry else (None,):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if delay is None or (path.exists() and not os.access(path, os.W_OK)):
+                raise
+            time.sleep(delay)
 
 
 def _create_tmp(path: Path, mode: int) -> tuple[int, Path]:

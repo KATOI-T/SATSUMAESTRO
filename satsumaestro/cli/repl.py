@@ -332,7 +332,7 @@ async def _reconnected(rt: ConversationRuntime, console: Console) -> bool:
     return True
 
 
-# Windows でも読み込めるように（起動の入口が WSL2 を案内して止める）
+# Windows には SIGHUP が無い
 _STOP_SIGNALS = tuple(
     getattr(signal, name) for name in ("SIGTERM", "SIGHUP") if hasattr(signal, name)
 )

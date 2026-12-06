@@ -47,6 +47,9 @@ from satsumaestro.engine.events import (
 )
 from satsumaestro.engine.repetition import RepetitionVerdict
 from satsumaestro.i18n.text import ui
+from satsumaestro.osdep.files import is_link
+from satsumaestro.osdep.paths import foreign_share
+from satsumaestro.osdep.shell import host_path
 from satsumaestro.providers.detect import LocalKind
 from satsumaestro.providers.notices import ProviderNotice
 from satsumaestro.providers.notices import describe as describe_notice
@@ -1472,9 +1475,11 @@ def _read_current(cwd: Path | None, path: str) -> str | object | None:
     """変更前の内容。"""
     if cwd is None or not path:
         return None
+    path = host_path(path)  # Windows は jail と同じく Git Bash の形を写す
     target = Path(path) if Path(path).is_absolute() else cwd / path
     try:
-        if not target.resolve().is_relative_to(cwd.resolve()):
+        # 別の共有を指すパスは解決もしない（触れると接続する）
+        if foreign_share(path, cwd) or not target.resolve().is_relative_to(cwd.resolve()):
             return None
         if not target.exists():
             return _MISSING
@@ -1492,9 +1497,10 @@ def _delete_preview(path: str, cwd: Path | None) -> RenderableType | None:
     """削除されるディレクトリの中身（先頭 10 件＋件数）。"""
     if cwd is None or not path:
         return None
+    path = host_path(path)  # Windows は jail と同じく Git Bash の形を写す
     target = Path(path) if Path(path).is_absolute() else cwd / path
     try:
-        if target.is_symlink() or not target.is_dir():
+        if foreign_share(path, cwd) or is_link(target) or not target.is_dir():
             return None
         if not target.resolve().is_relative_to(cwd.resolve()):
             return None
@@ -1507,6 +1513,8 @@ def _delete_preview(path: str, cwd: Path | None) -> RenderableType | None:
                 if len(entries) < _DELETE_PREVIEW_ENTRIES:
                     rel = (Path(root) / name).relative_to(target).as_posix()
                     entries.append(rel + ("/" if name in dirs else ""))
+            # 中のジャンクション（Windows）は消すときにリンクだけを消すので、中へ入らない
+            dirs[:] = [d for d in dirs if not os.path.isjunction(os.path.join(root, d))]
     except OSError:
         return None
     if total == 0:

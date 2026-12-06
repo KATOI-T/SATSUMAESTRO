@@ -282,7 +282,7 @@ def test_help_follows_the_user_setting() -> None:
         cwd=REPO,
         env=env,
         capture_output=True,
-        text=True,
+        encoding="utf-8",  # CLI は出力を UTF-8 にする（Windows の既定のコードページで読まない）
         timeout=60,
         check=True,
     )

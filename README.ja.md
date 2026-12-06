@@ -39,8 +39,8 @@ OpenAI 互換のサーバやクラウドの API も使えます。
 
 ## 動作環境
 
-- macOS・Linux・Windows（WSL2 の中。[Windows（WSL2）](#windowswsl2)）。Windows で直接起動すると、起動時に
-  止まって WSL2 を案内します
+- macOS・Linux・Windows 10 か 11（x64）と [Git for Windows](https://gitforwindows.org/)
+  （[Windows](#windows)）。Windows では WSL2 の中でも使えます
 - Python 3.12 以上（無ければ `uv` が入れます）
 - **tool calling に対応したモデル**（Ollama かほかのプロバイダ。[プロバイダ](#プロバイダ)）。tool の
   呼び出しを本文に書くだけでツールを動かせないモデルでは、生の JSON を回答にせず、はっきりした
@@ -60,7 +60,8 @@ uv tool install git+https://github.com/KATOI-T/SATSUMAESTRO
 ```
 
 削除は `uv tool uninstall satsumaestro` です。
-[uv](https://docs.astral.sh/uv/) が無ければ `curl -LsSf https://astral.sh/uv/install.sh | sh` で入れます。
+[uv](https://docs.astral.sh/uv/) が無ければ `curl -LsSf https://astral.sh/uv/install.sh | sh` で入れます
+（Windows では [Windows](#windows) をご覧ください）。
 
 macOS と Linux では [Homebrew](https://brew.sh) でも入れられます。
 
@@ -86,9 +87,61 @@ brew install katoi-t/tap/satsumaestro
 新しい版が出ていれば、REPL の起動時に操作の案内の下で知らせます。REPL の中の `/update` は版を出すだけで、
 更新は REPL を出てから回します。
 
-### Windows（WSL2）
+Windows では、動いている SATSUMAESTRO が自分のファイルを使っているので、`satsumaestro update` は
+コマンドを出すだけで回しません。ほかの窓の REPL も含め、SATSUMAESTRO をすべて終えてから、そのコマンドを
+回してください。
 
-SATSUMAESTRO は Windows では直接動きません。WSL2（Windows Subsystem for Linux）の中で使います。
+### Windows
+
+SATSUMAESTRO は Windows 10 と 11（x64）で動きます。ARM の Windows では動きません（使っている
+`sqlite-vec` に ARM の Windows 向けの配布物がありません）。WSL2 の中でも使え、そこでは Linux と同じに
+動きます（[WSL2 の中で使う](#wsl2-の中で使う)）。
+
+bash のツールとフックは、[Git for Windows](https://gitforwindows.org/) の Git Bash でコマンドを動かします。
+先に入れてください。無くても SATSUMAESTRO は起動しますが、コマンドもフックも動かせません。PreToolUse の
+フックを設定しているときは、ツールの呼び出しがすべて拒否されます。何が見つかったかは
+`satsumaestro doctor` の shell の行に出ます。今は、PowerShell・cmd・WSL ではコマンドを動かしません。
+
+PowerShell で:
+
+```powershell
+winget install --id Git.Git -e
+winget install --id astral-sh.uv -e
+```
+
+`uv` が見つかるように端末を開き直してから:
+
+```powershell
+uv tool install satsumaestro
+satsumaestro doctor
+```
+
+shell の行が `ok` で `Git Bash (…\bin\bash.exe)` なら使えます。`satsumaestro` が見つからなければ、
+`uv tool update-shell` を回して端末を開き直します。その後は、Windows 版の Ollama かほかのプロバイダで
+[Ollama で始める](#ollama-で始める)へ進みます。そこでの `~` はユーザーのフォルダなので、設定のファイルは
+`%USERPROFILE%\.satsuma\settings.json` です。
+
+Windows で違うところ:
+
+- Git for Windows を既定でない場所に入れたときは、`SATSUMA_GIT_BASH_PATH`（環境変数か `.env`）に、
+  その入れ先の `bin\bash.exe` のフルパスを設定します
+- モデルには、コマンドは Git Bash で動き、パスは `/` で区切ると伝えます。Git Bash では `C:\Users\me` は
+  `/c/Users/me` です。ファイル系のツールはどちらの形も受け付けます
+- フックのコマンドに Windows のパスを書くときは、`/` 区切り（`C:/Users/me/check.py`）にするか引用符で
+  囲みます。引用符の無いパスの `\` は bash が取り除きます
+- bash のコマンドとそれが起こしたプロセスは、1 つの Job Object の中で動きます。時間切れ・Ctrl+C・
+  バックグラウンドのコマンドの停止で、全部が止まります
+- ほかのシェルを動かすコマンド（`cmd`・`powershell`・`wsl`・`start` など）と、Windows のシステムの状態を
+  変えるコマンド（`reg`・`taskkill`・`icacls`・`robocopy`・`attrib` など）は、`danger-full-access` でも
+  毎回確認します。`read-only` のモードでは動かさず、`a` で覚えることもできません。どちらも決まった名前の
+  一覧で見分けるので、一覧にない Windows のコマンドは、ほかのコマンドと同じ扱いです
+- Git の入れ先のフォルダと、`C:\Windows`・`C:\Program Files`・`C:\ProgramData` の下にある物の削除は、
+  ファイル系のツールからでも、bash の `rm`・`rmdir`・`unlink`・`find -delete` からでも断ります。この検査は、
+  確認して許可したほかのシェル（`cmd` など）の中までは見ないので、その中のコマンドはこれらを消せます
+- ファイル系のツールは、Windows が別の物として読む名前を断ります。代替データストリーム（`a.txt:s`）・
+  予約名（`NUL`・`CON` など）・末尾がドットか空白の名前です
+
+#### WSL2 の中で使う
 
 1. PowerShell を管理者として開き（「管理者として実行」）、WSL2 と Ubuntu を入れて Windows を再起動します
    ```powershell

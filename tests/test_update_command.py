@@ -148,6 +148,53 @@ def test_installs_it_cannot_run_only_show_the_command(
     assert (code, fake.ran, fake.asked) == (0, [], 0)
     assert f"Command: {install.shown}" in out
     assert "does not run this command for this install. Run it yourself." in out
+    assert "On Windows" not in out
+
+
+_WINDOWS = "On Windows, a running SATSUMAESTRO keeps its files in use."
+
+
+@pytest.mark.parametrize(
+    "install",
+    [
+        Install("uv", _UV.command, None, True),
+        Install("pipx", ("pipx", "upgrade", "satsumaestro"), None, True),
+        Install("pip", _PIP.command, None, True),
+    ],
+)
+def test_on_windows_it_asks_to_quit_every_satsumaestro_first(
+    monkeypatch: pytest.MonkeyPatch, install: Install
+) -> None:
+    fake = _Fake(monkeypatch, install, "0.5.4")
+
+    code, out = _update(yes=True)
+
+    assert (code, fake.ran, fake.asked) == (0, [], 0)
+    assert f"Command: {install.shown}" in out
+    assert "Run it yourself." in out
+    assert _WINDOWS in out and "(the REPL in other windows too)" in out
+
+
+def test_on_windows_the_line_is_also_shown_without_an_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = _Fake(monkeypatch, Install("uv", _UV.command, None, True), None)
+
+    code, out = _update()
+
+    assert (code, fake.ran) == (1, [])
+    assert "Command: uv tool upgrade satsumaestro" in out
+    assert _WINDOWS in out
+
+
+def test_the_windows_line_in_japanese(monkeypatch: pytest.MonkeyPatch) -> None:
+    _Fake(monkeypatch, Install("uv", _UV.command, None, True), "0.5.4")
+    console = Console(record=True, width=200)
+
+    with pinned_ui_language("ja"):
+        run_update(console, yes=False, interactive=True, current="0.5.3")
+
+    assert "動いている SATSUMAESTRO をすべて終えてから" in console.export_text()
 
 
 def test_an_editable_install_asks_for_nothing(monkeypatch: pytest.MonkeyPatch) -> None:

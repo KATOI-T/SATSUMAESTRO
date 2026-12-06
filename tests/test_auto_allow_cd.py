@@ -29,7 +29,12 @@ from satsumaestro.util.errors import MaxIterationsError
 from tests.fixtures.mock_provider import MockProvider
 
 BASH = shutil.which("bash")
-pytestmark = pytest.mark.skipif(BASH is None, reason="bash で確かめる")
+# bash の着いた場所と比べる。Git Bash は場所を /c/... の形で返すので、Windows では回さない
+pytestmark = [
+    pytest.mark.posix_only,
+    pytest.mark.skipif(BASH is None, reason="bash で確かめる"),
+]
+_ROOT = getattr(os, "geteuid", lambda: 1)() == 0
 
 
 @pytest.fixture(autouse=True)
@@ -93,6 +98,14 @@ def test_a_cd_that_climbs_out_of_a_link_asks(ws: Path, chain: str) -> None:
     assert v.kind == "reject" and v.reason.startswith("cd: cd through a link:")
 
 
+def test_paths_of_an_earlier_command_do_not_hide_the_link(ws: Path) -> None:
+    # 前のコマンドがパスを取っても、場所の名前は次の cd まで保つ
+    chain = "cat a/y.txt; cd l && cd ../.."
+    assert not _bash_place(chain, ws).is_relative_to(ws)
+    v = _verdict(ws, f"{chain} && cat outside.txt")
+    assert v.kind == "reject" and v.reason.startswith("cd: cd through a link:")
+
+
 def test_a_cd_that_bash_does_not_make_asks(ws: Path) -> None:
     # bash は .. の前の名前がディレクトリでないと移らない。後ろのコマンドは元の場所で動く
     assert _bash_place("cd nothing/../sub", ws) == ws
@@ -114,7 +127,7 @@ def test_a_physical_cd_that_bash_does_not_make_asks(ws: Path, flags: str, target
     assert v.kind == "reject" and v.reason == f"cd: cd target cannot be entered: {target}"
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root は権限を見ずに入る")
+@pytest.mark.skipif(_ROOT, reason="root は権限を見ずに入る")
 def test_a_directory_that_cannot_be_entered_asks(ws: Path) -> None:
     closed = ws / "closed"
     closed.mkdir(mode=0o600)
@@ -126,7 +139,7 @@ def test_a_directory_that_cannot_be_entered_asks(ws: Path) -> None:
         closed.chmod(0o700)
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root は権限を見ずに入る")
+@pytest.mark.skipif(_ROOT, reason="root は権限を見ずに入る")
 def test_a_physical_cd_through_a_directory_that_cannot_be_entered_asks(ws: Path) -> None:
     # -P の closed/.. は closed の中を通るので、入れなければ移らない
     closed = ws / "closed"

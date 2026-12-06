@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import shlex
 from pathlib import Path
 
 import pytest
@@ -75,7 +76,7 @@ async def test_bash_output_incremental_chunks(
     gate = tool_ctx.workspace_root / "gate"
     await _bash_call(
         ctx,
-        f"echo first; while [ ! -e {gate} ]; do sleep 0.05; done; echo second",
+        f"echo first; while [ ! -e {shlex.quote(str(gate))} ]; do sleep 0.05; done; echo second",
         run_in_background=True,
     )
     task = registry.get("bg-1")

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -366,7 +367,8 @@ def test_cd_rebases_later_segments(ws: Path, monkeypatch: pytest.MonkeyPatch) ->
         ("git show :.env", ".env"),
         ("git cat-file -p :2:config/.env.local", "config/.env.local"),
         ("git log -p -- ':(glob).env'", ".env"),
-        ("cat .ENV", ".ENV"),
+        # Windows は、解決したパスが実際の綴り（.env）になる
+        ("cat .ENV", ".env" if sys.platform == "win32" else ".ENV"),
         ("cat a/.ssh/config", "a/.ssh/config"),
         ("ls .ssh", ".ssh"),
         ("cat --files0-from=.env", ".env"),
@@ -380,6 +382,17 @@ def test_secret_overlay(ws: Path, command: str, expected: str) -> None:
     v = _verdict(ws, command)
     assert v.kind == "secret", v
     assert expected in v.paths
+
+
+def test_a_secret_is_reported_even_beside_a_word_that_is_not_in_the_workspace(ws: Path) -> None:
+    # 外を指す語の断りで、秘密のファイルを読むことを隠さない（Windows は HEAD:.env も名前で断る）
+    v = _verdict(ws, "cat ../outside .env")
+    assert v.kind == "secret" and v.paths == (".env",)
+    v = _verdict(ws, "cat ../outside f; cat k.pem")
+    assert v.kind == "secret" and v.paths == ("k.pem",)
+    assert _verdict(ws, "cat ../outside f").reason == "outside workspace: ../outside"
+    # 秘密でないファイルの HEAD:f は、Windows では名前として断ったまま（確認になる）
+    assert _kind(ws, "git show HEAD:f") == ("reject" if sys.platform == "win32" else "allow")
 
 
 def test_secret_symlink_resolved(ws: Path) -> None:

@@ -92,6 +92,7 @@ def test_no_step_is_an_error() -> None:
     assert "APIError" in error
 
 
+@pytest.mark.posix_only  # 偽のプログラムが shebang のスクリプト（Windows は起こせない）
 def test_run_opencode_calls_the_cli_without_touching_the_workdir(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -125,6 +126,7 @@ def test_run_opencode_calls_the_cli_without_touching_the_workdir(
     assert list(workdir.iterdir()) == []
 
 
+@pytest.mark.posix_only  # 偽のプログラムが shebang のスクリプト（Windows は起こせない）
 def test_a_failed_run_keeps_the_stderr(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     mod = _load()
     fake = tmp_path / "opencode"
@@ -186,6 +188,7 @@ def test_copied_settings_carry_the_reasoning_effort(
     )
 
 
+@pytest.mark.posix_only  # 偽のプログラムが shebang のスクリプト（Windows は起こせない）
 def test_replies_are_counted_from_the_exported_session(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

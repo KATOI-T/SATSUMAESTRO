@@ -1,0 +1,2 @@
+# Windows の checkout でも改行を LF のままにする（テストの期待値とスクリプトが LF 前提）
+* text=auto eol=lf

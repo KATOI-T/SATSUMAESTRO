@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import shlex
 import sys
 from pathlib import Path
 from typing import Any
@@ -18,6 +19,8 @@ from satsumaestro.engine.events import MessageStop, TextDelta, ToolUse
 from satsumaestro.engine.runtime import ConversationRuntime
 from satsumaestro.engine.subagent import RuntimeFactory, resolve_subagent_type
 from satsumaestro.hooks.runner import HookRunner
+from satsumaestro.osdep.process import launch_argv
+from satsumaestro.osdep.shell import host_path
 from satsumaestro.prompt.builder import SystemPromptBuilder
 from satsumaestro.security.enforcer import PermissionMode
 from satsumaestro.security.jail import WorkspaceJail
@@ -285,7 +288,9 @@ async def test_hook_child_does_not_see_keys(
         f"open({str(dump)!r}, 'w').write(json.dumps(dict(os.environ)))\nprint('{{}}')\n",
         encoding="utf-8",
     )
-    runner = HookRunner(HookConfig(post_tool_use=[f"{sys.executable} {script}"]), tmp_path)
+    runner = HookRunner(
+        HookConfig(post_tool_use=[shlex.join([sys.executable, str(script)])]), tmp_path
+    )
     call = ToolUse(id="1", name="bash", input={"command": "true"})
     await runner.post_tool_use(call, ToolResult(output="ok"))
     seen = json.loads(dump.read_text(encoding="utf-8"))
@@ -303,7 +308,7 @@ async def test_hook_env_keep(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
         encoding="utf-8",
     )
     runner = HookRunner(
-        HookConfig(post_tool_use=[f"{sys.executable} {script}"]),
+        HookConfig(post_tool_use=[shlex.join([sys.executable, str(script)])]),
         tmp_path,
         sandbox=SandboxConfig(env_keep=["ANTHROPIC_API_KEY"]),
     )
@@ -322,7 +327,7 @@ async def test_hook_takes_the_base_environment(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     runner = HookRunner(
-        HookConfig(post_tool_use=[f"{sys.executable} {script}"]),
+        HookConfig(post_tool_use=[shlex.join([sys.executable, str(script)])]),
         tmp_path,
         sandbox=SandboxConfig(env_mode="allow-list"),
         env={**_WIDE, "PATH": "/usr/bin:/bin"},
@@ -331,7 +336,8 @@ async def test_hook_takes_the_base_environment(tmp_path: Path) -> None:
     await runner.post_tool_use(call, ToolResult(output="ok"))
     seen = json.loads(dump.read_text(encoding="utf-8"))
     assert "DATABASE_URL" not in seen and "SATSUMA_KEEP_ME" not in seen
-    assert seen["HOME"] == "/home/u"
+    # Windows の Git Bash は、/ で始まる値を Windows の形に直してから python に渡す
+    assert seen["HOME"] == host_path("/home/u")
 
 
 async def test_lsp_client_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -400,7 +406,8 @@ async def test_lsp_registry_takes_the_base_environment(
 def _child_only_server(tmp_path: Path) -> Path:
     bindir = tmp_path / "child-bin"
     bindir.mkdir()
-    server = bindir / "child-only-ls"
+    # Windows は PATHEXT の拡張子が付いたファイルだけを探す
+    server = bindir / ("child-only-ls.cmd" if sys.platform == "win32" else "child-only-ls")
     server.write_text("#!/bin/sh\n", encoding="utf-8")
     server.chmod(0o755)
     return bindir
@@ -425,7 +432,9 @@ async def test_lsp_registry_finds_servers_on_the_child_path(
     assert registry.search_path == str(bindir)
     with pytest.raises(ToolError, match="failed to start"):
         await registry._client_for(tmp_path / "a.py")
-    assert started[0] == "child-only-ls"
+    # 起こす実体は、Windows は子の PATH で探した絶対パス。POSIX は書かれたまま
+    found = launch_argv(["child-only-ls"], path=str(bindir)) or ["child-only-ls"]
+    assert started[0] == found[0]
     await registry.aclose()
 
 

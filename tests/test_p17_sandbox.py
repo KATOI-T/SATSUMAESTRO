@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -107,7 +108,12 @@ async def test_isolate_network_env(tmp_path: Path) -> None:
         isolation=isolation,
     )
     assert env["http_proxy"] == "http://127.0.0.1:9"
-    assert env["HTTPS_PROXY"] == "http://127.0.0.1:9"
+    if sys.platform == "win32":
+        # Windows の環境は大小を区別しないので、小文字の名前だけを入れる
+        assert env["https_proxy"] == "http://127.0.0.1:9"
+        assert not {"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"} & set(env)
+    else:
+        assert env["HTTPS_PROXY"] == "http://127.0.0.1:9"
     assert "no_proxy" not in env
     assert env["PATH"] == "/usr/bin"
     assert env[FS_MODE_VAR] == "workspace-only"
@@ -118,7 +124,7 @@ async def test_isolate_network_env(tmp_path: Path) -> None:
         mounts=[Path("/a"), Path("/b")],
     )
     assert listed[FS_MODE_VAR] == "allow-list"
-    assert listed[FS_MOUNTS_VAR] == f"/a{os.pathsep}/b"
+    assert listed[FS_MOUNTS_VAR] == f"{Path('/a')}{os.pathsep}{Path('/b')}"
     untouched = bash_environment({"http_proxy": "http://corp:8080"}, isolation=Isolation())
     assert untouched["http_proxy"] == "http://corp:8080"
     ctx = ToolContext(workspace_root=tmp_path, jail=WorkspaceJail(tmp_path), config=RuntimeConfig())

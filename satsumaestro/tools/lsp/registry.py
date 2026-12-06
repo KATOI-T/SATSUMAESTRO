@@ -12,6 +12,7 @@ from satsumaestro.config.models import LspConfig, SandboxConfig
 from satsumaestro.osdep.paths import display, uri_to_path
 from satsumaestro.osdep.textio import read_text_file, write_text_file
 from satsumaestro.security.sandbox import child_environment
+from satsumaestro.tools import fs_errors
 from satsumaestro.tools.lsp.client import LspClient
 from satsumaestro.tools.lsp.models import (
     COMPLETION_KIND_NAMES,
@@ -241,7 +242,10 @@ class LanguageServers:
             return f"already formatted: {self._rel(path)}"
         doc = read_text_file(path, errors="replace")
         new_text = _apply_edits(doc.text, result)
-        write_text_file(path, new_text, doc.newline, doc.bom)
+        try:
+            write_text_file(path, new_text, doc.newline, doc.bom)
+        except OSError as e:
+            raise ToolError(fs_errors.describe(e, self._rel(path))) from e
         return f"applied {len(result)} formatting edits to {self._rel(path)}"
 
     def _format_hover(self, result: object) -> str:

@@ -24,6 +24,7 @@ from satsumaestro.cli.updates import (
     save_cached,
     source_for,
 )
+from satsumaestro.osdep.host import Host
 from satsumaestro.util import install as install_mod
 from satsumaestro.util.install import Install, detect_install, installed_editable, is_editable
 
@@ -82,6 +83,20 @@ def test_homebrew_falls_back_to_the_brew_on_path_and_then_only_shows_the_command
     assert missing.argv == []
 
 
+def test_homebrew_on_windows_only_shows_the_command(tmp_path: Path) -> None:
+    keg = tmp_path / "Cellar" / "satsumaestro" / "0.5.3" / "libexec"
+    keg.mkdir(parents=True)
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / "brew").write_text("")
+
+    in_prefix = detect_install(keg, editable=False, windows=True, which=_no_tools)
+    on_path = detect_install(keg, editable=False, windows=True, which=_tools)
+
+    for found in (in_prefix, on_path):
+        assert (found.kind, found.runnable, found.windows) == ("brew", False, True)
+        assert found.shown == "brew upgrade satsumaestro"
+
+
 def test_another_formula_in_the_cellar_is_not_taken_for_satsumaestro(tmp_path: Path) -> None:
     other = tmp_path / "Cellar" / "python@3.15" / "3.15.0" / "libexec"
     other.mkdir(parents=True)
@@ -105,17 +120,30 @@ def test_uv_tool_and_pipx_are_found_by_the_file_they_leave_in_the_environment(
     on_windows = detect_install(tmp_path, editable=False, windows=True, which=_tools)
     no_tool = detect_install(tmp_path, editable=False, windows=False, which=_no_tools)
 
-    assert (found.kind, found.shown, found.runnable) == (kind, shown, True)
+    assert (found.kind, found.shown, found.runnable, found.windows) == (kind, shown, True, False)
     assert found.argv[0] == f"/usr/local/bin/{shown.split()[0]}"
-    assert (on_windows.kind, on_windows.runnable) == (kind, False)
+    assert (on_windows.kind, on_windows.runnable, on_windows.windows) == (kind, False, True)
     assert (no_tool.kind, no_tool.runnable) == (kind, False)
 
 
 def test_any_other_environment_gets_the_pip_command_without_running_it(tmp_path: Path) -> None:
     found = detect_install(tmp_path, editable=False, windows=False, which=_tools)
+    on_windows = detect_install(tmp_path, editable=False, windows=True, which=_tools)
 
     assert found == Install("pip", ("pip", "install", "-U", "satsumaestro"))
     assert not found.runnable
+    assert on_windows == Install("pip", found.command, None, True)
+
+
+def test_the_os_comes_from_the_host_when_not_given(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "uv-receipt.toml").write_text("")
+    monkeypatch.setattr(install_mod, "current_host", lambda: Host("windows", "AMD64"))
+
+    found = detect_install(tmp_path, editable=False, which=_tools)
+
+    assert (found.kind, found.runnable, found.windows) == ("uv", False, True)
 
 
 def test_an_editable_install_has_no_command(tmp_path: Path) -> None:
