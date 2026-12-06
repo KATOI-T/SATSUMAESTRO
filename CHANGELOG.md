@@ -44,6 +44,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `filesystem_mode` and `allowed_mounts` are unchanged: they pass diagnostic variables to the child
   process and do not restrict anything by themselves.
   ([#99](https://github.com/KATOI-T/SATSUMAESTRO/issues/99))
+- A turn no longer ends as a request the server truncated after a tool call with malformed JSON
+  arguments is retried. The hint that asks for valid JSON now rides on the last tool result of the
+  resent request instead of a new `user` message, so a chat template that renders no thinking
+  before the last `user` message (gpt-oss on Ollama) keeps the thinking of the turn. A resent reply
+  is judged only against what the request itself must contain, and its measurement no longer
+  decides how much the next request must hold, which also covers a `provider.roles.repair` model
+  that counts the same request differently. The hint also says that the last reply was rejected,
+  rather than reading as if the call whose result is shown had been the rejected one.
+  ([#100](https://github.com/KATOI-T/SATSUMAESTRO/issues/100))
 - `edit_file`, `write_file`, `append_file`, `notebook_edit` and language-server formatting no longer
   replace a file that is not writable, and tell the model to tell the user instead of changing its
   permissions. Before, the file was replaced anyway, because it is written as a new file that is
