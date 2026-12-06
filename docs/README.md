@@ -11,3 +11,5 @@ English | [日本語](README.ja.md)
   server on another machine
 - [Settings](settings.md): settings files and trust, instruction files, web search and web fetch,
   and optional features (RAG, LSP, MCP, skills)
+- [Permissions and safety](permissions.md): the permission policy, confirmation cards, the jail,
+  secret files and the limits of the sandbox
