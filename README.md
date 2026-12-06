@@ -18,8 +18,7 @@
 
 SATSUMAESTRO reads your code, plans, edits files and runs commands in a loop — it streams the
 model's reply, calls tools, checks permissions, runs them and returns the results — until the task
-is done. It is built to work well with models you run yourself on [Ollama](https://ollama.com), and
-it can also use OpenAI-compatible servers and cloud APIs.
+is done. It is built to work well with local LLMs, and it can also use cloud LLMs.
 
 - **Local first**: use a model on your own machine or LAN. Requests go to the endpoint you set, and
   web search and web fetch are off by default.
