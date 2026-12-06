@@ -87,6 +87,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   that cannot be entered. The shell starts from the name in `PWD` when that names the working
   directory. `cd -P` is followed through links as before, but only when `-P` comes before the
   directory: the shell does not read an option written after it, so `cd link -P` asks.
+- A tool argument that takes a list or an object and arrives as a string is read as JSON before the
+  call runs, and the quotes around its keys are filled in when that is what makes it unreadable.
+  `todo_write` failed with `Input should be a valid list` for its `todos` when a model dropped the
+  quotes around the keys it wrote. The screen, the hooks, the permission check and the tool see the
+  value that was read, and the call kept in the conversation stays as the model wrote it. A string
+  that still cannot be read fails that one call with a message that says what arrived (an empty
+  string, plain text, a value of another shape, or JSON inside a string) and where the JSON breaks.
+  One that is nested too deeply, holds a number with too many digits or carries an unpaired
+  surrogate escape fails with that reason instead of ending the turn.
+  ([#107](https://github.com/KATOI-T/SATSUMAESTRO/issues/107))
 
 ## [0.5.4] - 2026-11-30
 
