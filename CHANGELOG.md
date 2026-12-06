@@ -36,6 +36,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- An `isolate_network` of `false` in a bash call no longer lifts the network isolation turned on
+  with `sandbox.isolate_network: true`. A value in a call can only tighten the isolation: with the
+  setting on, every command runs with the proxy variables pointed at a dead end, whatever the call
+  asks for; with the setting off, a call asking for `true` still turns it on for that command.
+  Before, the model could clear the setting the user had turned on with one tool argument.
+  `filesystem_mode` and `allowed_mounts` are unchanged: they pass diagnostic variables to the child
+  process and do not restrict anything by themselves.
+  ([#99](https://github.com/KATOI-T/SATSUMAESTRO/issues/99))
 - A turn no longer ends as a request the server truncated after a tool call with malformed JSON
   arguments is retried. The hint that asks for valid JSON now rides on the last tool result of the
   resent request instead of a new `user` message, so a chat template that renders no thinking
@@ -88,6 +96,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   that cannot be entered. The shell starts from the name in `PWD` when that names the working
   directory. `cd -P` is followed through links as before, but only when `-P` comes before the
   directory: the shell does not read an option written after it, so `cd link -P` asks.
+- A tool argument that takes a list or an object and arrives as a string is read as JSON before the
+  call runs, and the quotes around its keys are filled in when that is what makes it unreadable.
+  `todo_write` failed with `Input should be a valid list` for its `todos` when a model dropped the
+  quotes around the keys it wrote. The screen, the hooks, the permission check and the tool see the
+  value that was read, and the call kept in the conversation stays as the model wrote it. A string
+  that still cannot be read fails that one call with a message that says what arrived (an empty
+  string, plain text, a value of another shape, or JSON inside a string) and where the JSON breaks.
+  One that is nested too deeply, holds a number with too many digits or carries an unpaired
+  surrogate escape fails with that reason instead of ending the turn.
+  ([#107](https://github.com/KATOI-T/SATSUMAESTRO/issues/107))
 
 ## [0.5.4] - 2026-11-30
 

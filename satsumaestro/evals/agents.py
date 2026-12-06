@@ -94,6 +94,7 @@ class AgentAnswer(BaseModel):
     no_change_reports: int = 0
     tool_name_fixes: int = 0
     deferred_autoloads: int = 0
+    tool_arg_rereads: int = 0
     plan_exit_nudges: int = 0
     plan_steps_run: int = 0
     write_chunks: list[WriteChunk] = Field(default_factory=list)
@@ -172,6 +173,7 @@ def _answer_from(
         no_change_reports=summary.no_change_reports,
         tool_name_fixes=summary.tool_name_fixes,
         deferred_autoloads=summary.deferred_autoloads,
+        tool_arg_rereads=summary.tool_arg_rereads,
         plan_exit_nudges=summary.plan_exit_nudges,
         plan_steps_run=summary.plan_steps_run,
         write_chunks=summary.write_chunks,
