@@ -19,8 +19,11 @@ from satsumaestro.tools.schema import model_tool_schema
 _BYTE_CAP = 2_000_000
 # 末尾の 1 行。ファイルの行数が分からないときは「of N」が無い。
 _FOOTER = re.compile(r"\n\[read_file: showing lines \d+-\d+(?: of (\d{1,9}))?")
-# 本文に写された末尾の 1 行（範囲読みの結果を丸ごと写したとき）。
-_FOOTER_LINE = re.compile(r"\[read_file: (?:showing lines |line \d+ is longer ).*\]")
+# 本文に写された末尾の 1 行（範囲読みや切り詰めた結果を丸ごと写したとき）。
+_FOOTER_LINE = re.compile(
+    r"\[read_file: (?:showing lines |line \d+ is longer |this result was cut ).*\]"
+)
+_CUT_NOTE = "[read_file: this result was cut "
 # 編集・書き込みの本文に写された行番号。番号だけの行は、空行の後ろのタブが落ちた形。
 _COPIED = re.compile(r"( *)(\d{1,9})(\t|$)")
 # 本文から行番号を外した（ToolResult.flags。runtime が数える）。
@@ -123,11 +126,18 @@ def shown_range(text: str) -> tuple[int, int] | None:
     return (found[1], found[2]) if found is not None else None
 
 
+# 末尾まで読めていない結果の末尾の 1 行（頭だけ見せた行・文脈の切り詰めの注記）。
+_UNFINISHED = re.compile(r"\n\[read_file: (?:line \d+ is longer |this result was cut )")
+
+
 def file_line_count(output: str) -> int | None:
     """read_file の結果から分かるファイルの行数。読み切っていないときは ``None``。"""
-    m = _FOOTER.match(output[output.rfind("\n") :])
+    last = output[output.rfind("\n") :]
+    m = _FOOTER.match(last)
     if m is not None:
         return int(m.group(1)) if m.group(1) else None
+    if _UNFINISHED.match(last):
+        return None
     span = shown_range(output)
     return span[1] if span is not None else None
 
@@ -143,8 +153,11 @@ def _strip_copied(text: str, *, exact: bool, blank: bool = False) -> tuple[str, 
     end = text[len(body) :]  # 末尾の改行（空行）は番号が無くてもそのまま残す
     lines = body.split("\n")
     if len(lines) > 1 and _FOOTER_LINE.fullmatch(lines[-1]):
-        lines.pop()  # 写した末尾の案内。その前の改行は最後の行のもの
-        end = "\n"
+        # 写した末尾の案内。その前の改行は最後の行のもの（無いと書いてあれば無い）
+        note = lines.pop()
+        end = "" if "no final newline" in note else "\n"
+        if note.startswith(_CUT_NOTE) and lines and not lines[-1]:
+            lines.pop()  # 文脈の切り詰めの注記は空行を挟んで付く
     kept: list[str] = []
     first = 0
     tabbed = False
@@ -192,6 +205,10 @@ def _strip_new(new: str, *, exact: bool, first: int, last: int) -> str:
         return whole[0]
     out: list[str] = []
     for line in new.split("\n"):
+        if _FOOTER_LINE.fullmatch(line):
+            if line.startswith(_CUT_NOTE) and out and not out[-1]:
+                out.pop()  # 切り詰めの注記の前の空の区切りも入れない
+            continue
         m = _COPIED.match(line)
         if m is not None and (_read_file_shape(m) if exact else first <= int(m.group(2)) <= last):
             line = line[m.end() :]
@@ -249,9 +266,12 @@ def unnumbered_content(content: str) -> tuple[str, str, list[str]]:
     return stripped, line_numbers_note("content"), [FLAG_LINE_NUMBERS]
 
 
-def _footer(first: int, last: int, total: int | None, why: str = "") -> str:
+def _footer(
+    first: int, last: int, total: int | None, why: str = "", *, final_newline: bool = True
+) -> str:
     if total is not None and last >= total:
-        return f"[read_file: showing lines {first}-{last} of {total} (end of file).]"
+        end = "end of file" if final_newline else "end of file; no final newline"
+        return f"[read_file: showing lines {first}-{last} of {total} ({end}).]"
     of = f" of {total}" if total is not None else ""
     return f"[read_file: showing lines {first}-{last}{of}{why}. To read on, use offset={last + 1}.]"
 
@@ -277,7 +297,14 @@ def _read(real: Path, path: str, offset: int, limit: int) -> str:
             return _with_footer(number_lines(lines, first), note)
         why = f"; a read stops at {_BYTE_CAP} bytes" if capped else ""
         return _with_footer(
-            number_lines(lines, first), _footer(first, last, seen if complete else None, why)
+            number_lines(lines, first),
+            _footer(
+                first,
+                last,
+                seen if complete else None,
+                why,
+                final_newline=lines[-1].endswith("\n"),
+            ),
         )
     text, capped = _whole_text(real)
     lines = _split(text)

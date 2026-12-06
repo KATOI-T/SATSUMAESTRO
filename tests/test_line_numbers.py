@@ -31,6 +31,7 @@ from satsumaestro.tools.builtins.grep_search import GrepSearch
 from satsumaestro.tools.builtins.read_file import (
     FLAG_LINE_NUMBERS,
     ReadFile,
+    file_line_count,
     number_lines,
     strip_line_numbers,
 )
@@ -377,6 +378,61 @@ def test_the_card_reads_a_file_too_large_for_the_diff(
     )
     card = _plain(action_preview(shape, "workspace-write", True, cwd=tmp_path))
     assert "-    s = 0" in card and "+    s = 1" in card
+
+
+async def test_a_copy_of_a_context_cut_result_loses_the_numbers_and_the_note(
+    tool_ctx: ToolContext,
+) -> None:
+    """文脈の切り詰めの注記と空行の区切りごと写しても、番号と注記は書かれない。"""
+    copied = (
+        "     1\talpha\n     2\tbeta\n"
+        "\n[read_file: this result was cut to fit the context window. Shown: lines 1-2 of 9 "
+        "(about 10 of 400 tokens; the tool results of one reply may use about 1,000 tokens). "
+        "Read the rest in parts, e.g. read_file offset=3 limit=2.]"
+    )
+    res = await WriteFile().run(WriteFile.Input(path="c.txt", content=copied), tool_ctx)
+    assert res.flags == [FLAG_LINE_NUMBERS]
+    assert (tool_ctx.workspace_root / "c.txt").read_text(encoding="utf-8") == "alpha\nbeta\n"
+
+
+async def test_an_added_line_survives_and_a_copied_note_is_dropped(tool_ctx: ToolContext) -> None:
+    """new の混在の写し（番号の行・足した行・末尾の案内）から、案内だけが落ちる。"""
+    root = tool_ctx.workspace_root
+    (root / "m.txt").write_text("alpha\nbeta\n", encoding="utf-8")
+    old = "     1\talpha\n     2\tbeta\n[read_file: showing lines 1-2 of 2 (end of file).]"
+    new = (
+        "     1\talpha\nNEW LINE\n     2\tbeta\n"
+        "[read_file: showing lines 1-2 of 2 (end of file).]\n"
+    )
+    res = await EditFile().run(EditFile.Input(path="m.txt", old=old, new=new), tool_ctx)
+    assert res.flags == [FLAG_LINE_NUMBERS], res.output
+    assert (root / "m.txt").read_text(encoding="utf-8") == "alpha\nNEW LINE\nbeta\n"
+
+
+def test_a_notice_of_an_unfinished_read_gives_no_file_length() -> None:
+    """頭だけ見せた行や切り詰めの注記で終わる結果を、全部見えたとみなさない。"""
+    long_line = (
+        "     1\tAAAA\n[read_file: line 1 is longer than 2000000 bytes; only its start is shown.]"
+    )
+    assert file_line_count(long_line) is None
+    cut = (
+        "     1\talpha\n\n[read_file: this result was cut to fit the context window. "
+        "Shown: lines 1-1 of 9 (about 1 of 2 tokens).]"
+    )
+    assert file_line_count(cut) is None
+
+
+async def test_a_copy_of_a_file_without_a_final_newline_stays_without_one(
+    tool_ctx: ToolContext,
+) -> None:
+    """末尾に改行の無いファイルの範囲読みの写しは、改行を得ずに書き戻せる。"""
+    root = tool_ctx.workspace_root
+    (root / "nl.txt").write_text("alpha", encoding="utf-8")
+    read = await ReadFile().run(ReadFile.Input(path="nl.txt", offset=1, limit=1), tool_ctx)
+    assert "(end of file; no final newline)" in read.output
+    res = await WriteFile().run(WriteFile.Input(path="copy.txt", content=read.output), tool_ctx)
+    assert res.flags == [FLAG_LINE_NUMBERS]
+    assert (root / "copy.txt").read_text(encoding="utf-8") == "alpha"
 
 
 async def test_write_file_reports_the_size_it_wrote(tool_ctx: ToolContext) -> None:
