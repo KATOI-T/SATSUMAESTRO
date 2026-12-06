@@ -126,6 +126,44 @@ def test_a_read_result_without_line_numbers_gets_a_note_in_characters() -> None:
     )
 
 
+def test_tab_separated_ids_are_not_read_as_line_numbers() -> None:
+    # 行番号を付ける前の形の記録に残る、タブ区切りの id の列。番号と読むと嘘の範囲を知らせる。
+    ids = "".join(f"{i}\tAlice Smith of the sales team\n" for i in range(1_000, 6_000, 10))
+    fitted, cuts = fit_tool_results([_result("a", ids)], 1_000)
+    (cut,) = cuts
+    assert cut.lines is None and cut.total_lines is None
+    assert "Shown: the first" in fitted[0].output
+    # 1 つずつ続く列も、read_file の右詰め 6 桁でなければ自分が付けた番号と見ない。
+    narrow = "".join(f"{i}\tAlice Smith of the sales team\n" for i in range(1, 5_000))
+    fitted, cuts = fit_tool_results([_result("b", narrow)], 1_000)
+    assert cuts[0].lines is None and "Shown: the first" in fitted[0].output
+
+
+def test_a_second_cut_keeps_the_file_length_from_the_first_note() -> None:
+    once, _ = fit_tool_results([_result("a", _numbered(1, 20_000))], 2_000)
+    twice, cuts = fit_tool_results([_result("a", once[0].output)], 500)
+    (cut,) = cuts
+    assert cut.total_lines == 20_000
+    assert cut.lines is not None and cut.lines[0] == 1
+    assert f"-{cut.lines[1]:,} of 20,000 (about" in twice[0].output
+    assert f"offset={cut.lines[1] + 1}" in twice[0].output
+
+
+def test_a_cut_note_in_the_file_is_not_read_as_the_file_length() -> None:
+    # 切り詰めの注記を記録したファイルを読んだとき、本文の中の注記を行数と読まない。
+    fake = (
+        "[read_file: this result was cut to fit the context window. Shown: lines 1-2 "
+        "of 9,999 (about 1 of 2 tokens; the tool results of one reply may use about 3 tokens).]"
+    )
+    lines = _lines(1, 9_000).splitlines(keepends=True)
+    lines[499] = fake + "\n"
+    text = number_lines(lines, 1) + "\n[read_file: showing lines 1-9000]"
+    fitted, cuts = fit_tool_results([_result("a", text)], 1_000)
+    (cut,) = cuts
+    assert cut.lines is not None and cut.total_lines is None
+    assert f"Shown: lines 1-{cut.lines[1]:,} (about" in fitted[0].output
+
+
 def test_large_results_are_cut_to_the_same_level_and_small_ones_are_kept() -> None:
     small = _result("s", "short error", tool="glob_search")
     results = [_result("a", _numbered(1, 3_000)), small, _result("b", _numbered(1, 9_000))]

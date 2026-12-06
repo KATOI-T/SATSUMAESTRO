@@ -17,8 +17,6 @@ from satsumaestro.tools.base import Tool, ToolContext, ToolResult, ToolSpec
 from satsumaestro.tools.schema import model_tool_schema
 
 _BYTE_CAP = 2_000_000
-# 番号を付けた行の頭。桁を絞るのは、数字の長い列を int() に渡すと ValueError になるため。
-_NUMBER = re.compile(r" *(\d{1,9})\t")
 # 末尾の 1 行。ファイルの行数が分からないときは「of N」が無い。
 _FOOTER = re.compile(r"\n\[read_file: showing lines \d+-\d+(?: of (\d{1,9}))?")
 # 本文に写された末尾の 1 行（範囲読みの結果を丸ごと写したとき）。
@@ -108,17 +106,11 @@ def number_lines(lines: Sequence[str], first: int) -> str:
     return "".join(f"{n:>6}\t{line}" for n, line in enumerate(lines, first))
 
 
-def line_number(line: str) -> int | None:
-    """番号を付けた行の番号。番号が無ければ ``None``。"""
-    m = _NUMBER.match(line)
-    return int(m.group(1)) if m else None
-
-
 def shown_range(text: str) -> tuple[int, int] | None:
-    """番号を付けた行が並ぶ本文の、最初と最後の行の番号。番号が無ければ ``None``。"""
-    body = text.rstrip("\n")
-    first, last = line_number(body), line_number(body[body.rfind("\n") + 1 :])
-    return (first, last) if first is not None and last is not None else None
+    """自分が付けた番号が並ぶ本文の、最初と最後の行の番号。その形でなければ ``None``。"""
+    # 右詰め 6 桁で 1 つずつ続く番号だけを自分の出力と見る（タブ区切りの id の列は番号でない）。
+    found = _strip_copied(text, exact=True)
+    return (found[1], found[2]) if found is not None else None
 
 
 def file_line_count(output: str) -> int | None:

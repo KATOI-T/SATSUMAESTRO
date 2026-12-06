@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -23,6 +24,8 @@ _MESSAGE_OVERHEAD = 4
 _LOWER_CHARS_PER_TOKEN = 8
 _ARG_ESCAPED = "<>&"
 _ARG_ESCAPE_TOKENS = 5
+# 一度切り詰めた結果の末尾の 1 行。行数が分かっていれば「of N」がある。
+_CUT_TOTAL = re.compile(r"\n\[read_file: this result was cut [^\n]*? of ([\d,]{1,13}) \(about ")
 
 
 def estimate_lower(text: str) -> int:
@@ -213,6 +216,12 @@ def _prefix_chars(text: str, size: int, level: int) -> int:
     return end
 
 
+def _earlier_total(text: str) -> int | None:
+    """前の切り詰めの注記が残していたファイルの行数。"""
+    m = _CUT_TOTAL.match(text[text.rfind("\n") :])
+    return int(m.group(1).replace(",", "")) if m is not None else None
+
+
 def _cut(
     block: ToolResultBlock, size: int, level: int, budget: int
 ) -> tuple[ToolResultBlock, ResultCut]:
@@ -227,7 +236,8 @@ def _cut(
         lines = shown_range(head)  # 行番号の無い結果（この形より前の記録）は文字数で知らせる
     if lines is not None:
         first, last = lines
-        total = file_line_count(text)
+        # 2 度目の切り詰めでは、1 度目の注記が残したファイルの行数を引き継ぐ。
+        total = file_line_count(text) or _earlier_total(text)
         cut = ResultCut(block.tool_name, kept, size, budget, lines, total)
         of = f" of {total:,}" if total is not None else ""
         note = (
