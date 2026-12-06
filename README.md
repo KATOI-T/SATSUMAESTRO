@@ -15,20 +15,9 @@
 </p>
 
 ---
-
 SATSUMAESTRO reads your code, plans, edits files and runs commands in a loop — it streams the
 model's reply, calls tools, checks permissions, runs them and returns the results — until the task
 is done. It is built to work well with local LLMs, and it can also use cloud LLMs.
-
-- **Local first**: use a model on your own machine or LAN. Requests go to the endpoint you set, and
-  web search and web fetch are off by default.
-- **Plan, then build**: plan mode writes a plan file and asks for your approval before changing
-  anything. An approved plan runs step by step.
-- **You decide what runs**: a permission policy in one Markdown file, confirmation cards, a
-  workspace jail for file paths, and extra care for secret files.
-- **English and Japanese**: replies follow the language you write in, and the screen can be English
-  or Japanese.
-- **Extras**: MCP servers, language servers (LSP), and a local search index (RAG) of your workspace.
 
 ## Contents
 
