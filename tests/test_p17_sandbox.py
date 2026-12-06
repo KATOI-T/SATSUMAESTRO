@@ -95,8 +95,9 @@ def test_allow_list_mount_resolution(tmp_path: Path) -> None:
     assert inherited.filesystem_mode is FilesystemMode.ALLOW_LIST
     assert inherited.allowed_mounts == ("shared",)
     assert inherited.isolate_network is True
+    # 許すパスの明示の上書きは空でも効く（None だけが「指定なし」）。遮断は False では外れない。
     overridden = isolation_for(cfg, isolate_network=False, allowed_mounts=[])
-    assert overridden.isolate_network is False
+    assert overridden.isolate_network is True
     assert overridden.filesystem_mode is FilesystemMode.WORKSPACE_ONLY
 
 
@@ -130,6 +131,36 @@ async def test_isolate_network_env(tmp_path: Path) -> None:
     ctx = ToolContext(workspace_root=tmp_path, jail=WorkspaceJail(tmp_path), config=RuntimeConfig())
     result = await Bash().run(
         Bash.Input(command='printf "%s" "$http_proxy"', isolate_network=True), ctx
+    )
+    assert result.is_error is False
+    assert result.output == "http://127.0.0.1:9"
+
+
+@pytest.mark.parametrize(
+    ("configured", "requested", "expected"),
+    [
+        (True, False, True),
+        (True, None, True),
+        (True, True, True),
+        (False, True, True),
+        (False, False, False),
+        (False, None, False),
+    ],
+)
+def test_call_can_only_tighten_network_isolation(
+    configured: bool, requested: bool | None, expected: bool
+) -> None:
+    """呼び出しの指定は遮断を強める向きだけ効き、設定で有効にした遮断は False で外れない。"""
+    isolation = isolation_for(SandboxConfig(isolate_network=configured), isolate_network=requested)
+    assert isolation.isolate_network is expected
+
+
+async def test_model_input_cannot_lift_configured_network_isolation(tmp_path: Path) -> None:
+    """bash の入力で isolate_network=false を渡しても、設定の遮断が子プロセスに効く。"""
+    config = RuntimeConfig(sandbox=SandboxConfig(isolate_network=True))
+    ctx = ToolContext(workspace_root=tmp_path, jail=WorkspaceJail(tmp_path), config=config)
+    result = await Bash().run(
+        Bash.Input(command='printf "%s" "$http_proxy"', isolate_network=False), ctx
     )
     assert result.is_error is False
     assert result.output == "http://127.0.0.1:9"
