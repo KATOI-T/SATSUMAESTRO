@@ -51,8 +51,8 @@ Same model, same tasks, same conditions, only the harness changed: all 225 tasks
 | Tokens per passed task | 104K | 221K | 28K |
 | Round trips per task, median | 8 | 13 | 2 |
 
-SATSUMAESTRO was measured at the development version just before 0.5.0. How to run it yourself is
-in [CONTRIBUTING.md](https://github.com/KATOI-T/SATSUMAESTRO/blob/main/CONTRIBUTING.md#evaluations).
+How to run it yourself is in
+[CONTRIBUTING.md](https://github.com/KATOI-T/SATSUMAESTRO/blob/main/CONTRIBUTING.md#evaluations).
 
 ## Providers
 

@@ -49,7 +49,7 @@ SATSUMAESTROは、コードを読み、計画を立て、ファイルを書き�
 | 合格1題あたりのトークン | 約10.4万 | 約22.1万 | 約2.8万 |
 | 1題の往復（中央値） | 8 | 13 | 2 |
 
-SATSUMAESTROは0.5.0の直前の開発版で測りました。自分で回す手順は[CONTRIBUTING.md](CONTRIBUTING.md#evaluations)（英語）にあります。
+自分で回す手順は[CONTRIBUTING.md](CONTRIBUTING.md#evaluations)（英語）にあります。
 
 ## プロバイダ
 
