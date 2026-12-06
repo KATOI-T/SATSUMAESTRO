@@ -6,7 +6,7 @@
 
 - macOS・Linux・Windows 10か11（x64）と[Git for Windows](https://gitforwindows.org/)（[Windows](#windows)）。WindowsではWSL2の中でも使えます
 - Python 3.12以上（無ければ`uv`が入れます）
-- **tool callingに対応したモデル**（Ollamaかほかのプロバイダ。[プロバイダ](../README.ja.md#プロバイダ)）。toolの呼び出しを本文に書くだけでツールを動かせないモデルでは、生のJSONを回答にせず、はっきりしたエラーで止まります
+- **tool callingに対応したモデル**（Ollamaかほかのプロバイダ。[プロバイダ](providers.ja.md#プロバイダ)）。toolの呼び出しを本文に書くだけでツールを動かせないモデルでは、生のJSONを回答にせず、はっきりしたエラーで止まります
 
 ## 入れ方
 

@@ -8,7 +8,7 @@ English | [日本語](install.ja.md)
   [Windows](#windows)). On Windows, you can also use it inside WSL2.
 - Python 3.12 or later (`uv` installs it for you if needed).
 - A model that supports **tool calling**, served by Ollama or another provider (see
-  [Providers](../README.md#providers)). Some models only print tool calls as text and cannot run tools; with
+  [Providers](providers.md#providers)). Some models only print tool calls as text and cannot run tools; with
   such a model SATSUMAESTRO stops with a clear error instead of showing raw JSON as the answer.
 
 ## Install

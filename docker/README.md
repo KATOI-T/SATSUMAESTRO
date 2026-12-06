@@ -71,7 +71,7 @@ and changes only:
 
 ## Using it from another machine
 
-Read [Using Ollama on another machine](../README.md#using-ollama-on-another-machine) first. The
+Read [Using Ollama on another machine](../docs/providers.md#using-ollama-on-another-machine) first. The
 compose file binds to `127.0.0.1` only. To accept other machines, change `ports` in
 [searxng/compose.yaml](searxng/compose.yaml):
 

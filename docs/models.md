@@ -92,5 +92,5 @@ PARAMETER num_ctx 16384
 ```
 
 See also [Context length](https://docs.ollama.com/context-length) in the Ollama documentation. For
-LM Studio and llama.cpp, see [Using LM Studio](../README.md#using-lm-studio) and
-[Using llama.cpp](../README.md#using-llamacpp).
+LM Studio and llama.cpp, see [Using LM Studio](providers.md#using-lm-studio) and
+[Using llama.cpp](providers.md#using-llamacpp).
