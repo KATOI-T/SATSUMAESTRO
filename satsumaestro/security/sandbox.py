@@ -49,14 +49,16 @@ def isolation_for(
     isolate_network: bool | None = None,
     allowed_mounts: Sequence[str] | None = None,
 ) -> Isolation:
-    """設定の既定に、明示された上書き（``None`` でないもの）を重ねる。"""
+    """設定の既定に、明示された上書き（``None`` でないもの）を重ねる（遮断は強める向きだけ）。"""
     mode = FilesystemMode(config.filesystem_mode) if filesystem_mode is None else filesystem_mode
     mounts = tuple(config.allowed_mounts if allowed_mounts is None else allowed_mounts)
     if mode is FilesystemMode.ALLOW_LIST and not mounts:
         mode = FilesystemMode.WORKSPACE_ONLY
     return Isolation(
         filesystem_mode=mode,
-        isolate_network=config.isolate_network if isolate_network is None else isolate_network,
+        # 上書きの出どころはモデルが埋める bash の入力なので、通信の遮断は強める向きだけ重ねる
+        # （利用者が設定で有効にした遮断を、守られる側のモデルが False で外せてはいけない）
+        isolate_network=config.isolate_network or bool(isolate_network),
         allowed_mounts=mounts,
         env_mode=config.env_mode,
         env_strip=tuple(config.env_strip),

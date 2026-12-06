@@ -229,6 +229,7 @@ from satsumaestro.tools.builtins.read_file import FLAG_LINE_NUMBERS
 from satsumaestro.tools.lsp.servers import language_for_path, resolve_server_command
 from satsumaestro.tools.read_ledger import ReadLedger
 from satsumaestro.tools.registry import ToolRegistry
+from satsumaestro.tools.string_args import reread_string_args
 from satsumaestro.util.clock import now_ms
 from satsumaestro.util.environ import ENVIRON
 from satsumaestro.util.errors import (
@@ -353,6 +354,9 @@ class _TurnCounters:
     unknown_tool_calls: int = 0
     tool_name_fixes: int = 0
     deferred_autoloads: int = 0
+    # リスト・オブジェクトの引数に届いた文字列を、JSON として読み直した回数。読み直した後に
+    # 中身の検査で落ちた呼び出しも数える。
+    tool_arg_rereads: int = 0
     malformed_tool_calls: int = 0
     unknown_streak: int = 0
     unknown_name: str = ""
@@ -1160,6 +1164,7 @@ class ConversationRuntime:
                 malformed_tool_calls=counters.malformed_tool_calls,
                 tool_name_fixes=counters.tool_name_fixes,
                 deferred_autoloads=counters.deferred_autoloads,
+                tool_arg_rereads=counters.tool_arg_rereads,
                 args_only_replies=counters.args_only_replies,
                 no_change_reports=counters.no_change_reports,
                 plan_exit_nudges=plan_exit_nudges,
@@ -1286,6 +1291,7 @@ class ConversationRuntime:
             )
             self._last_request = req
             sent = len(self.session.messages)
+            repairs = repair.repairs
 
             try:
                 assistant = await self._request_reply(req, render, repair, counters)
@@ -1407,6 +1413,11 @@ class ConversationRuntime:
                 self.store.save(self.session)
                 continue
             total_usage = _add(total_usage, assistant.usage)
+            # 修復で送り直した写しは履歴と違う（誘導・修復用のモデル）ので、読まれる量も違う。
+            # 前の実測から引いた下限では見ず、文字数だけの下限で見る。
+            rewritten = repair.repairs != repairs
+            if rewritten:
+                sent_floor = request_floor(system.joined(), tools_json, self.session.messages)
             read = self._truncated_read(assistant.usage, sent_floor)
             if read is not None:
                 counters.context_truncations += 1
@@ -1440,6 +1451,9 @@ class ConversationRuntime:
                 notify(TurnAborted(iteration, truncated))
                 raise truncated
             self._note_sent(sent, assistant.usage, sent_estimate, digest)
+            if rewritten and self._sent is not None:
+                # 写しの実測は、次の要求の下限の起点にしない（見積もりの起点には使う）。
+                self._sent = replace(self._sent, floor=False)
             self._note_prefill(cached, assistant.usage, counters.stream_timing)
             if self.window_unconfirmed:
                 self.window_unconfirmed = False
@@ -2568,6 +2582,14 @@ class ConversationRuntime:
                 call = call.model_copy(update={"name": canonical})
             if counters is not None and self.tools.get(call.name) is not None:
                 counters.unknown_streak, counters.unknown_name = 0, ""
+            # リスト・オブジェクトの引数が文字列で届いたら読み直す。画面・権限・実行が同じ
+            # 入力を見るよう、ここで入力を差し替える（会話に残る呼び出しは書き換えない）。
+            tool = self.tools.get(call.name)
+            reread = reread_string_args(tool.Input, call.input) if tool is not None else None
+            if reread is not None:
+                call = call.model_copy(update={"input": reread})
+                if counters is not None:
+                    counters.tool_arg_rereads += 1
             notify(ToolDispatched(iteration, call.name))
             quiet = self._plan_clamp_predicted(call)
             block = await execute(call, quiet=quiet)

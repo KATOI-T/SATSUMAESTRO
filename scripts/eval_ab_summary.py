@@ -66,6 +66,8 @@ class RunStats:
     no_change_reports: int
     tool_name_fixes: int
     deferred_autoloads: int
+    # リスト・オブジェクトの引数に届いた文字列を読み直した回数の合計。旧レポートは 0＝欠損。
+    tool_arg_rereads: int
     plan_steps_run: int
     plan_exits: int
     plan_exit_nudges: int
@@ -173,6 +175,7 @@ def load_run(path: Path) -> RunStats:
         no_change_reports=sum(int(r.get("no_change_reports", 0)) for r in results),
         tool_name_fixes=sum(int(r.get("tool_name_fixes", 0)) for r in results),
         deferred_autoloads=sum(int(r.get("deferred_autoloads", 0)) for r in results),
+        tool_arg_rereads=sum(int(r.get("tool_arg_rereads", 0)) for r in results),
         plan_steps_run=sum(int(r.get("plan_steps_run", 0)) for r in results),
         plan_exits=sum(int(r.get("plan_exits", 0)) for r in results),
         plan_exit_nudges=sum(int(r.get("plan_exit_nudges", 0)) for r in results),
@@ -245,6 +248,7 @@ _METRICS: list[tuple[str, str, str]] = [
     ("編集 0 回の完了報告", "no_change_reports", "f1"),
     ("ツール名の表記ゆれを読み替え", "tool_name_fixes", "f1"),
     ("遅延ツールの自動読み込み", "deferred_autoloads", "f1"),
+    ("文字列で届いた引数を読み直し", "tool_arg_rereads", "f1"),
     ("段階実行の段数", "plan_steps_run", "f1"),
     ("計画→承認の回数 (plan_exits)", "plan_exits", "f1"),
     ("承認へ差し戻した回数", "plan_exit_nudges", "f1"),

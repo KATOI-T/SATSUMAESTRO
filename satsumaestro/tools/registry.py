@@ -12,6 +12,7 @@ from satsumaestro.i18n.text import ui
 from satsumaestro.tools.aliases import ALIAS_TABLE, alias_target, name_key, name_words
 from satsumaestro.tools.base import Tool, ToolContext, ToolResult
 from satsumaestro.tools.schema import SchemaLintError, lint_tool_schema
+from satsumaestro.tools.string_args import describe_string_arg
 from satsumaestro.util.errors import ToolError
 
 _log = logging.getLogger(__name__)
@@ -219,7 +220,8 @@ def describe_validation_error(name: str, model: type[BaseModel], err: Validation
         if item.get("type") == "missing":
             missing.append(field)
         else:
-            others.append(f"field `{field}`: {item.get('msg', 'invalid value')}")
+            reason = describe_string_arg(str(item.get("type")), item.get("input"))
+            others.append(f"field `{field}`: {reason or item.get('msg', 'invalid value')}")
     fields = model.model_fields
     required = [k for k, f in fields.items() if f.is_required()]
     optional = [k for k, f in fields.items() if not f.is_required()]

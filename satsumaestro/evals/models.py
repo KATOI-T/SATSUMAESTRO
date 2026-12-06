@@ -122,6 +122,9 @@ class TaskResult(BaseModel):
     no_change_reports: int = 0
     tool_name_fixes: int = 0
     deferred_autoloads: int = 0
+    # リスト・オブジェクトの引数に届いた文字列を、JSON として読み直した回数。読み直した後に
+    # 中身の検査で落ちた呼び出しも数える。
+    tool_arg_rereads: int = 0
     plan_exit_nudges: int = 0
     plan_steps_run: int = 0
     defect_record: str = ""

@@ -120,9 +120,12 @@ class RuntimeFactory:
         lsp: object | None = None,
         language: LanguageState | None = None,
         env: Mapping[str, str] | None = None,
+        session: Session | None = None,
     ) -> None:
         self.provider = provider
-        self.model = model
+        self.model = model  # 起動時に解決した親のモデル（session が無いときの親のモデル）
+        # 親のセッション。渡されていれば、子を組むたびにそのときの親のモデルを読む
+        self.session = session
         self.config = config
         self.tools = tools
         self.policy = policy
@@ -144,6 +147,11 @@ class RuntimeFactory:
         self.provider = provider
         self.model = model
 
+    @property
+    def parent_model(self) -> str:
+        """親のそのときのモデル（``/model`` や ``--resume`` で替わった後はその値）。"""
+        return self.session.model if self.session is not None else self.model
+
     def build_child(
         self, *, preset: SubagentPreset, depth: int, model: str = ""
     ) -> ConversationRuntime:
@@ -151,10 +159,11 @@ class RuntimeFactory:
         from satsumaestro.providers.factory import resolve_role_model, resolve_role_sampling
 
         roles = self.config.provider.roles
+        parent = self.parent_model
         resolved = expand_model_name(
-            model or roles.subagent or self.config.subagent.default_model or self.model
+            model or roles.subagent or self.config.subagent.default_model or parent
         )
-        provider = self.provider if resolved == self.model else self.provider_builder(resolved)
+        provider = self.provider if resolved == parent else self.provider_builder(resolved)
         updates: dict[str, object] = {"max_iterations": self.config.subagent.max_iterations}
         override = roles.sampling_overrides.get("subagent")
         if override is not None:

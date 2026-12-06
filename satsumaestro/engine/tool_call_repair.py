@@ -5,12 +5,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from satsumaestro.config.models import RuntimeConfig
+from satsumaestro.engine.reminders import format_reminder
 from satsumaestro.providers.base import ApiRequest
 from satsumaestro.providers.retry import is_tool_call_parse_error
-from satsumaestro.session.models import ConversationMessage, TextBlock
+from satsumaestro.session.models import ConversationMessage, TextBlock, ToolResultBlock
 
 _REPAIR_HINT = (
-    "The previous tool call had malformed JSON arguments and was rejected by the server. "
+    "Your last reply was rejected by the server: its tool call had malformed JSON arguments. "
     "Re-issue the tool call with strictly valid JSON. Emit only the arguments you need; "
     "omit optional ones entirely rather than guessing values."
 )
@@ -53,9 +54,22 @@ class ToolCallRepairState:
         """誘導を末尾に足した**コピー**を返し、リカバリ回数を 1 消費する。"""
         self.repairs += 1
         self.window += 1
-        return req.model_copy(update={"messages": [*req.messages, hint_message()]})
+        # ``req.messages`` は ``session.messages`` と同じリストなので、新しいリストを持つ写しを作る
+        # （誘導を履歴へ漏らさない）。末尾がツール結果なら、user を足すと gpt-oss のテンプレートが
+        # ターン内の思考を描かなくなるので、その写しの最後の結果に足す。
+        messages = list(req.messages)
+        last = messages[-1] if messages else None
+        blocks = last.blocks if last is not None and last.role == "tool" else []
+        if last is not None and blocks and isinstance(blocks[-1], ToolResultBlock):
+            hinted = blocks[-1].model_copy(
+                update={"output": blocks[-1].output + "\n\n" + format_reminder([_REPAIR_HINT])}
+            )
+            messages[-1] = last.model_copy(update={"blocks": [*blocks[:-1], hinted]})
+        else:
+            messages.append(hint_message())
+        return req.model_copy(update={"messages": messages})
 
 
 def hint_message() -> ConversationMessage:
-    """誘導を user ロールの一時メッセージとして組む（履歴には残さない）。"""
+    """誘導を user ロールの一時メッセージとして組む（末尾がツール結果でない要求に使う）。"""
     return ConversationMessage(role="user", blocks=[TextBlock(text=_REPAIR_HINT)])

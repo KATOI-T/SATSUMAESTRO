@@ -90,7 +90,7 @@ class Compactor:
         keep_last: int = 6,
         *,
         provider: Provider | None = None,
-        model: str | None = None,
+        model: str | None = None,  # None なら要約のときのセッションのモデル（/model に従う）
         use_llm_summary: bool = True,
         llm_summary_max_tokens: int = 1024,
         condense: CondenseConfig | None = None,
@@ -152,18 +152,19 @@ class Compactor:
 
         summary_text: str | None = None
         used_llm = False
+        model = self._model or session.model
         if (
             allow_llm
             and self._use_llm_summary
             and self._provider is not None
-            and self._model
+            and model
             and limits.transcript_chars > 0
         ):
             try:
                 summary_text = await _summarize_llm(
                     condensed,
                     self._provider,
-                    self._model,
+                    model,
                     max_tokens=self._llm_summary_max_tokens,
                     sampling=self._sampling,
                     transcript_chars=limits.transcript_chars,
