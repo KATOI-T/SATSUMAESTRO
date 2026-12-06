@@ -207,15 +207,15 @@ def build_compactor(
     *,
     build: ProviderBuilder = build_provider,
 ) -> Compactor:
-    """summarize ロールを解決してコンパクタを組む。"""
+    """summarize ロールを解決してコンパクタを組む（ロールが無ければモデルは要約のときに決まる）。"""
+    sampling = resolve_role_sampling(cfg, "summarize")
+    if not cfg.provider.roles.summarize:
+        # ロールが無ければ provider を共有し、モデルは要約のたびにセッションのモデルを使う
+        # （/model や --resume で替わった後も、起動時のモデルへ要約を送らない）
+        return Compactor.from_config(cfg, provider=provider, sampling=sampling)
     sum_model = resolve_role_model(cfg, "summarize", default=model)
     sum_provider = provider if sum_model == model else build(cfg, sum_model, env)
-    return Compactor.from_config(
-        cfg,
-        provider=sum_provider,
-        model=sum_model,
-        sampling=resolve_role_sampling(cfg, "summarize"),
-    )
+    return Compactor.from_config(cfg, provider=sum_provider, model=sum_model, sampling=sampling)
 
 
 def unloaded_text(unloaded: Unloaded) -> str:

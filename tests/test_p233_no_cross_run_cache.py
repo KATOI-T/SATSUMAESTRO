@@ -83,7 +83,6 @@ async def test_the_hook_passes_neither_cache_nor_probe_when_off(
         orchestrator=object(),  # type: ignore[arg-type]
         config=cfg,
         provider=object(),  # type: ignore[arg-type]
-        model="m",
         session=new_session(tmp_path, "m"),
         cwd=tmp_path,
         env={},

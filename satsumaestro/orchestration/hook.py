@@ -59,7 +59,6 @@ class DecompositionCoordinator:
         orchestrator: Orchestrator,
         config: RuntimeConfig,
         provider: Provider,
-        model: str,
         session: Session,
         cwd: Path,
         env: Mapping[str, str],
@@ -68,13 +67,13 @@ class DecompositionCoordinator:
         self._orchestrator = orchestrator
         self._config = config
         self._provider = provider
-        self._model = model
+        # モデルは持たず、分解のたびに session.model を読む（/model の後も今のモデルを追う）
         self._session = session
         self._cwd = cwd
         self._env = env
         self._provider_builder = provider_builder
         self._breaker = _CircuitBreaker(config.decomposition.circuit_breaker_losses)
-        self._capacity_value: int | None = None
+        self._capacity_values: dict[str, int] = {}  # モデルごとのセッション内キャッシュ
         self._record: DecompositionRecord | None = None
         self._counter = 0
 
@@ -140,10 +139,10 @@ class DecompositionCoordinator:
         return record
 
     def use_provider(self, provider: Provider, model: str) -> None:
-        """切り替えたプロバイダとモデルを使い、測った並列度と遮断の記録を捨てる。"""
+        """切り替えたプロバイダを使い、測った並列度と遮断の記録を捨てる。"""
+        # 送り先のモデルは session から読むので、引数のモデルは持たない
         self._provider = provider
-        self._model = model
-        self._capacity_value = None
+        self._capacity_values.clear()
         self._breaker = _CircuitBreaker(self._config.decomposition.circuit_breaker_losses)
 
     def _single(self, reason: str, *, capacity: int = 1, plan: TaskPlan | None = None) -> None:
@@ -153,10 +152,9 @@ class DecompositionCoordinator:
         )
 
     async def _decompose(self, user_text: str, *, max_subtasks: int) -> TaskPlan | None:
-        role_model = resolve_role_model(self._config, "decompose", default=self._model)
-        provider = (
-            self._provider if role_model == self._model else self._provider_builder(role_model)
-        )
+        current = self._session.model
+        role_model = resolve_role_model(self._config, "decompose", default=current)
+        provider = self._provider if role_model == current else self._provider_builder(role_model)
         decomposer = Decomposer(
             provider=provider,
             model=role_model,
@@ -166,11 +164,13 @@ class DecompositionCoordinator:
         return await decomposer.decompose(user_text, max_subtasks=max_subtasks)
 
     async def _capacity(self) -> int:
-        if self._capacity_value is not None:
-            return self._capacity_value
+        model = self._session.model
+        cached = self._capacity_values.get(model)
+        if cached is not None:
+            return cached
         dcfg = self._config.decomposition
-        base = model_endpoint(self._config, self._model, self._env) or ""
-        server = local_server_for(self._config, self._model, self._env)
+        base = model_endpoint(self._config, model, self._env) or ""
+        server = local_server_for(self._config, model, self._env)
         is_ollama = server is not None and server.kind == "ollama"
         slots = (
             await server.slots()
@@ -184,11 +184,11 @@ class DecompositionCoordinator:
             slots=slots,
             env=self._env,
             cache_path=(self._cwd / dcfg.capacity_cache_file) if calibrate else None,
-            cache_key=f"{base}+{self._model}",
+            cache_key=f"{base}+{model}",
             probe=(
                 lambda: probe_parallelism(
                     self._provider,
-                    self._model,
+                    model,
                     limit=self._config.orchestration.max_concurrency,
                 )
             )
@@ -197,8 +197,8 @@ class DecompositionCoordinator:
         )
         ceiling = self._config.orchestration.max_concurrency
         value = ceiling if provider_side is None else min(ceiling, provider_side)
-        self._capacity_value = max(1, value)
-        return self._capacity_value
+        self._capacity_values[model] = max(1, value)
+        return self._capacity_values[model]
 
     def _show_todos(self, validated: ValidatedPlan) -> None:
         """段ごとのサブタスクを可視化する（TODO は複数 in_progress を許容）。"""
