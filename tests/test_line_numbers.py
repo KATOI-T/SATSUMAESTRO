@@ -333,3 +333,25 @@ def test_the_prompter_card_reads_the_file(monkeypatch: pytest.MonkeyPatch, tmp_p
     prompter.decide_with_detail(call, PermissionMode.WORKSPACE_WRITE, None, detail)
     shown = console.export_text()
     assert "-     1 Alice" in shown and "+     1 Alicia" in shown
+
+
+async def test_write_file_reports_the_size_it_wrote(tool_ctx: ToolContext) -> None:
+    """成功の文は、渡された本文でなく書いた本文の大きさを答える。"""
+    res = await WriteFile().run(WriteFile.Input(path="x.txt", content="     1\tx\n"), tool_ctx)
+    assert res.output.startswith("wrote 2 bytes to x.txt")
+    assert (tool_ctx.workspace_root / "x.txt").read_text(encoding="utf-8") == "x\n"
+
+
+async def test_the_numbers_of_a_copy_of_blank_lines_are_removed(tool_ctx: ToolContext) -> None:
+    """空行だけのファイルの読み取りを写した本文も、番号を外して書く。"""
+    root = tool_ctx.workspace_root
+    (root / "blank.txt").write_text("\n\n", encoding="utf-8")
+    read = await ReadFile().run(ReadFile.Input(path="blank.txt"), tool_ctx)
+    assert read.output == "     1\t\n     2\t\n"
+    res = await WriteFile().run(WriteFile.Input(path="copy.txt", content=read.output), tool_ctx)
+    assert res.flags == [FLAG_LINE_NUMBERS] and res.output.startswith("wrote 2 bytes")
+    assert (root / "copy.txt").read_text(encoding="utf-8") == "\n\n"
+    # 外すと空になる old は、今までどおり写しと見ない（どこにでも一致してしまう）。
+    edit = await EditFile().run(EditFile.Input(path="blank.txt", old="     1\t", new="x"), tool_ctx)
+    assert edit.is_error and FLAG_LINE_NUMBERS not in edit.flags
+    assert (root / "blank.txt").read_text(encoding="utf-8") == "\n\n"

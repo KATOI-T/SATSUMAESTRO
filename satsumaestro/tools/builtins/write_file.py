@@ -81,5 +81,5 @@ class WriteFile(Tool):
         flags += related_flags
         replaced = overwrite_guard.replaced_note(before or "")
         return ToolResult(
-            output=f"wrote {len(inp.content)} bytes to {inp.path}{replaced}{note}", flags=flags
+            output=f"wrote {len(content)} bytes to {inp.path}{replaced}{note}", flags=flags
         )

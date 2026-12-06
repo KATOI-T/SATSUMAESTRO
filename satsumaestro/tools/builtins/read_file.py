@@ -37,6 +37,16 @@ def _slice(text: str, offset: int, limit: int) -> str:
     return "".join(lines[start:end])
 
 
+def _utf8_len(text: str) -> int:
+    """UTF-8 にしたときのバイト数（上限はバイトで数える）。"""
+    return len(text.encode("utf-8"))
+
+
+def _utf8_head(line: str) -> str:
+    """``_BYTE_CAP`` に収まる先頭。切れ目が字の途中なら、その字は落とす。"""
+    return line.encode("utf-8")[:_BYTE_CAP].decode("utf-8", errors="ignore")
+
+
 def _read_range(path: Path, offset: int, limit: int) -> tuple[list[str], int, bool, bool]:
     """範囲の行・読み進めた行数・末尾まで数えたか・``_BYTE_CAP`` で切ったか。"""
     start = max(offset - 1, 0)
@@ -51,14 +61,14 @@ def _read_range(path: Path, offset: int, limit: int) -> tuple[list[str], int, bo
                 if i < start:
                     continue
                 if limit > 0 and len(out) >= limit:
-                    rest += len(line)
+                    rest += _utf8_len(line)
                     if rest > _BYTE_CAP:
                         return out, seen, False, False
                     continue
-                size += len(line)
+                size += _utf8_len(line)
                 if size > _BYTE_CAP:
                     if not out:  # 1 行目から上限を超える行は、頭だけ見せる
-                        out.append(line[:_BYTE_CAP])
+                        out.append(_utf8_head(line))
                     return out, seen, False, True
                 out.append(line)
         except UnicodeDecodeError:
@@ -127,7 +137,7 @@ def _read_file_shape(m: re.Match[str]) -> bool:
     return m.group(1) + m.group(2) == f"{int(m.group(2)):>6}"
 
 
-def _strip_copied(text: str, *, exact: bool) -> tuple[str, int, int] | None:
+def _strip_copied(text: str, *, exact: bool, blank: bool = False) -> tuple[str, int, int] | None:
     """番号を外した本文と、最初・最後の番号。行番号の写しに見えなければ ``None``。"""
     body = text.rstrip("\n")
     end = text[len(body) :]  # 末尾の改行（空行）は番号が無くてもそのまま残す
@@ -148,17 +158,18 @@ def _strip_copied(text: str, *, exact: bool) -> tuple[str, int, int] | None:
             return None
         tabbed = tabbed or bool(m.group(3))
         kept.append(line[m.end() :])
-    # 番号だけが並ぶ本文（数字の行のファイル）と、外すと空行しか残らない本文は写しと見ない。
-    if not tabbed or not any(line.strip() for line in kept):
+    # 番号だけが並ぶ本文（数字の行のファイル）は写しと見ない。外すと空行しか残らない本文も、
+    # ``blank`` でなければ写しと見ない（空の ``old`` がどこにでも一致するのを防ぐ）。
+    if not tabbed or (not blank and not any(line.strip() for line in kept)):
         return None
     return "\n".join(kept) + end, first, first + len(kept) - 1
 
 
-def strip_line_numbers(text: str, *, exact: bool) -> str | None:
+def strip_line_numbers(text: str, *, exact: bool, blank: bool = False) -> str | None:
     """read_file の行番号を写した本文から番号を外す。そう見えなければ ``None``。"""
     # すべての行が番号で始まり、番号が 1 ずつ続くときだけ外す。``exact`` なら番号の形も
     # read_file と同じ右詰め 6 桁に限る（タブ区切りで連番の列を持つデータを外さないため）。
-    found = _strip_copied(text, exact=exact)
+    found = _strip_copied(text, exact=exact, blank=blank)
     return found[0] if found is not None else None
 
 
@@ -231,7 +242,8 @@ def line_numbers_note(field: str) -> str:
 
 def unnumbered_content(content: str) -> tuple[str, str, list[str]]:
     """write_file・append_file の本文。番号ごと写していれば、外した本文・注記・印を返す。"""
-    stripped = strip_line_numbers(content, exact=True)
+    # 空行だけの結果（空行のファイルの読み取り）を写したときも番号を外す。
+    stripped = strip_line_numbers(content, exact=True, blank=True)
     if stripped is None:
         return content, "", []
     return stripped, line_numbers_note("content"), [FLAG_LINE_NUMBERS]

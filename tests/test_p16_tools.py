@@ -319,6 +319,29 @@ async def test_range_reads_stop_at_max_bytes(
     )
 
 
+async def test_the_range_cap_counts_bytes_not_characters(
+    tool_ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from satsumaestro.tools.builtins import read_file
+
+    monkeypatch.setattr(read_file, "_BYTE_CAP", 100)
+    root = tool_ctx.workspace_root
+    # 1 行 10 文字（UTF-8 で 31 バイト）。上限は文字数でなくバイト数で数える。
+    (root / "ja.txt").write_text("あいうえおかきくけこ\n" * 10, encoding="utf-8")
+    result = await ReadFile().run(ReadFile.Input(path="ja.txt", offset=2), tool_ctx)
+    assert "[read_file: showing lines 2-4; a read stops at 100 bytes." in result.output
+    # 範囲より後ろの行もバイトで数える（文字で数えると、行数を数え切ったと答えてしまう）。
+    result = await ReadFile().run(ReadFile.Input(path="ja.txt", offset=1, limit=1), tool_ctx)
+    assert result.output.endswith("[read_file: showing lines 1-1. To read on, use offset=2.]")
+    # 上限を超える 1 行は、字の途中で切らない。
+    (root / "long.txt").write_text("a\n" + "あ" * 200 + "\n", encoding="utf-8")
+    result = await ReadFile().run(ReadFile.Input(path="long.txt", offset=2), tool_ctx)
+    assert result.output == (
+        f"     2\t{'あ' * 33}\n"
+        "[read_file: line 2 is longer than 100 bytes; only its start is shown.]"
+    )
+
+
 async def test_a_range_read_ignores_bytes_it_does_not_show(tool_ctx: ToolContext) -> None:
     root = tool_ctx.workspace_root
     (root / "mixed.c").write_bytes(b"".join(b"int x%d;\n" % i for i in range(2999)) + b"caf\xe9\n")

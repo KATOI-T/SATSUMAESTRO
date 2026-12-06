@@ -41,10 +41,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   same arguments and are stopped the same way as before.
 - Every line of a `read_file` result starts with its line number and a tab, and a result that does
   not reach the end of the file ends with a line such as
-  `[read_file: showing lines 1-500 of 2000. To read on, use offset=501.]`. A whole-file read stops
-  after 2,000,000 bytes of text and ends with the same kind of line, saying where it stopped. The
-  tool description now asks for the whole file in one call and points to `grep_search` for finding
-  the place to look.
+  `[read_file: showing lines 1-500 of 2000. To read on, use offset=501.]`. A read stops after
+  2,000,000 bytes of text, a whole file and a range alike, and ends with the same kind of line,
+  saying where it stopped. The tool description now asks for the whole file in one call and points
+  to `grep_search` for finding the place to look.
   ([#103](https://github.com/KATOI-T/SATSUMAESTRO/issues/103))
 - `grep_search` with `output_mode: "files_with_matches"` prints one line per file with its first
   match as `path:line:text`, cut at 200 characters, instead of the path alone. Lines are counted the
