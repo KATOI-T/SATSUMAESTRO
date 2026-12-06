@@ -1819,6 +1819,7 @@ def _render_eval_report(report: EvalReport) -> None:
             f"no_change={r.no_change_reports}" if r.no_change_reports else "",
             f"name_fix={r.tool_name_fixes}" if r.tool_name_fixes else "",
             f"autoload={r.deferred_autoloads}" if r.deferred_autoloads else "",
+            f"arg_reread={r.tool_arg_rereads}" if r.tool_arg_rereads else "",
             f"plan_nudge={r.plan_exit_nudges}" if r.plan_exit_nudges else "",
             f"steps={r.plan_steps_run}" if r.plan_steps_run else "",
             f"budget={r.plan_budget_lines}" if r.plan_budget_lines else "",
