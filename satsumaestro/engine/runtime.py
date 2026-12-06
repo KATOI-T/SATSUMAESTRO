@@ -225,6 +225,7 @@ from satsumaestro.tools.builtins.plan_mode import (
     PLAN_EXIT_REVISE,
     PLAN_EXIT_STEP_DONE_PREFIX,
 )
+from satsumaestro.tools.builtins.read_file import FLAG_LINE_NUMBERS
 from satsumaestro.tools.lsp.servers import language_for_path, resolve_server_command
 from satsumaestro.tools.read_ledger import ReadLedger
 from satsumaestro.tools.registry import ToolRegistry
@@ -327,6 +328,7 @@ class _TurnCounters:
     syntax_warnings: int = 0
     edit_mismatches: int = 0
     edit_reindents: int = 0
+    line_numbers_removed: int = 0
     edit_stale_notes: int = 0
     related_code_notes: int = 0
     overwrite_rejects: int = 0
@@ -1132,6 +1134,7 @@ class ConversationRuntime:
                 syntax_warnings=counters.syntax_warnings,
                 edit_mismatches=counters.edit_mismatches,
                 edit_reindents=counters.edit_reindents,
+                line_numbers_removed=counters.line_numbers_removed,
                 edit_stale_notes=counters.edit_stale_notes,
                 related_code_notes=counters.related_code_notes,
                 overwrite_rejects=counters.overwrite_rejects,
@@ -2945,6 +2948,8 @@ class ConversationRuntime:
                     counters.edit_mismatches += 1
                 if edit_match.FLAG_REINDENT in res.flags:
                     counters.edit_reindents += 1
+                if FLAG_LINE_NUMBERS in res.flags:
+                    counters.line_numbers_removed += 1
                 if read_ledger.FLAG_STALE in res.flags:
                     counters.edit_stale_notes += 1
                 if related_code.FLAG_RELATED in res.flags:

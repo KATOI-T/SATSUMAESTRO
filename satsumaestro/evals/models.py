@@ -95,6 +95,7 @@ class TaskResult(BaseModel):
     syntax_warnings: int = 0
     edit_mismatches: int = 0
     edit_reindents: int = 0
+    line_numbers_removed: int = 0
     edit_stale_notes: int = 0
     related_code_notes: int = 0
     overwrite_rejects: int = 0

@@ -2,7 +2,22 @@
 
 from __future__ import annotations
 
-from satsumaestro.tools import edit_match
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+from satsumaestro.cli.render import action_preview, change_preview
+from satsumaestro.config.models import HookConfig, RuntimeConfig
+from satsumaestro.engine.events import MessageStop, TextDelta, ToolUse
+from satsumaestro.engine.runtime import ConversationRuntime
+from satsumaestro.evals.models import TaskResult
+from satsumaestro.hooks.runner import HookRunner
+from satsumaestro.prompt.builder import SystemPromptBuilder
+from satsumaestro.security.enforcer import PermissionMode
+from satsumaestro.security.policy import default_policy
+from satsumaestro.session.store import JSONLSessionStore, new_session
+from satsumaestro.tools import default_registry, edit_match
 from satsumaestro.tools.base import ToolContext
 from satsumaestro.tools.builtins.append_file import AppendFile
 from satsumaestro.tools.builtins.edit_file import EditFile
@@ -14,6 +29,9 @@ from satsumaestro.tools.builtins.read_file import (
     strip_line_numbers,
 )
 from satsumaestro.tools.builtins.write_file import WriteFile
+from tests.fixtures.mock_provider import SequencedMockProvider
+
+_SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "eval_ab_summary.py"
 
 SOURCE = "def total(xs):\n    s = 0\n    for x in xs:\n        s += x\n    return s\n"
 
@@ -184,3 +202,75 @@ async def test_grep_numbers_lines_like_read_file(tool_ctx: ToolContext) -> None:
     content = await GrepSearch().run(GrepSearch.Input(pattern="needle"), tool_ctx)
     assert files.output == "ff.py:6:needle2 = 4"
     assert content.output.splitlines() == ["ff.py:4:needle = 3", "ff.py:6:needle2 = 4"]
+
+
+async def test_the_runtime_counts_removed_line_numbers(tmp_path: Path) -> None:
+    (tmp_path / "t.py").write_text(SOURCE, encoding="utf-8")
+    edit = ToolUse(
+        id="e1",
+        name="edit_file",
+        input={"path": "t.py", "old": "     2\t    s = 0", "new": "     2\t    s = 1"},
+    )
+    rt = ConversationRuntime(
+        session=new_session(tmp_path, "mock-model"),
+        provider=SequencedMockProvider(  # type: ignore[arg-type]
+            [[edit, MessageStop()], [TextDelta(text="done"), MessageStop()]]
+        ),
+        tools=default_registry(),
+        policy=default_policy(PermissionMode.WORKSPACE_WRITE),
+        prompt_builder=SystemPromptBuilder(),
+        store=JSONLSessionStore(),
+        hooks=HookRunner(HookConfig(), tmp_path),
+        config=RuntimeConfig(),
+    )
+    summary = await rt.run_turn("t.py の s の初期値を 1 にして")
+    assert (summary.line_numbers_removed, summary.edit_mismatches) == (1, 0)
+    assert "    s = 1\n" in (tmp_path / "t.py").read_text(encoding="utf-8")
+    # 旧レポート（キー無し）は 0。
+    assert TaskResult.model_validate({"task_id": "t", "passed": True}).line_numbers_removed == 0
+
+
+def _plain(renderable: object) -> str:
+    from rich.console import Console
+
+    console = Console(width=120, record=True, color_system=None)
+    console.print(renderable)
+    return console.export_text()
+
+
+def test_previews_show_the_change_without_the_copied_numbers(tmp_path: Path) -> None:
+    (tmp_path / "src.py").write_text("a = 1\nb = 2\nc = 3\n", encoding="utf-8")
+    numbered = number_lines(["a = 1\n", "b = 20\n", "c = 3\n"], 1)
+    write = ToolUse(id="w", name="write_file", input={"path": "src.py", "content": numbered})
+    out = _plain(change_preview(write, tmp_path))
+    assert "2 -b = 2" in out and "2 +b = 20" in out
+    assert "-a = 1" not in out  # 変わらない行は消した側に出ない（番号付きなら全行が変わる）
+    edit = ToolUse(
+        id="e",
+        name="edit_file",
+        input={"path": "src.py", "old": "     2\tb = 2", "new": "     2\tb = 3"},
+    )
+    out = _plain(change_preview(edit, tmp_path))
+    assert "2 -b = 2" in out and "2 +b = 3" in out
+    # 権限カードも、外した本文で数えて見せる（1 行の書き換え・番号は出さない）。
+    assert "+1 -1" in _plain(action_preview(edit, "workspace-write"))
+    detailed = _plain(action_preview(edit, "workspace-write", True))
+    assert "-b = 2" in detailed and "2\tb = 2" not in detailed
+    card = _plain(action_preview(write, "workspace-write"))
+    assert "19 bytes" in card  # 番号を残すと 40 バイト
+
+
+def test_ab_summary_shows_removed_line_numbers(tmp_path: Path) -> None:
+    before = tmp_path / "b.json"
+    before.write_text(json.dumps({"results": [{"task_id": "t0", "passed": True}]}), "utf-8")
+    after = tmp_path / "a.json"
+    rows = [{"task_id": "t0", "passed": True, "line_numbers_removed": 2}]
+    after.write_text(json.dumps({"agent": "satsuma", "results": rows}), encoding="utf-8")
+    out = subprocess.run(
+        [sys.executable, str(_SCRIPT), "--title", "ln", "--before", str(before)]
+        + ["--after", str(after)],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert "| 本文から read_file の行番号を外した | 0.0 | 2.0 | +2.0 |" in out

@@ -68,6 +68,7 @@ class AgentAnswer(BaseModel):
     syntax_warnings: int = 0
     edit_mismatches: int = 0
     edit_reindents: int = 0
+    line_numbers_removed: int = 0
     edit_stale_notes: int = 0
     related_code_notes: int = 0
     overwrite_rejects: int = 0
@@ -146,6 +147,7 @@ def _answer_from(
         syntax_warnings=summary.syntax_warnings,
         edit_mismatches=summary.edit_mismatches,
         edit_reindents=summary.edit_reindents,
+        line_numbers_removed=summary.line_numbers_removed,
         edit_stale_notes=summary.edit_stale_notes,
         related_code_notes=summary.related_code_notes,
         overwrite_rejects=summary.overwrite_rejects,

@@ -61,6 +61,7 @@ from satsumaestro.session.redact import (
     secret_values,
 )
 from satsumaestro.tools import edit_match
+from satsumaestro.tools.builtins import read_file
 from satsumaestro.util.partial_json import partial_json_string
 
 _TOOL_RESULT_LIMIT = 2000
@@ -1427,6 +1428,14 @@ def change_preview(
     if call.name == "edit_file":
         old, new = str(inp.get("old", "")), str(inp.get("new", ""))
         current = _read_current(cwd, path)
+        # read_file の行番号ごと写した old は、ツールと同じく番号を外した編集を出す。
+        unnumbered = (
+            read_file.unnumbered_edit(current, old, new)
+            if isinstance(current, str) and old and old not in current
+            else None
+        )
+        if unnumbered is not None and unnumbered[0] != unnumbered[1]:
+            old, new = unnumbered
         if isinstance(current, str) and old and old in current:
             after = (
                 current.replace(old, new)
@@ -1443,7 +1452,7 @@ def change_preview(
     if call.name == "delete_path":
         return _delete_preview(path, cwd)
     if call.name == "write_file":
-        content = str(inp.get("content", ""))
+        content = read_file.unnumbered_content(str(inp.get("content", "")))[0]
         current = _read_current(cwd, path)
         if current is _MISSING:
             return new_file_view(content, path, max_rows=_NEW_FILE_PREVIEW_LINES, split=split)
@@ -1451,7 +1460,7 @@ def change_preview(
             return diff_view(current, content, path, max_rows=_DIFF_PREVIEW_LINES, split=split)
         return _write_preview(shown_path, content, False, split)
     if call.name == "append_file":
-        content = str(inp.get("content", ""))
+        content = read_file.unnumbered_content(str(inp.get("content", "")))[0]
         current = _read_current(cwd, path)
         if current is _MISSING:
             return new_file_view(content, path, max_rows=_NEW_FILE_PREVIEW_LINES, split=split)
@@ -1560,6 +1569,8 @@ def _preview_body(
             str(raw.get("old", "")),
             str(raw.get("new", "")),
         )
+        # 行番号ごと写した old・new は、ツールと同じく番号を外した形で見せる。
+        old, new = read_file.unnumbered_pair(old, new) or (old, new)
         if detailed:
             return _diff_preview(path, old, new, True, split)
         add, rm = _diff_stats(old, new)
@@ -1573,7 +1584,8 @@ def _preview_body(
             ),
         )
     if call.name in ("write_file", "append_file"):
-        path, content = str(inp.get("path", "")), str(raw.get("content", ""))
+        path = str(inp.get("path", ""))
+        content = read_file.unnumbered_content(str(raw.get("content", "")))[0]
         if detailed:
             return _write_preview(path, content, True, split)
         append = call.name == "append_file"
