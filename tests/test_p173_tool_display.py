@@ -160,7 +160,7 @@ def test_search_notes() -> None:
     content = "a.py:3:x = 1\na.py-4-y\n--\nb.py:9:x()"
     assert result_note(grep, _result(grep, content)) == "2 件"
     files = _call("grep_search", pattern="x", output_mode="files_with_matches")
-    assert result_note(files, _result(files, "a.py\nb.py")) == "2 ファイル"
+    assert result_note(files, _result(files, "a.py:3:x\nb.py:1:x")) == "2 ファイル"
     count = _call("grep_search", pattern="x", output_mode="count")
     assert result_note(count, _result(count, "a.py:3\nb.py:4")) == "7 件"
     read = _call("read_file", path="a.py")

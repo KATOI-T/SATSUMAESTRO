@@ -6,6 +6,7 @@ from satsumaestro.tools import edit_match
 from satsumaestro.tools.base import ToolContext
 from satsumaestro.tools.builtins.append_file import AppendFile
 from satsumaestro.tools.builtins.edit_file import EditFile
+from satsumaestro.tools.builtins.grep_search import GrepSearch
 from satsumaestro.tools.builtins.read_file import (
     FLAG_LINE_NUMBERS,
     ReadFile,
@@ -171,3 +172,15 @@ async def test_tab_separated_data_is_written_as_given(tool_ctx: ToolContext) -> 
     res = await WriteFile().run(WriteFile.Input(path="n.txt", content=digits), tool_ctx)
     assert not res.is_error
     assert (tool_ctx.workspace_root / "n.txt").read_text(encoding="utf-8") == digits
+
+
+async def test_grep_numbers_lines_like_read_file(tool_ctx: ToolContext) -> None:
+    (tool_ctx.workspace_root / "ff.py").write_text(
+        "a = 1\n\x0c\nb = 2\nneedle = 3\nx\u2028y\nneedle2 = 4\n", encoding="utf-8"
+    )
+    files = await GrepSearch().run(
+        GrepSearch.Input(pattern="needle2", output_mode="files_with_matches"), tool_ctx
+    )
+    content = await GrepSearch().run(GrepSearch.Input(pattern="needle"), tool_ctx)
+    assert files.output == "ff.py:6:needle2 = 4"
+    assert content.output.splitlines() == ["ff.py:4:needle = 3", "ff.py:6:needle2 = 4"]

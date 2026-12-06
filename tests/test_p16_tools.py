@@ -64,7 +64,8 @@ async def test_grep_output_modes(tool_ctx: ToolContext) -> None:
     files = await GrepSearch().run(
         GrepSearch.Input(pattern="foo", output_mode="files_with_matches"), tool_ctx
     )
-    assert files.output.splitlines() == ["a.txt", "b.txt"]
+    # 1 ファイル 1 行で、最初にマッチした行を content と同じ書式で添える。
+    assert files.output.splitlines() == ["a.txt:2:foo", "b.txt:1:foo"]
 
     count = await GrepSearch().run(GrepSearch.Input(pattern="foo", output_mode="count"), tool_ctx)
     assert count.output.splitlines() == ["a.txt:2", "b.txt:1"]
@@ -78,11 +79,25 @@ async def test_grep_multiline_and_ignore_case(tool_ctx: ToolContext) -> None:
         GrepSearch.Input(pattern=r"foo\(.*?\):", multiline=True), tool_ctx
     )
     assert multiline.output.splitlines() == ["m.txt:1:def foo(", "m.txt:2:    x", "m.txt:3:):"]
+    files = await GrepSearch().run(
+        GrepSearch.Input(pattern=r"x\n\):", multiline=True, output_mode="files_with_matches"),
+        tool_ctx,
+    )
+    assert files.output == "m.txt:2:    x"  # マッチが始まる行
 
     strict = await GrepSearch().run(GrepSearch.Input(pattern="pass"), tool_ctx)
     assert strict.output == ""
     loose = await GrepSearch().run(GrepSearch.Input(pattern="pass", ignore_case=True), tool_ctx)
     assert loose.output.splitlines() == ["m.txt:4:PASS"]
+
+
+async def test_grep_files_with_matches_clips_a_long_first_line(tool_ctx: ToolContext) -> None:
+    # 縮小した JS のような長い行でも、1 ファイル 1 行の一覧が膨らまない。
+    (tool_ctx.workspace_root / "app.min.js").write_text("x" * 5_000 + "needle\n", encoding="utf-8")
+    files = await GrepSearch().run(
+        GrepSearch.Input(pattern="needle", output_mode="files_with_matches"), tool_ctx
+    )
+    assert files.output == "app.min.js:1:" + "x" * 200 + "…"
 
 
 async def test_grep_truncation(tool_ctx: ToolContext) -> None:

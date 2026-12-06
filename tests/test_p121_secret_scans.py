@@ -53,7 +53,10 @@ async def test_grep_without_secrets_has_no_note(tool_ctx: ToolContext) -> None:
 async def test_grep_other_modes_skip_too(tool_ctx: ToolContext) -> None:
     _tree(tool_ctx.workspace_root)
     files = await _grep(tool_ctx, pattern="API_TOKEN", output_mode="files_with_matches")
-    assert files.splitlines()[:2] == ["app.py", "src/util.py"]
+    assert files.splitlines()[:2] == [
+        "app.py:1:token = read('API_TOKEN')",
+        "src/util.py:1:API_TOKEN_NAME = 'x'",
+    ]
     count = await _grep(tool_ctx, pattern="API_TOKEN", output_mode="count")
     assert ".env" not in count.splitlines()[0] and count.endswith("config/.env.local)")
 

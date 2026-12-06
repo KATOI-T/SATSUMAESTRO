@@ -18,6 +18,8 @@ from satsumaestro.tools.schema import model_tool_schema
 from satsumaestro.util.errors import ToolError
 
 _MAX_HITS = 1000
+# files_with_matches に載せる行の長さ（縮小した JS などの長い行を切る）。
+_FIRST_MATCH_CHARS = 200
 _SHOWN_SKIPS = 5
 
 
@@ -26,6 +28,32 @@ def _skipped_note(paths: list[str]) -> str:
     shown = ", ".join(paths[:_SHOWN_SKIPS]) + (", …" if len(paths) > _SHOWN_SKIPS else "")
     noun = "file" if len(paths) == 1 else "files"
     return f"(skipped {len(paths)} secret {noun}: {shown})"
+
+
+def _split_lines(text: str) -> list[str]:
+    """``\\n`` だけで行に分ける（``splitlines`` は ``\\f`` でも分け、read_file とずれる）。"""
+    lines = text.split("\n")
+    if lines[-1] == "":
+        lines.pop()
+    return lines
+
+
+def _first_match(text: str, regex: re.Pattern[str], multiline: bool) -> tuple[int, str] | None:
+    """最初にマッチした行の番号（1 始まり）とその行（長い行は切る）。無ければ ``None``。"""
+    lines = _split_lines(text)
+    if multiline:
+        m = regex.search(text)
+        if m is None:
+            return None
+        ln = text.count("\n", 0, m.start()) + 1
+    else:
+        ln = next((i for i, line in enumerate(lines, start=1) if regex.search(line)), 0)
+        if not ln:
+            return None
+    line = lines[ln - 1] if ln <= len(lines) else ""
+    if len(line) > _FIRST_MATCH_CHARS:
+        line = line[:_FIRST_MATCH_CHARS] + "…"
+    return ln, line
 
 
 def _match_lines(
@@ -70,7 +98,8 @@ class GrepSearch(Tool):
         output_mode: Literal["content", "files_with_matches", "count"] = Field(
             default="content",
             description='"content" (default) prints path:line:text for each match, '
-            '"files_with_matches" prints only the matching file paths, '
+            '"files_with_matches" prints one line per matching file with its first match '
+            "(path:line:text), "
             '"count" prints path:match-count per file.',
         )
         context_before: int = Field(
@@ -98,8 +127,9 @@ class GrepSearch(Tool):
             "Search file contents for a Python regular expression within the workspace. "
             'output_mode "content" (default) prints matches as path:line:text; context lines '
             "requested via context_before/context_after are printed as path-line-text with "
-            '"--" between blocks. "files_with_matches" lists only file paths and "count" '
-            "prints per-file match counts. Output is truncated after 1000 matches "
+            '"--" between blocks. "files_with_matches" prints one line per file with its first '
+            'match as path:line:text, and "count" prints per-file match counts. Output is '
+            "truncated after 1000 matches "
             '(1000 files for "files_with_matches"). '
             "Use include to restrict which files are searched."
         ),
@@ -172,19 +202,16 @@ class GrepSearch(Tool):
                 except (UnicodeDecodeError, OSError):
                     continue
                 if inp.output_mode == "files_with_matches":
-                    if inp.multiline:
-                        found = regex.search(text) is not None
-                    else:
-                        found = any(regex.search(line) for line in text.splitlines())
-                    if not found:
+                    first = _first_match(text, regex, inp.multiline)  # 初回マッチで止める
+                    if first is None:
                         continue
-                    results.append(display(rel))
+                    results.append(f"{display(rel)}:{first[0]}:{first[1]}")
                     hits += 1
                     if hits >= _MAX_HITS:
                         results.append(f"... (truncated at {_MAX_HITS} files)")
                         return results
                     continue
-                lines = text.splitlines()
+                lines = _split_lines(text)
                 linenos, count = _match_lines(text, lines, regex, inp.multiline)
                 if not linenos:
                     continue
