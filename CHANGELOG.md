@@ -36,6 +36,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- An `isolate_network` of `false` in a bash call no longer lifts the network isolation turned on
+  with `sandbox.isolate_network: true`. A value in a call can only tighten the isolation: with the
+  setting on, every command runs with the proxy variables pointed at a dead end, whatever the call
+  asks for; with the setting off, a call asking for `true` still turns it on for that command.
+  Before, the model could clear the setting the user had turned on with one tool argument.
+  `filesystem_mode` and `allowed_mounts` are unchanged: they pass diagnostic variables to the child
+  process and do not restrict anything by themselves.
+  ([#99](https://github.com/KATOI-T/SATSUMAESTRO/issues/99))
 - `edit_file`, `write_file`, `append_file`, `notebook_edit` and language-server formatting no longer
   replace a file that is not writable, and tell the model to tell the user instead of changing its
   permissions. Before, the file was replaced anyway, because it is written as a new file that is
