@@ -118,6 +118,7 @@ class FindExpression:
         self._min = _depth_option(self._tokens, "-mindepth") or 0
         # -delete と -depth は深い方から見るので -prune が効かない
         self._prunes = not depth and not any(t in ("-delete", "-depth", "-d") for t in tokens)
+        self._exact = True
         self._tree: _Node | None
         if not self._tokens:
             self._tree = ("test", "-print", [])
@@ -133,10 +134,14 @@ class FindExpression:
         """ファイルを変える動作を含むか（読めない式は含むとみなす）。"""
         return self._tree is None or self._has_action(self._tree)
 
-    def first_changed(self, written: str, root: Path, start: Path) -> Path | None:
+    def first_changed(
+        self, written: str, root: Path, start: Path, *, exact: bool = True
+    ) -> Path | None:
         """起点 ``root``（書いた形 ``written``）の下の ``start`` とその中で、変更が届き得る物。"""
+        # exact を外すと、find が出すパスの頭が分からないので、パスの条件は決まらないとみなす
         if self._tree is None:
             return start
+        self._exact = exact
         entry = FindEntry(str(root), written, 0)
         for k, part in enumerate(start.relative_to(root).parts):
             reach = self._reach(entry)
@@ -237,6 +242,8 @@ class FindExpression:
         self, name: str, args: list[str], entry: FindEntry, sure: bool, visit: _Visit
     ) -> bool | None:
         if name in _PATH_TESTS:
+            if not self._exact:
+                return None
             fold = _PATH_TESTS[name]
             if visit.below:
                 return _matches_below(entry.shown, args[0], fold=fold)

@@ -20,7 +20,7 @@ from rich.table import Table
 from rich.text import Text
 
 from satsumaestro.__about__ import __version__
-from satsumaestro.cli import language_gate
+from satsumaestro.cli import language_gate, startup
 from satsumaestro.cli.banner import print_banner
 from satsumaestro.cli.errors_ui import account_turn_failure, rejected_key_text
 from satsumaestro.cli.line_input import ask_line
@@ -470,6 +470,9 @@ async def _assemble_runtime(
             parsed.policy, _memory_layers(cwd, cfg.permission.memory_file, project=trusted)
         )
         hooks = HookRunner(cfg.hooks, cwd, sandbox=cfg.sandbox)
+        hooks_warning = startup.hooks_warning(cfg.hooks)
+        if hooks_warning is not None:
+            _err_console.print(Text(hooks_warning, style="yellow"))
         lsp_registry = (
             LanguageServers(cwd, cfg.lsp, sandbox=cfg.sandbox) if cfg.lsp.enabled else None
         )
@@ -2173,6 +2176,8 @@ def _doctor(cwd: Path, *, probe: bool = False, trust: bool = False) -> None:
     )
     kind = choose_provider_kind(model, ENVIRON, cfg.provider.base_url, choice=cfg.provider.kind)
     table.add_row("provider", "ok", _provider_label(cfg, model, ENVIRON))
+    table.add_row("shell", *startup.shell_row())
+    table.add_row("hooks", *startup.hooks_row(cfg.hooks))
     table.add_row("api key", *_key_status(cfg, model, ENVIRON, probe=probe))
 
     default_mode = PermissionMode(cfg.permission.default_mode)
@@ -2807,9 +2812,8 @@ def _on_terminal() -> bool:
 
 def main() -> None:
     """``[project.scripts] satsumaestro`` のエントリポイント。"""
-    if sys.platform == "win32":
-        _err_console.print(ui("cli.app.windows_is_not_supported"), markup=False)
-        raise SystemExit(1)
+    # 引数の解釈より先に（--help と引数の誤りの案内はルートの callback より前に出る）
+    startup.prepare_streams()
     app(args=default_to_repl(sys.argv[1:], interactive=_on_terminal()))
 
 

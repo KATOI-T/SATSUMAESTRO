@@ -139,6 +139,7 @@ def test_workdir_has_no_answer_and_is_its_own_git_repo(exercise: Path, tmp_path:
     assert Path(top.stdout.strip()).resolve() == workdir.resolve()
 
 
+@pytest.mark.posix_only  # 採点は scripts の run_group（プロセスグループ）で回す
 def test_tests_are_restored_before_grading(exercise: Path, tmp_path: Path) -> None:
     ex = pg.load_exercise("python/two-fer")
     workdir = tmp_path / "w"
@@ -151,6 +152,7 @@ def test_tests_are_restored_before_grading(exercise: Path, tmp_path: Path) -> No
     assert str(workdir) not in output
 
 
+@pytest.mark.posix_only  # true は Windows に無い（run_group もプロセスグループを使う）
 def test_javascript_skipped_tests_are_turned_on(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -170,6 +172,7 @@ def test_cleanup_drops_timings_and_the_workdir_path(tmp_path: Path) -> None:
     assert pg.cleanup_test_output(text, tmp_path) == f"{tmp_path.name}/x.py failed \n"
 
 
+@pytest.mark.posix_only  # 採点は scripts の run_group（プロセスグループ）で回す
 @pytest.mark.parametrize(("mode", "passed"), [("reference", True), ("empty", False)])
 def test_dry_runs_grade_the_answer_and_the_untouched_exercise(
     exercise: Path, tmp_path: Path, mode: str, passed: bool
@@ -179,6 +182,7 @@ def test_dry_runs_grade_the_answer_and_the_untouched_exercise(
     assert result.passed is passed and len(attempts) == 1
 
 
+@pytest.mark.posix_only  # 採点は scripts の run_group（プロセスグループ）で回す
 def test_second_try_continues_the_session_with_the_test_output(
     exercise: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

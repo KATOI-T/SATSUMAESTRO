@@ -162,6 +162,7 @@ class _Prompt:
             for line in history:
                 self.box._history.append_string(line)
             self.buffer = self.box._buffer
+            self.app = self.box.app
             self.answer = asyncio.create_task(self.box.prompt_async())
             return
         past = InMemoryHistory()
@@ -171,7 +172,12 @@ class _Prompt:
             _runtime(), bindings, input=self.pipe, output=DummyOutput(), history=past
         )
         self.buffer = session.default_buffer
+        self.app = session.app
         self.answer = asyncio.create_task(session.prompt_async(set_exception_handler=False))
+
+    async def drawn(self) -> None:
+        """最初の描画を待つ（履歴はそこで読む。Windows は、その前に届いたキーを先に処理する）。"""
+        await _until(lambda: self.app.render_counter > 0)
 
     async def type(self, text: str, *, then: Callable[[], object] | None = None) -> None:
         self.pipe.send_text(text)
@@ -222,6 +228,7 @@ async def test_escape_closes_and_backspace_reopens(models: None, kind: str) -> N
 
 async def test_history_is_not_taken_over_by_the_list(models: None, kind: str) -> None:
     prompt = _Prompt(kind, history=("older", "/model gpt-oss:20b"))
+    await prompt.drawn()
     await prompt.type("\x1b[A", then=lambda: prompt.buffer.text == "/model gpt-oss:20b")
     await asyncio.sleep(0.1)
     assert prompt.buffer.complete_state is None

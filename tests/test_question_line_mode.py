@@ -5,7 +5,6 @@ from __future__ import annotations
 import io
 import os
 import sys
-import termios
 from collections.abc import Iterator
 from typing import Any
 
@@ -13,7 +12,12 @@ import pytest
 
 from satsumaestro.cli.line_input import ask_line
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="termios が無い")
+try:
+    import termios
+except ImportError:  # Windows には無い
+    pass
+
+pytestmark = pytest.mark.posix_only  # 端末の行のモード（termios）を見る
 
 _IFLAG, _LFLAG = 0, 3
 

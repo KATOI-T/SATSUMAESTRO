@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 import argparse
-import fcntl
 import json
 import os
-import pty
 import re
 import select
 import shutil
@@ -14,7 +12,6 @@ import signal
 import struct
 import sys
 import tempfile
-import termios
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -24,6 +21,14 @@ from typing import Any
 from satsumaestro.security.trust import TRUST_FILE, TrustStore, trust_root
 from tests.smoke.fake_ollama import FAKE_MODEL, SCRIPTS_DIR, FakeOllama
 from tests.smoke.transcript import Report, Transcript, check, turn_ends
+
+# pty で REPL を動かすので POSIX だけ。Windows（モジュールが無い）でも pytest の収集は通す。
+try:
+    import fcntl
+    import pty
+    import termios
+except ImportError:
+    pass
 
 REQUEST = "三つのファイル a.txt、b.txt、c.txt をそれぞれ 1 行で作成して"
 DELETE_REQUEST = "作成したファイルを削除してください"

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -203,7 +204,9 @@ async def test_hook_path_is_shared(tmp_path: Path) -> None:
     try:
         reg = default_registry()
         register_mcp_tools(reg, mgr)
-        hooks = HookRunner(HookConfig(pre_tool_use=[f"{sys.executable} {hook}"]), tmp_path)
+        hooks = HookRunner(
+            HookConfig(pre_tool_use=[shlex.join([sys.executable, str(hook)])]), tmp_path
+        )
         provider = SequencedMockProvider(
             [
                 [ToolUse(id="m1", name="mcp__mock__echo", input={"text": "x"}), MessageStop()],
@@ -245,6 +248,7 @@ def _mock_pids() -> set[str]:
     return {p for p in r.stdout.split() if p}
 
 
+@pytest.mark.posix_only  # 子のプロセスを pgrep で数える
 async def test_aclose_no_leak() -> None:
     baseline = _mock_pids()
     mgr = await _start()
@@ -258,6 +262,7 @@ async def test_aclose_no_leak() -> None:
     assert not (_mock_pids() & spawned), "aclose 後に子プロセスが残っている"
 
 
+@pytest.mark.posix_only  # 子のプロセスを pgrep で数える
 async def test_build_runtime_closes_mcp_when_construction_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

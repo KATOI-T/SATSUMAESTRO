@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import os
 import shutil
+import sys
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
 from pathlib import Path
 
 import pytest
@@ -26,6 +27,44 @@ def pytest_configure(config: pytest.Config) -> None:
     home = tempfile.mkdtemp(prefix="satsuma-config-home-")
     setattr(config, _SESSION_CONFIG_HOME, home)
     os.environ["SATSUMA_CONFIG_HOME"] = home
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """``posix_only`` の印のテストを、Windows では飛ばす。"""
+    if sys.platform != "win32":
+        return
+    skip = pytest.mark.skip(reason="POSIX only")
+    for item in items:
+        if "posix_only" in item.keywords:
+            item.add_marker(skip)
+
+
+# Windows で symlink を作る特権が無いときの WinError（ERROR_PRIVILEGE_NOT_HELD）
+_NO_SYMLINK_PRIVILEGE = 1314
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_makereport(
+    item: pytest.Item, call: pytest.CallInfo[None]
+) -> Generator[None, pytest.TestReport, pytest.TestReport]:
+    """Windows で symlink を作れずに落ちた試験を、飛ばしたことにする。"""
+    # 開発者モードか管理者なら回る。os.symlink の差し替えは pytest の一時ディレクトリにも効くので、
+    # 結果の側で見る
+    report = yield
+    error = call.excinfo.value if call.excinfo is not None else None
+    if (
+        sys.platform == "win32"
+        and report.failed
+        and isinstance(error, OSError)
+        and getattr(error, "winerror", None) == _NO_SYMLINK_PRIVILEGE
+    ):
+        report.outcome = "skipped"
+        report.longrepr = (
+            str(item.path),
+            item.location[1] or 0,
+            "Skipped: creating a symlink needs Developer Mode or admin rights on Windows",
+        )
+    return report
 
 
 def pytest_unconfigure(config: pytest.Config) -> None:

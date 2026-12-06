@@ -37,7 +37,7 @@ from satsumaestro.orchestration.worker import (
     combine_roots,
     receipt_mismatches,
 )
-from satsumaestro.osdep.process import isolate_kwargs, terminate_tree
+from satsumaestro.osdep.process import adopt, isolate_kwargs, terminate_tree
 from satsumaestro.providers.choice import HOST_ENV
 from satsumaestro.security.secret_env import PROVIDER_KEY_VARS
 from satsumaestro.util.environ import ENVIRON, WORKER_DOTENV_ENV
@@ -196,6 +196,7 @@ class WorkerSupervisor:
                 limit=_STREAM_LIMIT,
                 **isolate_kwargs(),
             )
+            adopt(proc)  # Windows: 子ごとの Job に入れる
         except OSError as e:
             return self.ledger.fail(
                 worker_id, WorkerProblem.NO_HANDSHAKE, f"could not start the worker process: {e}"

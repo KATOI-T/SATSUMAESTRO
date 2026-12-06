@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import shlex
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -399,11 +401,21 @@ def test_a_path_written_through_a_denied_directory_stays_denied(ws: Path) -> Non
     assert outcome is not None and outcome.decision == "deny"
 
 
-@pytest.mark.parametrize("path", ["docs/../.env", "docs/../config/app.toml", "DOCS/a.md"])
+@pytest.mark.parametrize("path", ["docs/../.env", "docs/../config/app.toml"])
 def test_allow_rule_does_not_reach_past_its_directory(ws: Path, path: str) -> None:
-    """``docs/**`` の許可は、``docs`` を通って外へ出るパスに当たらない。大小の違いも当てない。"""
+    """``docs/**`` の許可は、``docs`` を通って外へ出るパスに当たらない。"""
     policy = parse_policy_markdown(_POLICY).policy
     assert policy.explicit("read_file", rule_input({"path": path}, ws)) is None
+
+
+def test_allow_rule_reaches_another_letter_case_only_as_the_same_file(ws: Path) -> None:
+    """大小の違う書き方は、解決すると実際の綴りになる Windows でだけ、同じファイルとして当たる。"""
+    policy = parse_policy_markdown(_POLICY).policy
+    outcome = policy.explicit("read_file", rule_input({"path": "DOCS/a.md"}, ws))
+    if sys.platform == "win32":
+        assert outcome is not None and outcome.decision == "allow"
+    else:
+        assert outcome is None
 
 
 def test_plain_input_is_matched_as_written() -> None:
@@ -442,10 +454,13 @@ def test_always_allow_is_recorded_in_the_resolved_form(ws: Path) -> None:
         assert fresh.authorize("write_file", rule_input({"path": path}, ws), WW).decision == (
             "allow"
         ), path
-    for path in ("docs/b.md", "docs/a.md/../../.env", "DOCS/a.md"):
+    for path in ("docs/b.md", "docs/a.md/../../.env"):
         assert fresh.authorize("write_file", rule_input({"path": path}, ws), WW).decision == (
             "ask"
         ), path
+    # 大小の違う書き方は、解決すると実際の綴りになる Windows でだけ、同じファイルとして効く
+    other_case = fresh.authorize("write_file", rule_input({"path": "DOCS/a.md"}, ws), WW)
+    assert other_case.decision == ("allow" if sys.platform == "win32" else "ask")
 
 
 async def test_deny_rule_stops_another_spelling_in_the_runtime(tmp_path: Path) -> None:
@@ -485,10 +500,12 @@ async def test_git_section_does_not_run_commands_named_in_the_repository_config(
         subprocess.run(["git", *args], cwd=repo, check=True)
 
     def command(name: str, body: str) -> str:
+        # git はこの値を sh で動かす。パスは / の形、行末は LF にする（Windows でも動く形）
         script = tmp_path / f"{name}.sh"
-        script.write_text(f"#!/bin/sh\ntouch '{marks / name}'\n{body}\n")
+        mark = (marks / name).as_posix()
+        script.write_text(f"#!/bin/sh\ntouch '{mark}'\n{body}\n", newline="\n")
         script.chmod(0o755)
-        return str(script)
+        return shlex.quote(script.as_posix())
 
     git("init", "-q")
     git("config", "user.email", "t@example.com")

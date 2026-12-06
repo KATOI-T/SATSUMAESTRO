@@ -7,14 +7,39 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- SATSUMAESTRO runs natively on Windows 10 and 11 (x64). Until now it stopped at startup on Windows
+  and pointed to WSL2. The bash tool and hooks run commands in Git Bash from Git for Windows, found
+  next to `git.exe` on `PATH`, in the registry or in the default install places, or set with
+  `SATSUMA_GIT_BASH_PATH`. A command runs with every process it starts in one Job Object, so a
+  timeout or Ctrl+C stops all of them. The file tools accept the paths Git Bash prints
+  (`/c/Users/...`) and refuse names that Windows reads as something else, such as `a.txt:s`, `NUL`
+  and `a.txt.`. The permission checks read command names, paths, `..` and the links under `/proc`
+  the way Git Bash does. A command whose name is on a list of Windows commands that run another
+  shell (`cmd`, `powershell`, `wsl` and others) or change system state (`reg`, `taskkill`, `attrib`
+  and others) asks every time, also in `danger-full-access`, and does not run in `read-only` mode.
+  The model is told that commands run in Git Bash. `satsumaestro update` shows the upgrade command
+  on Windows and asks you to quit every SATSUMAESTRO before running it. Commands do not run in
+  PowerShell, cmd or WSL. See "Windows" in the README.
+- `satsumaestro doctor` shows the shell that runs commands (`shell`) and the hooks that are set
+  (`hooks`). When hooks are set and no shell can run them, the REPL says so when it starts.
+
 ### Changed
 
+- A PreToolUse hook that cannot start, for example because its shell or working directory is
+  missing, denies the tool call and tells the model why. Before, the hook was skipped and the call
+  went ahead.
 - bash, hooks, language servers, the git commands for the system prompt, workers and eval agents
   start and stop their child processes in one place. On macOS and Linux the commands run with the
   same arguments and are stopped the same way as before.
 
 ### Fixed
 
+- `edit_file`, `write_file`, `append_file`, `notebook_edit` and language-server formatting no longer
+  replace a file that is not writable, and tell the model to tell the user instead of changing its
+  permissions. Before, the file was replaced anyway, because it is written as a new file that is
+  moved over the old one.
 - `edit_file`, `append_file`, `write_file`, `notebook_edit` and language-server formatting write an
   existing file back with its own line endings, UTF-8 BOM and permission bits. Before, CRLF became
   LF, the BOM was dropped and an executable file lost its `x` bits. A file is written with CRLF only
@@ -27,6 +52,24 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   old permission bits are copied to it. Before, the temporary file was `.<name>.tmp`: a file already
   there was written over and moved onto the file being written, and a settings file with mode `0600`
   became `0644`.
+- A bash command that reads a secret file is treated as one even when the path check refuses
+  another word in it, such as a path outside the workspace: the confirmation card carries the
+  "secret file" warning, and `permission.secret_access: deny` refuses the command. Before, a command
+  such as `cat ../notes .env` was confirmed as an ordinary command. A command that needs
+  confirmation for another reason, such as a program given by its path (`/bin/cat .env`) or a
+  command that is not read-only, is still confirmed as an ordinary command.
+- A `.satsuma` directory left in the home directory no longer makes the home directory the workspace
+  root when `SATSUMA_CONFIG_HOME` points somewhere else. Before, in a directory under home that is
+  not in a git repository, the instruction files of the home directory were read as the project's.
+- The deletion and state-directory guards follow `cd` the way the shell does after it entered a
+  directory through a symbolic link: `cd ..` goes back over the name the shell came by, not to the
+  parent of the directory the link points to. Before, a command such as
+  `cd /bin && cd .. && rm -rf home/me/project` on a system where `/bin` is a link, or
+  `cd /proc/self/cwd && cd .. && rm -rf root/home/me/project`, was judged in the wrong directory and
+  was not refused when it deleted the working directory or wrote to `.satsuma/`. The commands that
+  follow are judged in both places, because `cd -P` and `set -P` still go to the parent of the
+  link's destination. A shell that starts under a linked name given by `PWD` is followed the same
+  way.
 - A read-only bash command runs without asking only when each `cd` in it ends where the commands
   after it are checked. bash's `cd` takes `..` off the name it reached a directory by, not off the
   place a symbolic link leads to, so after `cd link`, where `link` leads to a deeper directory in

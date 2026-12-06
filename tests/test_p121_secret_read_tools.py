@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -56,7 +57,8 @@ def ws(tmp_path: Path) -> Path:
         (".env", ".env"),
         ("./.env", ".env"),
         ("config/.env.local", "config/.env.local"),
-        (".ENV", ".ENV"),
+        # Windows は、解決したパスが実際の綴り（.env）になる
+        (".ENV", ".env" if sys.platform == "win32" else ".ENV"),
         ("notes.txt", None),
         ("../outside/.env", None),
     ],

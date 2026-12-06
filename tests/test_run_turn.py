@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shlex
 import sys
 from pathlib import Path
 
@@ -262,7 +263,9 @@ async def test_hook_input_rewrite_reaches_prompter(tmp_path: Path) -> None:
         policy=PermissionPolicy(mode=PermissionMode.PROMPT),
         prompt_builder=SystemPromptBuilder(),
         store=JSONLSessionStore(),
-        hooks=HookRunner(HookConfig(pre_tool_use=[f"{sys.executable} {hook}"]), tmp_path),
+        hooks=HookRunner(
+            HookConfig(pre_tool_use=[shlex.join([sys.executable, str(hook)])]), tmp_path
+        ),
         config=RuntimeConfig(max_iterations=1),
     )
     with pytest.raises(MaxIterationsError):

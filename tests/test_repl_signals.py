@@ -6,7 +6,6 @@ import asyncio
 import io
 import os
 import signal
-import sys
 from pathlib import Path
 from typing import Any
 
@@ -24,9 +23,12 @@ from satsumaestro.engine.runtime import ConversationRuntime
 from tests.test_model_not_set import _Lines, _patch_provider
 from tests.test_p153_missing_model import _ollama, _route_http
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="SIGHUP が無い")
+pytestmark = pytest.mark.posix_only  # Windows には SIGHUP が無い
 
-_SIGNALS = [pytest.param(signal.SIGTERM, id="SIGTERM"), pytest.param(signal.SIGHUP, id="SIGHUP")]
+_SIGNALS = [
+    pytest.param(signal.SIGTERM, id="SIGTERM"),
+    pytest.param(getattr(signal, "SIGHUP", 0), id="SIGHUP"),
+]
 
 
 class _Waiting:

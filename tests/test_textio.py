@@ -128,6 +128,7 @@ def test_replace_atomic_leaves_a_file_at_the_old_temporary_name_alone(tmp_path: 
     assert list(tmp_path.glob("*.tmp")) == [mine]
 
 
+@pytest.mark.posix_only  # 権限ビットを写すのは POSIX だけ
 def test_replace_atomic_creates_a_new_temporary_file_readable_only_by_the_owner(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -159,6 +160,7 @@ def test_replace_atomic_gives_up_when_every_temporary_name_is_taken(
     assert (tmp_path / ".f.txt.taken.tmp").read_bytes() == b"someone else"
 
 
+@pytest.mark.posix_only  # 権限ビットを写すのは POSIX だけ
 def test_replace_atomic_keeps_the_mode_of_the_old_file(tmp_path: Path) -> None:
     f = tmp_path / "run.sh"
     f.write_bytes(b"#!/bin/sh\n")
@@ -186,6 +188,15 @@ def test_replace_atomic_does_not_copy_the_mode_on_windows(tmp_path: Path) -> Non
     f = tmp_path / "f.txt"
     f.write_bytes(b"old")
     f.chmod(0o444)
+    if os.name == "nt":
+        # 実機の Windows は、読み取り専用のファイルを os.replace で置き換えられない。書き込みは
+        # 待たずに失敗として返り、元の中身が残り、tmp は消せている（ファイル系のツールは、その
+        # 手前の write_text_file で読み取り専用として断る）
+        with pytest.raises(PermissionError):
+            replace_atomic(f, b"new", WINDOWS)
+        assert f.read_bytes() == b"old"
+        assert list(tmp_path.glob("*.tmp")) == []
+        return
     replace_atomic(f, b"new", WINDOWS)
     assert f.read_bytes() == b"new"
     assert _mode(f) == _default_mode()
@@ -195,6 +206,7 @@ def _refuse_chmod(path: object, mode: int) -> None:
     raise PermissionError(errno.EPERM, "Operation not permitted")
 
 
+@pytest.mark.posix_only  # 権限ビットを写すのは POSIX だけ
 def test_replace_atomic_writes_and_logs_when_the_mode_cannot_be_copied(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -213,6 +225,7 @@ def test_replace_atomic_writes_and_logs_when_the_mode_cannot_be_copied(
     ]
 
 
+@pytest.mark.posix_only  # 権限ビットを写すのは POSIX だけ
 def test_replace_atomic_logs_nothing_when_a_refused_mode_is_already_there(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -237,6 +250,7 @@ def test_replace_atomic_copies_only_the_permission_bits(tmp_path: Path) -> None:
     assert _mode(f) == 0o755
 
 
+@pytest.mark.posix_only  # 権限ビットを写すのは POSIX だけ
 def test_session_jsonl_keeps_lf_and_mode(tmp_path: Path) -> None:
     f = tmp_path / "s.jsonl"
     f.write_bytes(b"{}\n")
@@ -312,6 +326,7 @@ async def test_mixed_newlines_are_written_as_lf(tool_ctx: ToolContext) -> None:
 
 
 @pytest.mark.parametrize("tool", ["edit", "append", "write"])
+@pytest.mark.posix_only  # 実行権限は POSIX だけ
 async def test_file_tools_keep_the_executable_bit(tool_ctx: ToolContext, tool: str) -> None:
     f = tool_ctx.workspace_root / "run.sh"
     f.write_bytes(b"#!/bin/sh\necho a\n")
@@ -397,12 +412,18 @@ def test_windows_decode_replaces_what_neither_can_read() -> None:
     assert decode_output(b"\x81\n", WINDOWS, codepage="cp932") == "�\n"
 
 
-def test_console_codepage_falls_back_to_the_locale_off_windows() -> None:
+def test_console_codepage_falls_back_to_the_locale_off_windows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Windows でも、コンソールを訊く口が無い（POSIX と同じ）ことにして確かめる
+    monkeypatch.delattr(proctext.ctypes, "windll", raising=False)
     assert console_codepage() == locale.getencoding()
 
 
-def _fake_console(monkeypatch: pytest.MonkeyPatch, codepage: int) -> None:
-    windll = SimpleNamespace(kernel32=SimpleNamespace(GetConsoleOutputCP=lambda: codepage))
+def _fake_console(monkeypatch: pytest.MonkeyPatch, codepage: int, oem: int = 20127) -> None:
+    # 0 はコンソールが無いとき（OEM のコードページで読む。20127 は Python に無い）
+    kernel32 = SimpleNamespace(GetConsoleOutputCP=lambda: codepage, GetOEMCP=lambda: oem)
+    windll = SimpleNamespace(kernel32=kernel32)
     monkeypatch.setattr(proctext.ctypes, "windll", windll, raising=False)
 
 
@@ -431,6 +452,7 @@ def test_child_env_adds_pythonioencoding_only_on_windows() -> None:
     assert child_env(mine, WINDOWS) == mine
 
 
+@pytest.mark.posix_only  # Windows の bash の環境には PYTHONIOENCODING を足す
 def test_bash_environment_on_posix_has_no_pythonioencoding() -> None:
     env = bash_environment({"PATH": "/bin"}, isolation=Isolation())
     assert "PYTHONIOENCODING" not in env

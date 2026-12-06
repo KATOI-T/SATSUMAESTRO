@@ -392,7 +392,10 @@ def test_preflight_warns_about_untracked_paths(tmp_path: Path) -> None:
     )
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root は権限ビットを無視できる")
+@pytest.mark.posix_only  # 権限ビットで書き込みを止める
+@pytest.mark.skipif(
+    getattr(os, "geteuid", lambda: 1)() == 0, reason="root は権限ビットを無視できる"
+)
 def test_preflight_warns_when_the_git_dir_is_read_only(tmp_path: Path) -> None:
     _git(tmp_path, "init")
     dot_git = tmp_path / ".git"

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import os
+import ntpath
 import re
 import shlex
 from dataclasses import dataclass
@@ -12,8 +12,12 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 
+from satsumaestro.osdep.host import current_host
+from satsumaestro.osdep.paths import windows_system_dirs
+from satsumaestro.osdep.shell import command_name, extra_wrappers
 from satsumaestro.security.bash_lex import DEVICE_TARGETS, iter_redirects
-from satsumaestro.security.deletion_guard import deletes, simple_commands
+from satsumaestro.security.command_words import CommandTooComplex
+from satsumaestro.security.deletion_guard import _located_commands, deletes, simple_commands
 from satsumaestro.security.enforcer import PermissionMode
 
 
@@ -95,6 +99,24 @@ _PROFILES: dict[str, CommandProfile] = {
         mutates=True,
     ),
 }
+
+# Windows でだけ足す語。Git Bash からは Windows のコマンドも名前で起こせ、どれも状態を変える
+_WINDOWS_PROFILES: dict[str, CommandProfile] = {
+    **_group(
+        "reg regedit regini setx bcdedit diskpart format schtasks sc net netsh wmic fsutil "
+        "vssadmin cipher powercfg runas takeown icacls cacls msiexec winget choco scoop "
+        "shutdown logoff wevtutil",
+        CommandKind.ADMIN,
+        mutates=True,
+    ),
+    **_group("taskkill", CommandKind.PROCESS, mutates=True),
+    **_group("robocopy xcopy mklink attrib", CommandKind.MODIFY, mutates=True),
+}
+# Windows の入れ子のシェルと、渡された物を何でも起こす入口（中で走るコマンドを読めない）
+WINDOWS_SHELLS = frozenset(
+    "cmd powershell pwsh wsl start $comspec ${comspec} conhost wt forfiles wscript cscript "
+    "mshta rundll32 explorer".split()
+)
 
 _GIT_READ_VERBS = frozenset(
     "status log diff show branch tag stash remote fetch ls-files ls-tree cat-file rev-parse "
@@ -205,8 +227,41 @@ def _git_verb_of(words: list[str]) -> str | None:
     return None
 
 
+def _name(word: str) -> str:
+    """文の先頭の語を、語彙と照らす形にする（POSIX は書かれたまま）。"""
+    # POSIX で名前に直すと、置き場所（/usr/bin/cp）をシステムのパスに数え、引数の名前にも当たる
+    host = current_host()
+    return command_name(word, host) if host.is_windows else word
+
+
 def _profile(command: str) -> CommandProfile | None:
-    return _PROFILES.get(leading_command(command))
+    return _profile_of(_name(leading_command(command)))
+
+
+def _profile_of(name: str) -> CommandProfile | None:
+    """コマンドの名前の性質（Windows は Windows の語彙も見る）。"""
+    profile = _PROFILES.get(name)
+    if profile is None and current_host().is_windows:
+        profile = _WINDOWS_PROFILES.get(name)
+    return profile
+
+
+def windows_shell(name: str) -> bool:
+    """Windows で、``name`` が中を読めない入れ子のシェルか（POSIX は常に False）。"""
+    return current_host().is_windows and name in WINDOWS_SHELLS
+
+
+def windows_destructive(name: str) -> bool:
+    """Windows で、``name`` が Windows の状態を変えるコマンドか（POSIX は常に False）。"""
+    if not current_host().is_windows:
+        return False
+    profile = _WINDOWS_PROFILES.get(name)
+    return profile is not None and profile.mutates
+
+
+def exec_wrapper(name: str) -> bool:
+    """``name`` が後ろの引数をコマンドとして起こす包みか（Windows は ``winpty`` も）。"""
+    return name in _EXEC_WRAPPERS or name in extra_wrappers()
 
 
 def _has_inplace_flag(command: str) -> bool:
@@ -268,7 +323,12 @@ def _review_simple(name: str, args: list[str], depth: int) -> Verdict:
     """単純コマンド 1 つ（``simple_commands`` が前置きを剥がした名前と引数）の read-only 検査。"""
     if depth > _MAX_NESTING:
         return _stop(_TOO_DEEP)
-    profile = _PROFILES.get(name)
+    if windows_shell(name):
+        return _stop(
+            f"'{name}' runs commands in another shell that cannot be checked; read-only mode "
+            "does not allow it"
+        )
+    profile = _profile_of(name)
     if profile is not None and profile.mutates:
         if profile.kind in (CommandKind.MODIFY, CommandKind.DESTROY):
             return _stop(
@@ -304,16 +364,16 @@ def _review_simple(name: str, args: list[str], depth: int) -> Verdict:
     if name == "find":
         for i, word in enumerate(args[:-1]):
             if word in _FIND_EXEC:
-                verdict = _review_simple(os.path.basename(args[i + 1]), args[i + 2 :], depth + 1)
+                verdict = _review_simple(command_name(args[i + 1]), args[i + 2 :], depth + 1)
                 if verdict.kind != "allow":
                     return verdict
-    if name in _EXEC_WRAPPERS or name.startswith("-"):
+    if exec_wrapper(name) or name.startswith("-"):
         for i, word in enumerate(args):
             if word.startswith("-"):
                 continue
-            base = os.path.basename(word)
+            base = command_name(word)
             verdict = _review_simple(base, args[i + 1 :], depth + 1)
-            if verdict.kind != "allow" or base in _RUNNERS:
+            if verdict.kind != "allow" or base in _RUNNERS or exec_wrapper(base):
                 return verdict
     return _PASS
 
@@ -323,8 +383,8 @@ def hazard_warning(command: str) -> Verdict:
     for hazard in _HAZARDS:
         if hazard.trigger in command:
             return _flag(f"This command {hazard.effect}. Check the target before allowing it.")
-    first = leading_command(command)
-    profile = _PROFILES.get(first)
+    first = _name(leading_command(command))
+    profile = _profile_of(first)
     if profile is not None and profile.kind is CommandKind.DESTROY and first != "rm":
         return _flag(f"'{first}' destroys data by design; there is no undo once it runs.")
     if _is_recursive_forced_rm(command):
@@ -338,10 +398,11 @@ def hazard_warning(command: str) -> Verdict:
 def _is_recursive_forced_rm(command: str) -> bool:
     """`rm` に再帰（-r / -R）と強制（-f）の旗が別々に付いているか。"""
     words = command.split()
-    if "rm" not in words:
+    names = [_name(w) for w in words]
+    if "rm" not in names:
         return False
     flags = [
-        w for w in words[words.index("rm") + 1 :] if w.startswith("-") and not w.startswith("--")
+        w for w in words[names.index("rm") + 1 :] if w.startswith("-") and not w.startswith("--")
     ]
     recursive = any(w.startswith(("-r", "-R")) for w in flags)
     forced = any(w.startswith("-f") for w in flags)
@@ -354,8 +415,8 @@ def review_for_mode(command: str, mode: PermissionMode) -> Verdict:
         return review_read_only(command, mode)
     if mode is PermissionMode.WORKSPACE_WRITE:
         profile = _profile(command)
-        if profile is not None and profile.mutates and any(p in command for p in _SYSTEM_PREFIXES):
-            first = leading_command(command)
+        if profile is not None and profile.mutates and _touches_system_path(command):
+            first = _name(leading_command(command))
             return _flag(
                 f"'{first}' targets a system path outside the workspace; this needs permission "
                 "beyond workspace-write"
@@ -363,11 +424,96 @@ def review_for_mode(command: str, mode: PermissionMode) -> Verdict:
     return _PASS
 
 
+def _touches_system_path(command: str) -> bool:
+    """コマンドの文がシステムのパスに触れているか（字句の手掛かり）。"""
+    if any(p in command for p in _SYSTEM_PREFIXES):
+        return True
+    if not current_host().is_windows:
+        return False
+    text = command.replace("\\", "/").lower()
+    return any(p in text for p in _windows_system_prefixes())
+
+
+def _windows_system_prefixes() -> list[str]:
+    """Windows のシステムのパスの書き方（小文字・``/`` 区切り・Git Bash の形と変数も）。"""
+    # 変数は $name・${name}（${name:-x} なども）・%name% の書き方を見る
+    names = ("systemroot", "windir", "programfiles", "programdata")
+    prefixes = [form for name in names for form in (f"${name}", f"${{{name}", f"%{name}%")]
+    for path in windows_system_dirs():
+        drive, rest = ntpath.splitdrive(path)
+        slashed = rest.replace("\\", "/").lower()
+        prefixes.append(f"{drive.lower()}{slashed}")
+        if len(drive) == 2 and drive[1] == ":":
+            prefixes.append(f"/{drive[0].lower()}{slashed}")
+    return prefixes
+
+
+@dataclass(frozen=True)
+class WindowsCommand:
+    """文の中に見つけた、Windows の入れ子のシェルか状態を変えるコマンド。"""
+
+    # complex は、読み切れない文（名前はない）
+    kind: Literal["shell", "state", "complex"]
+    name: str = ""
+
+
+def windows_command(command: str, workspace: Path) -> WindowsCommand | None:
+    """Windows で、文のどこかにある入れ子のシェルか状態を変えるコマンド（POSIX は ``None``）。"""
+    if not current_host().is_windows:
+        return None
+    # 削除の守りと同じ範囲（包み・sh -c・eval・関数・シェルへの入力・置き換えの中）の名前を見る
+    try:
+        names = [name for _privileged, name, _args, _place in _located_commands(command, workspace)]
+    except CommandTooComplex:
+        return WindowsCommand("complex")
+    for name in names:
+        if windows_shell(name):
+            return WindowsCommand("shell", name)
+        if windows_destructive(name):
+            return WindowsCommand("state", name)
+    return None
+
+
+def _windows_warning(found: WindowsCommand | None) -> Verdict:
+    """Windows で、入れ子のシェルと Windows の状態を変えるコマンドを確認に回す（POSIX は通す）。"""
+    if found is None:
+        return _PASS
+    if found.kind == "complex":
+        return _flag(
+            "the command is too complex to check for other shells and Windows commands. Check "
+            "the whole command before allowing it."
+        )
+    if found.kind == "shell":
+        return _flag(
+            f"'{found.name}' runs commands in another shell that SATSUMAESTRO cannot check "
+            "(deletion limits, workspace limits and read-only checks do not apply inside "
+            "it). Check the whole command before allowing it."
+        )
+    return _flag(
+        f"'{found.name}' changes Windows system state or files without the usual checks. "
+        "Check the target before allowing it."
+    )
+
+
+def _windows_in_read_only(found: WindowsCommand | None, mode: PermissionMode) -> Verdict:
+    """read-only で、文のどこかにある Windows のシェルと状態を変えるコマンドを止める。"""
+    # read-only の検査が読まない所（シェルへの入力・env -S の中）にある名前も、同じ理由で止める
+    if mode is not PermissionMode.READ_ONLY or found is None:
+        return _PASS
+    if found.kind == "complex":
+        # 読み切れない文は、中にシェルやコマンドがあっても見えないので、確認に回さずに止める
+        return _stop(
+            "the command is too complex to check for other shells and Windows commands; "
+            "read-only mode does not allow it"
+        )
+    return _review_simple(found.name, [], 0)
+
+
 def review_sed(command: str, mode: PermissionMode) -> Verdict:
     """read-only モードで `sed -i`（その場で書き換える）を止める。"""
     if (
         mode is PermissionMode.READ_ONLY
-        and leading_command(command) == "sed"
+        and _name(leading_command(command)) == "sed"
         and _has_inplace_flag(command)
     ):
         return _stop(
@@ -394,22 +540,25 @@ def review_paths(command: str, workspace: Path) -> Verdict:
 
 def command_kind(command: str) -> CommandKind:
     """先頭のコマンド語から分類する（警告と診断のため）。"""
-    first = leading_command(command)
+    first = _name(leading_command(command))
     if first == "sed":
         return CommandKind.MODIFY if _has_inplace_flag(command) else CommandKind.READ
     if first == "git":
         verb = _git_verb(command)
         return CommandKind.READ if verb is None or verb in _GIT_READ_VERBS else CommandKind.MODIFY
-    profile = _PROFILES.get(first)
+    profile = _profile_of(first)
     return profile.kind if profile is not None else CommandKind.UNKNOWN
 
 
 def review_command(command: str, mode: PermissionMode, workspace: Path) -> Verdict:
     """全部の検査を順に掛け、最初に通らなかった結果を返す（全部通れば allow）。"""
+    windows = windows_command(command, workspace)
     for verdict in (
         review_for_mode(command, mode),
+        _windows_in_read_only(windows, mode),
         review_sed(command, mode),
         hazard_warning(command),
+        _windows_warning(windows),
         review_paths(command, workspace),
     ):
         if verdict.kind != "allow":

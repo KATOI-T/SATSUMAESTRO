@@ -20,7 +20,16 @@ HIDE, SHOW = "\x1b[?25l", "\x1b[?25h"
 
 def _console(width: int = 40) -> tuple[Console, io.StringIO]:
     buf = io.StringIO()
-    return Console(file=buf, force_terminal=True, width=width, height=20, color_system=None), buf
+    # Windows の古いコンソールと判定されると、幅が 1 桁減る（pytest の取り込みの下で起きる）
+    console = Console(
+        file=buf,
+        force_terminal=True,
+        width=width,
+        height=20,
+        color_system=None,
+        legacy_windows=False,
+    )
+    return console, buf
 
 
 def _take(buf: io.StringIO) -> str:

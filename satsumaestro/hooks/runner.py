@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any
 from pydantic import BaseModel
 
 from satsumaestro.config.models import HookConfig, SandboxConfig
-from satsumaestro.osdep.process import isolate_kwargs, kill_tree
+from satsumaestro.osdep.process import adopt, isolate_kwargs, kill_tree
 from satsumaestro.osdep.proctext import decode_output
 from satsumaestro.osdep.shell import current_shell
 from satsumaestro.security.policy import PermissionOutcome
@@ -62,7 +62,11 @@ class HookRunner:
                 "tool": call.name,
                 "input": current_input,
             }
-            out = await self._run(cmd, payload)
+            try:
+                out = await self._run(cmd, payload, raise_spawn_error=True)
+            except OSError as e:
+                # 門番のフックが一度も動かないまま、拒否が黙って効かなくなるのを防ぐ
+                return HookResult(deny=True, reason=not_started_reason(e))
             if out is None:
                 continue
             if out.get("deny"):
@@ -114,20 +118,26 @@ class HookRunner:
             usage=res.usage,
         )
 
-    async def _run(self, cmd: str, payload: dict[str, Any]) -> dict[str, Any] | None:
-        """1 コマンドを実行し stdout の JSON を返す。"""
+    async def _run(
+        self, cmd: str, payload: dict[str, Any], *, raise_spawn_error: bool = False
+    ) -> dict[str, Any] | None:
+        """1 コマンドを実行し stdout の JSON を返す（起動の失敗は求めがあれば上げる）。"""
         try:
+            argv, env = current_shell().launch(cmd, child_environment(self._sandbox, self._env))
             proc = await asyncio.create_subprocess_exec(
-                *current_shell().argv(cmd),
+                *argv,
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 cwd=str(self._cwd),
-                env=child_environment(self._sandbox, self._env),
+                env=env,
                 **isolate_kwargs(),
             )
+            adopt(proc)  # Windows: 子ごとの Job に入れる
         except OSError as e:
             _log.warning("hook failed to spawn (%s): %s", cmd, e)
+            if raise_spawn_error:
+                raise
             return None
 
         stdin = json.dumps(payload, ensure_ascii=False).encode()
@@ -152,6 +162,14 @@ class HookRunner:
             _log.warning("hook produced non-JSON output: %s", cmd)
             return None
         return parsed if isinstance(parsed, dict) else None
+
+
+def not_started_reason(error: OSError) -> str:
+    """PreToolUse のフックが起動できず、呼び出しを拒否したときの理由（モデルへ返す）。"""
+    return (
+        f"Blocked: a PreToolUse hook could not start ({error}). "
+        "Tool calls are blocked while the hook cannot run. Tell the user instead of retrying."
+    )
 
 
 def append_hook_notes(output: str, notes: list[str], failed: bool) -> str:

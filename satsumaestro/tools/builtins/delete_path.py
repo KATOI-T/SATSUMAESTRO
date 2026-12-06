@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import os
-import shutil
 from pathlib import Path
 from typing import ClassVar
 
 from pydantic import BaseModel, Field
 
+from satsumaestro.osdep import files
 from satsumaestro.security.enforcer import PermissionMode
 from satsumaestro.security.jail import STATE_DIR_UNDELETABLE
 from satsumaestro.tools.base import Tool, ToolContext, ToolResult, ToolSpec
@@ -43,16 +43,18 @@ class DeletePath(Tool):
 
     async def run(self, inp: BaseModel, ctx: ToolContext) -> ToolResult:
         assert isinstance(inp, DeletePath.Input)
-        target = link_aware_target(ctx.jail.root, inp.path)
+        target = link_aware_target(ctx.jail.root, ctx.jail.written_form(inp.path))
         ctx.jail.resolve(target.parent, allow_hidden=True)
         if ctx.jail.hides(target):
             raise StateDirError(f"{STATE_DIR_UNDELETABLE} {inp.path}")
         if target == ctx.jail.root:
             raise PathEscapeError(f"refusing to delete the workspace root: {inp.path}")
-        if not target.exists() and not target.is_symlink():
+        # symlink と Windows のジャンクションは、リンクだけを消す
+        link = files.is_link(target)
+        if not target.exists() and not link:
             return ToolResult(output=f"not found: {inp.path}", is_error=True)
-        if target.is_dir() and not target.is_symlink():
-            count = count_entries(target)
+        if target.is_dir() and not link:
+            count = files.count_entries(target)
             if count and not inp.recursive:
                 return ToolResult(
                     output=(
@@ -61,10 +63,10 @@ class DeletePath(Tool):
                     ),
                     is_error=True,
                 )
-            await asyncio.to_thread(shutil.rmtree, target)
+            await asyncio.to_thread(files.remove_tree, target)
             detail = f" and {count} entries inside" if count else ""
             return ToolResult(output=f"deleted directory {inp.path}{detail}")
-        await asyncio.to_thread(target.unlink)
+        await asyncio.to_thread(files.remove_file, target)
         return ToolResult(output=f"deleted {inp.path}")
 
 
@@ -74,13 +76,3 @@ def link_aware_target(root: Path, path: str) -> Path:
     if joined.name in ("", ".", ".."):
         return joined.resolve()
     return joined.parent.resolve() / joined.name
-
-
-def count_entries(directory: Path, limit: int = 100_000) -> int:
-    """ディレクトリ配下のエントリ数（symlink は辿らない。上限で打ち切る）。"""
-    n = 0
-    for _root, dirs, files in os.walk(directory):
-        n += len(dirs) + len(files)
-        if n >= limit:
-            break
-    return n
