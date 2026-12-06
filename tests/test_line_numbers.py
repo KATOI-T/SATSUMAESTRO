@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 from rich.console import Console
 
+from satsumaestro.cli import render
 from satsumaestro.cli.render import action_preview, change_preview
 from satsumaestro.cli.repl import InteractivePrompter
 from satsumaestro.config.models import HookConfig, RuntimeConfig
@@ -333,6 +334,49 @@ def test_the_prompter_card_reads_the_file(monkeypatch: pytest.MonkeyPatch, tmp_p
     prompter.decide_with_detail(call, PermissionMode.WORKSPACE_WRITE, None, detail)
     shown = console.export_text()
     assert "-     1 Alice" in shown and "+     1 Alicia" in shown
+
+
+async def test_the_card_reads_a_bom_file_like_the_tool(tool_ctx: ToolContext) -> None:
+    """BOM と CRLF のファイルでも、カードはツールと同じ本文で番号を判断する。"""
+    root = tool_ctx.workspace_root
+    (root / "b.py").write_bytes("\ufeffline one\r\nline two\r\n".encode("utf-8"))
+    call = ToolUse(
+        id="b",
+        name="edit_file",
+        input={"path": "b.py", "old": "1\tline one\n2\tline two", "new": "line ONE\nline two"},
+    )
+    card = _plain(action_preview(call, "workspace-write", True, cwd=root))
+    assert "-line one" in card and "+line ONE" in card
+    assert "-line one" in _plain(change_preview(call, root))
+    res = await EditFile().run(EditFile.Input(**call.input), tool_ctx)
+    assert res.flags == [FLAG_LINE_NUMBERS]
+    assert (root / "b.py").read_bytes() == "\ufeffline ONE\r\nline two\r\n".encode("utf-8")
+
+
+def test_the_card_reads_a_file_too_large_for_the_diff(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """差分の上限より大きいファイルでも、番号の判断はツールと同じ本文で行う。"""
+    monkeypatch.setattr(render, "_PREVIEW_READ_LIMIT", 8)
+    # ファイルが番号そのものを持つ: ツールは書かれたまま編集するので、カードも外さない。
+    (tmp_path / "ids.tsv").write_text("     1\tAlice\n     2\tBob\n", encoding="utf-8")
+    kept = ToolUse(
+        id="k",
+        name="edit_file",
+        input={"path": "ids.tsv", "old": "     1\tAlice", "new": "     1\tAlicia"},
+    )
+    card = _plain(action_preview(kept, "workspace-write", True, cwd=tmp_path))
+    assert "-     1 Alice" in card and "+     1 Alicia" in card
+    assert "-     1 Alice" in _plain(change_preview(kept, tmp_path))
+    # 形の違う写し: ツールは外すので、カードも外した本文で見せる。
+    (tmp_path / "t.py").write_text(SOURCE, encoding="utf-8")
+    shape = ToolUse(
+        id="p",
+        name="edit_file",
+        input={"path": "t.py", "old": "2\t    s = 0", "new": "2\t    s = 1"},
+    )
+    card = _plain(action_preview(shape, "workspace-write", True, cwd=tmp_path))
+    assert "-    s = 0" in card and "+    s = 1" in card
 
 
 async def test_write_file_reports_the_size_it_wrote(tool_ctx: ToolContext) -> None:

@@ -50,6 +50,7 @@ from satsumaestro.i18n.text import ui
 from satsumaestro.osdep.files import is_link
 from satsumaestro.osdep.paths import foreign_share
 from satsumaestro.osdep.shell import host_path
+from satsumaestro.osdep.textio import read_text_file
 from satsumaestro.providers.detect import LocalKind
 from satsumaestro.providers.notices import ProviderNotice
 from satsumaestro.providers.notices import describe as describe_notice
@@ -1430,9 +1431,7 @@ def change_preview(
         old, new = str(inp.get("old", "")), str(inp.get("new", ""))
         current = _read_current(cwd, path)
         # read_file の行番号ごと写した old は、ツールと同じ判断で外した編集を出す。
-        unnumbered = read_file.unnumbered_for(
-            current if isinstance(current, str) else None, old, new
-        )
+        unnumbered = read_file.unnumbered_for(_decision_text(current, cwd, path), old, new)
         if unnumbered is not None:
             old, new = unnumbered
         if isinstance(current, str) and old and old in current:
@@ -1477,10 +1476,11 @@ def _shown_lines(text: str) -> list[str]:
 
 _PREVIEW_READ_LIMIT = 1_000_000
 _MISSING = object()
+_TOO_LARGE = object()
 
 
-def _read_current(cwd: Path | None, path: str) -> str | object | None:
-    """変更前の内容。"""
+def _read_current(cwd: Path | None, path: str, *, whole: bool = False) -> str | object | None:
+    """変更前の内容。``whole`` なら差分の上限より大きいファイルも読む。"""
     if cwd is None or not path:
         return None
     path = host_path(path)  # Windows は jail と同じく Git Bash の形を写す
@@ -1491,11 +1491,21 @@ def _read_current(cwd: Path | None, path: str) -> str | object | None:
             return None
         if not target.exists():
             return _MISSING
-        if not target.is_file() or target.stat().st_size > _PREVIEW_READ_LIMIT:
+        if not target.is_file():
             return None
-        return target.read_text(encoding="utf-8")
+        if not whole and target.stat().st_size > _PREVIEW_READ_LIMIT:
+            return _TOO_LARGE
+        # ツールと同じ読み方（BOM を外し、改行を \n にそろえる）
+        return read_text_file(target).text
     except (OSError, UnicodeDecodeError):
         return None
+
+
+def _decision_text(current: str | object | None, cwd: Path | None, path: str) -> str | None:
+    """番号の判断に使う全文。差分には大きすぎるファイルも、判断のためには読む。"""
+    if current is _TOO_LARGE:
+        current = _read_current(cwd, path, whole=True)
+    return current if isinstance(current, str) else None
 
 
 _DELETE_PREVIEW_ENTRIES = 10
@@ -1572,7 +1582,7 @@ def _preview_body(
         # 行番号ごと写した old・new は、ツールと同じ判断（ファイルも見る）で外して見せる。
         shown = _read_current(cwd, str(raw.get("path", "")))
         old, new = read_file.unnumbered_for(
-            shown if isinstance(shown, str) else None, old, new
+            _decision_text(shown, cwd, str(raw.get("path", ""))), old, new
         ) or (old, new)
         if detailed:
             return _diff_preview(path, old, new, True, split)
