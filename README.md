@@ -16,21 +16,21 @@
 
 ---
 
-SATSUMAESTRO reads code, designs changes, edits files and runs commands by repeating one loop — stream
-the model's reply, call tools, check permissions, run them and return the results — so that it
-writes code while keeping security in place. It is built mainly for local LLMs, and it also
-works with the
+SATSUMAESTRO writes code securely by repeating one loop to read code, design changes, edit files and
+run commands: stream the model's reply, call tools, check permissions, run them and return the
+results. It is built mainly for local LLMs, and it also works with
 [supported cloud LLMs](https://github.com/KATOI-T/SATSUMAESTRO/blob/main/docs/providers.md#providers).
 
-See the
-[recommended models](https://github.com/KATOI-T/SATSUMAESTRO/blob/main/docs/models.md#choosing-a-model).
+Recommended models are listed under
+[Choosing a model](https://github.com/KATOI-T/SATSUMAESTRO/blob/main/docs/models.md#choosing-a-model).
 
 ## Comparison with other tools
 
-Results on all 225 Aider Polyglot tasks, with each harness running the same model (gpt-oss:120b)
-under the same conditions.
+We ran all 225 Aider Polyglot tasks with each harness, using the same model (gpt-oss:120b) under
+the same conditions.
 
-Compared with OpenCode, the pass rate and the speed are about the same, and token use came out at about half.
+Compared with OpenCode, the pass rate and speed were about the same, while token use was about
+half.
 
 ![Aider Polyglot, 225 tasks with gpt-oss:120b. Tasks passed: SATSUMAESTRO 212, OpenCode 219, aider 105. Tokens per passed task: 104K, 221K and 28K. Median time per task: 73 s, 75 s and 62 s.](https://raw.githubusercontent.com/KATOI-T/SATSUMAESTRO/main/docs/images/polyglot-comparison.png)
 
@@ -43,7 +43,7 @@ Compared with OpenCode, the pass rate and the speed are about the same, and toke
 | Tokens per passed task | 104K | 221K | 28K |
 | Round trips per task, median | 8 | 13 | 2 |
 
-How to run it yourself is in
+To run the benchmark yourself, see
 [CONTRIBUTING.md](https://github.com/KATOI-T/SATSUMAESTRO/blob/main/CONTRIBUTING.md#evaluations).
 
 ## Installation
@@ -59,11 +59,11 @@ brew install katoi-t/tap/satsumaestro
 ```
 
 See [Requirements and installation](https://github.com/KATOI-T/SATSUMAESTRO/blob/main/docs/install.md)
-for the details.
+for details.
 
 ## Quick start
 
-Write the server and the model in `~/.satsuma/settings.json`.
+Set the server and the model in `~/.satsuma/settings.json`.
 
 For Ollama on your own machine:
 
@@ -91,9 +91,10 @@ For LM Studio and other servers, and for cloud LLMs, see
 
 Once it is running, Shift+Tab switches between two modes:
 
-- **code** (default): reads and edits the files in your project. Bash commands that are not
-  read-only, and deleting files, ask first.
-- **plan**: only reads and writes a plan file, then asks you to approve the plan before building it.
+- **code** (default): reads and edits the files in your project. It asks before running Bash
+  commands that are not read-only and before deleting files.
+- **plan**: only reads files and writes a plan, then asks you to approve the plan before building
+  it.
 
 ## Guides
 
