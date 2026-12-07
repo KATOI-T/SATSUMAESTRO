@@ -18,8 +18,9 @@
 
 SATSUMAESTRO reads code, designs changes, edits files and runs commands by repeating one loop — stream
 the model's reply, call tools, check permissions, run them and return the results — so that it
-writes code while keeping security in place. It is built mainly for local LLMs, and it can use
-cloud LLMs too.
+writes code while keeping security in place. It is built mainly for local LLMs, and it also
+works with the
+[supported cloud LLMs](https://github.com/KATOI-T/SATSUMAESTRO/blob/main/docs/providers.md#providers).
 
 See the
 [recommended models](https://github.com/KATOI-T/SATSUMAESTRO/blob/main/docs/models.md#choosing-a-model).
@@ -88,28 +89,29 @@ The model needs a context window of 16K tokens or more; see
 For LM Studio and other servers, and for cloud LLMs, see
 [Servers and providers](https://github.com/KATOI-T/SATSUMAESTRO/blob/main/docs/providers.md).
 
-## Modes
-
-Shift+Tab switches between two modes:
+Once it is running, Shift+Tab switches between two modes:
 
 - **code** (default): reads and edits the files in your project. Bash commands that are not
   read-only, and deleting files, ask first.
 - **plan**: only reads and writes a plan file, then asks you to approve the plan before building it.
 
-See [Using the REPL](https://github.com/KATOI-T/SATSUMAESTRO/blob/main/docs/repl.md) for the commands and
-more.
+## Guides
 
-## Documentation
+- [Requirements and installation](https://github.com/KATOI-T/SATSUMAESTRO/blob/main/docs/install.md): supported systems, installing with uv,
+  Homebrew, pipx, pip or from the GitHub source, updating, and Windows
+- [Models and the context window](https://github.com/KATOI-T/SATSUMAESTRO/blob/main/docs/models.md): a quick start with Ollama, choosing a
+  model, and setting the context window
+- [Using the REPL](https://github.com/KATOI-T/SATSUMAESTRO/blob/main/docs/repl.md): commands, the input box, modes, languages and what the
+  screen shows
+- [Servers and providers](https://github.com/KATOI-T/SATSUMAESTRO/blob/main/docs/providers.md): Ollama, LM Studio, llama.cpp and the cloud
+  providers, and a server on another machine
+- [Settings](https://github.com/KATOI-T/SATSUMAESTRO/blob/main/docs/settings.md): settings files and trust, instruction files, web search and
+  web fetch, and optional features (RAG, LSP, MCP, skills)
+- [Permissions and safety](https://github.com/KATOI-T/SATSUMAESTRO/blob/main/docs/permissions.md): the permission policy, confirmation cards,
+  the jail, secret files and the limits of the sandbox
 
-For setup, providers, settings and permissions, see the
-[documentation](https://github.com/KATOI-T/SATSUMAESTRO/blob/main/docs/README.md).
+## About the project
 
-## Contributing, security and license
-
-- **Contributing**: see [CONTRIBUTING.md](https://github.com/KATOI-T/SATSUMAESTRO/blob/main/CONTRIBUTING.md) (development setup, tests and the DCO
-  sign-off) and our [Code of Conduct](https://github.com/KATOI-T/SATSUMAESTRO/blob/main/CODE_OF_CONDUCT.md).
-- **Security**: report vulnerabilities privately, as described in [SECURITY.md](https://github.com/KATOI-T/SATSUMAESTRO/blob/main/SECURITY.md).
-- **Changes**: see [CHANGELOG.md](https://github.com/KATOI-T/SATSUMAESTRO/blob/main/CHANGELOG.md).
 - **License**: SATSUMAESTRO is licensed under the [Apache License 2.0](https://github.com/KATOI-T/SATSUMAESTRO/blob/main/LICENSE). Notices for
   third-party material in the tests and evaluation suites are in [NOTICE](https://github.com/KATOI-T/SATSUMAESTRO/blob/main/NOTICE).
 - **Trademark**: SATSUMAESTRO is a trademark of KATO IT, LLC (application pending). See
@@ -118,8 +120,7 @@ For setup, providers, settings and permissions, see the
   <https://github.com/KATOI-T/SATSUMAESTRO>, the `satsumaestro` package on PyPI
   (<https://pypi.org/project/satsumaestro/>) and the Homebrew tap `katoi-t/tap`
   (<https://github.com/KATOI-T/homebrew-tap>). Copies elsewhere are not maintained by us.
-
-SATSUMAESTRO is not affiliated with Anthropic or OpenAI. It reads instruction files written for
-other tools as they are, such as `CLAUDE.md` (Claude Code) and `AGENTS.md` (OpenAI Codex and
-others), and follows some Claude Code conventions such as `<system-reminder>` tags. Other product
-names are trademarks of their respective owners.
+- **Changes**: see [CHANGELOG.md](https://github.com/KATOI-T/SATSUMAESTRO/blob/main/CHANGELOG.md).
+- **Security**: report vulnerabilities privately, as described in [SECURITY.md](https://github.com/KATOI-T/SATSUMAESTRO/blob/main/SECURITY.md).
+- **Contributing**: see [CONTRIBUTING.md](https://github.com/KATOI-T/SATSUMAESTRO/blob/main/CONTRIBUTING.md) (development setup, tests and the
+  DCO sign-off) and our [Code of Conduct](https://github.com/KATOI-T/SATSUMAESTRO/blob/main/CODE_OF_CONDUCT.md).

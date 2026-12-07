@@ -65,6 +65,11 @@ In each place it reads the first one found in this order. A `SATSUMA.md` means t
 - Instruction files are plain text that is never run, so they are read even in untrusted
   directories.
 
+SATSUMAESTRO is not affiliated with Anthropic or OpenAI. It reads instruction files written for
+other tools as they are, such as `CLAUDE.md` (Claude Code) and `AGENTS.md` (OpenAI Codex and
+others), and follows some Claude Code conventions such as `<system-reminder>` tags. Other product
+names are trademarks of their respective owners.
+
 ## Web search and web fetch
 
 Both are **off by default** and are not shown to the model as tools. Their settings go under

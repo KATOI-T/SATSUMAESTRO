@@ -16,7 +16,7 @@
 
 ---
 
-SATSUMAESTROは、コードを読み、設計をして、ファイルを書き換え、コマンドを実行する、という作業を「モデルの応答を流す → ツールを呼ぶ → 権限を確かめる → 実行する → 結果を返す」と繰り返すことで、セキュリティを担保しながらコード生成を行うツールです。主にローカルLLMでの動作を想定して作られていますが、クラウドLLMでも使用可能です。
+SATSUMAESTROは、コードを読み、設計をして、ファイルを書き換え、コマンドを実行する、という作業を「モデルの応答を流す → ツールを呼ぶ → 権限を確かめる → 実行する → 結果を返す」と繰り返すことで、セキュリティを担保しながらコード生成を行うツールです。主にローカルLLMでの動作を想定して作られていますが、[対象のクラウドLLM](docs/providers.ja.md#プロバイダ)でも動作します。
 
 ※推奨モデルは[こちら](docs/models.ja.md#モデルの選び方)から参照できます
 
@@ -78,26 +78,25 @@ stro
 
 モデルの文脈の窓は16Kトークン以上が必要です。窓の決め方は[モデルと文脈の窓](docs/models.ja.md)に、LM Studioなどのサーバと、クラウドLLMの設定は[サーバとプロバイダ](docs/providers.ja.md)にあります。
 
-## モード
-
-Shift+Tabで2つのモードを切り替えます。
+起動した後は、Shift+Tabで2つのモードを切り替えられます。
 
 - **code**（既定）: 作業場所のファイルを読み、書き換えます。読み取りだけでないbashのコマンドと、ファイルの削除は確認します
 - **plan**: 読むことと計画ファイルを書くことだけをし、作る前に計画の承認を求めます
 
-コマンドなどは[REPLの使い方](docs/repl.ja.md)にあります。
+## 詳しい使い方
 
-## 文書
+- [動作環境と入れ方](docs/install.ja.md): 対応する環境、uv・Homebrew・pipx・pip・GitHubのソースからの入れ方、更新、Windows
+- [モデルと文脈の窓](docs/models.ja.md): Ollamaで始める手順、モデルの選び方、文脈の窓の決め方
+- [REPLの使い方](docs/repl.ja.md): コマンド・入力欄・モード・言語・画面の表示
+- [サーバとプロバイダ](docs/providers.ja.md): Ollama・LM Studio・llama.cpp・クラウドのプロバイダ、別のマシンのサーバ
+- [設定](docs/settings.ja.md): 設定のファイルと信頼、指示ファイル、Web検索とWeb取得、任意の機能（RAG・LSP・MCP・スキル）
+- [権限と安全](docs/permissions.ja.md): 権限ポリシー・確認カード・jail・秘密ファイル・サンドボックスの限界
 
-設定・プロバイダ・権限などは[文書](docs/README.ja.md)にあります。
+## プロジェクトについて
 
-## 貢献・セキュリティ・ライセンス
-
-- **貢献**: [CONTRIBUTING.md](CONTRIBUTING.md)（開発の準備・テスト・DCOの署名。英語）と[行動規範](CODE_OF_CONDUCT.md)をご覧ください
-- **セキュリティ**: 脆弱性は[SECURITY.md](SECURITY.md)の手順で非公開に報告してください
-- **変更履歴**: [CHANGELOG.md](CHANGELOG.md)
 - **ライセンス**: SATSUMAESTROは[Apache License 2.0](LICENSE)で公開しています。テストと評価に含めた第三者の素材の表示は[NOTICE](NOTICE)にまとめています
 - **商標**: SATSUMAESTROはKATO IT, LLCの商標です（出願中）。名前の使い方は[TRADEMARK.md](TRADEMARK.md)をご覧ください
 - **公式の配布元**: 公式のリポジトリと配布元は<https://github.com/KATOI-T/SATSUMAESTRO>・PyPIの`satsumaestro`（<https://pypi.org/project/satsumaestro/>）・Homebrewのtap `katoi-t/tap`（<https://github.com/KATOI-T/homebrew-tap>）だけです。ほかの場所の写しは私たちが管理するものではありません
-
-SATSUMAESTROはAnthropicともOpenAIとも無関係です。ほかのツール向けの指示ファイル（Claude Codeの`CLAUDE.md`、OpenAI Codexなどの`AGENTS.md`）をそのまま読め、`<system-reminder>`タグなどClaude Codeの慣習の一部とも互換です。記載の製品名は、それぞれの持ち主の商標です。
+- **変更履歴**: [CHANGELOG.md](CHANGELOG.md)
+- **セキュリティ**: 脆弱性は[SECURITY.md](SECURITY.md)の手順で非公開に報告してください
+- **貢献**: [CONTRIBUTING.md](CONTRIBUTING.md)（開発の準備・テスト・DCOの署名。英語）と[行動規範](CODE_OF_CONDUCT.md)をご覧ください

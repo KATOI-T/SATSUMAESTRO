@@ -41,6 +41,8 @@
 - 読む量は2つの合計で16,000字までです。超えた分は切り、切ったファイルと載せきれなかったファイルのパスをモデルに伝えます（必要ならモデルが`read_file`で読みます）
 - 指示ファイルは実行されない文なので、信頼していないディレクトリでも読みます
 
+SATSUMAESTROはAnthropicともOpenAIとも無関係です。ほかのツール向けの指示ファイル（Claude Codeの`CLAUDE.md`、OpenAI Codexなどの`AGENTS.md`）をそのまま読め、`<system-reminder>`タグなどClaude Codeの慣習の一部とも互換です。記載の製品名は、それぞれの持ち主の商標です。
+
 ## Web検索とWeb取得
 
 どちらも**既定で無効**で、モデルにツールとして見せません。設定は`tools`の下に書きます（`tools.web_search`と`tools.web_fetch`）。0.5のように最上位に書いた設定（`web_search`と`web_fetch`）も当面は読み、起動時にそのファイルを示して知らせます。
