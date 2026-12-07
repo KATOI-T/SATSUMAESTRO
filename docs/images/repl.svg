@@ -4,47 +4,47 @@
 <rect x="0.5" y="0.5" width="875.00" height="927.00" rx="10" fill="none" stroke="#3f3f46"/>
 <circle cx="20" cy="17" r="6" fill="#ff5f57"/><circle cx="40" cy="17" r="6" fill="#febc2e"/><circle cx="60" cy="17" r="6" fill="#28c840"/>
 <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="14.0" xml:space="preserve">
-<text x="18.00" y="61.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7" font-weight="bold">&gt;</text>
-<text x="34.80" y="61.32" textLength="25.20" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">Run</text>
-<text x="68.40" y="61.32" textLength="50.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">python</text>
-<text x="127.20" y="61.32" textLength="109.20" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">test_stats.py</text>
-<text x="244.80" y="61.32" textLength="25.20" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">and</text>
-<text x="278.40" y="61.32" textLength="25.20" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">fix</text>
-<text x="312.00" y="61.32" textLength="33.60" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">what</text>
-<text x="354.00" y="61.32" textLength="50.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">fails.</text>
+<text x="18.00" y="61.32" fill="#e4e4e7" font-weight="bold">&gt;</text>
+<text x="34.80 43.20 51.60" y="61.32" fill="#e4e4e7">Run</text>
+<text x="68.40 76.80 85.20 93.60 102.00 110.40" y="61.32" fill="#e4e4e7">python</text>
+<text x="127.20 135.60 144.00 152.40 160.80 169.20 177.60 186.00 194.40 202.80 211.20 219.60 228.00" y="61.32" fill="#e4e4e7">test_stats.py</text>
+<text x="244.80 253.20 261.60" y="61.32" fill="#e4e4e7">and</text>
+<text x="278.40 286.80 295.20" y="61.32" fill="#e4e4e7">fix</text>
+<text x="312.00 320.40 328.80 337.20" y="61.32" fill="#e4e4e7">what</text>
+<text x="354.00 362.40 370.80 379.20 387.60 396.00" y="61.32" fill="#e4e4e7">fails.</text>
 <circle cx="22.20" cy="93.00" r="3.53" fill="#66bb6a"/>
-<text x="34.80" y="97.32" textLength="25.20" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7" font-weight="bold">Run</text>
-<text x="68.40" y="97.32" textLength="58.80" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7" font-weight="bold">command</text>
-<text x="127.20" y="97.32" textLength="25.20" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">(ls</text>
-<text x="160.80" y="97.32" textLength="25.20" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">-R)</text>
+<text x="34.80 43.20 51.60" y="97.32" fill="#e4e4e7" font-weight="bold">Run</text>
+<text x="68.40 76.80 85.20 93.60 102.00 110.40 118.80" y="97.32" fill="#e4e4e7" font-weight="bold">command</text>
+<text x="127.20 135.60 144.00" y="97.32" fill="#e4e4e7">(ls</text>
+<text x="160.80 169.20 177.60" y="97.32" fill="#e4e4e7">-R)</text>
 <path d="M37.74,103.00V113.00H43.20" stroke="#e4e4e7" stroke-width="1" fill="none"/>
-<text x="60.00" y="115.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">✓</text>
-<text x="76.80" y="115.32" textLength="33.60" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">Done</text>
-<text x="118.80" y="115.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">·</text>
-<text x="135.60" y="115.32" textLength="50.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">output</text>
-<text x="194.40" y="115.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">6</text>
-<text x="211.20" y="115.32" textLength="42.00" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">lines</text>
-<text x="261.60" y="115.32" textLength="67.20" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">(/expand</text>
-<text x="337.20" y="115.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">1</text>
-<text x="354.00" y="115.32" textLength="16.80" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">to</text>
-<text x="379.20" y="115.32" textLength="33.60" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">show</text>
-<text x="421.20" y="115.32" textLength="42.00" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">them)</text>
+<text x="60.00" y="115.32" fill="#e4e4e7">✓</text>
+<text x="76.80 85.20 93.60 102.00" y="115.32" fill="#e4e4e7">Done</text>
+<text x="118.80" y="115.32" fill="#e4e4e7">·</text>
+<text x="135.60 144.00 152.40 160.80 169.20 177.60" y="115.32" fill="#e4e4e7">output</text>
+<text x="194.40" y="115.32" fill="#e4e4e7">6</text>
+<text x="211.20 219.60 228.00 236.40 244.80" y="115.32" fill="#e4e4e7">lines</text>
+<text x="261.60 270.00 278.40 286.80 295.20 303.60 312.00 320.40" y="115.32" fill="#e4e4e7">(/expand</text>
+<text x="337.20" y="115.32" fill="#e4e4e7">1</text>
+<text x="354.00 362.40" y="115.32" fill="#e4e4e7">to</text>
+<text x="379.20 387.60 396.00 404.40" y="115.32" fill="#e4e4e7">show</text>
+<text x="421.20 429.60 438.00 446.40 454.80" y="115.32" fill="#e4e4e7">them)</text>
 <circle cx="22.20" cy="147.00" r="3.53" fill="#e4e4e7"/>
-<text x="34.80" y="151.32" textLength="25.20" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7" font-weight="bold">Run</text>
-<text x="68.40" y="151.32" textLength="58.80" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7" font-weight="bold">command</text>
-<text x="127.20" y="151.32" textLength="67.20" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">(python3</text>
-<text x="202.80" y="151.32" textLength="117.60" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">test_stats.py)</text>
+<text x="34.80 43.20 51.60" y="151.32" fill="#e4e4e7" font-weight="bold">Run</text>
+<text x="68.40 76.80 85.20 93.60 102.00 110.40 118.80" y="151.32" fill="#e4e4e7" font-weight="bold">command</text>
+<text x="127.20 135.60 144.00 152.40 160.80 169.20 177.60 186.00" y="151.32" fill="#e4e4e7">(python3</text>
+<text x="202.80 211.20 219.60 228.00 236.40 244.80 253.20 261.60 270.00 278.40 286.80 295.20 303.60 312.00" y="151.32" fill="#e4e4e7">test_stats.py)</text>
 <path d="M26.45,165.00H26.40Q22.20,165.00 22.20,169.20V174.05" stroke="#ffca28" stroke-width="1" fill="none"/>
 <path d="M26.40,165.00H30.60M30.60,165.00H34.85" stroke="#ffca28" stroke-width="1.0" fill="none"/>
 <path d="M362.40,165.00H366.60M366.60,165.00H370.85" stroke="#ffca28" stroke-width="1.0" fill="none"/>
 <path d="M370.80,165.00H370.80Q375.00,165.00 375.00,169.20V174.05" stroke="#ffca28" stroke-width="1" fill="none"/>
-<text x="43.20" y="169.32" textLength="92.40" lengthAdjust="spacingAndGlyphs" fill="#ffca28">Permission:</text>
-<text x="144.00" y="169.32" textLength="33.60" lengthAdjust="spacingAndGlyphs" fill="#ffca28">bash</text>
-<text x="186.00" y="169.32" textLength="168.00" lengthAdjust="spacingAndGlyphs" fill="#ffca28">(danger-full-access)</text>
+<text x="43.20 51.60 60.00 68.40 76.80 85.20 93.60 102.00 110.40 118.80 127.20" y="169.32" fill="#ffca28">Permission:</text>
+<text x="144.00 152.40 160.80 169.20" y="169.32" fill="#ffca28">bash</text>
+<text x="186.00 194.40 202.80 211.20 219.60 228.00 236.40 244.80 253.20 261.60 270.00 278.40 286.80 295.20 303.60 312.00 320.40 328.80 337.20 345.60" y="169.32" fill="#ffca28">(danger-full-access)</text>
 <path d="M22.20,174.00V183.00M22.20,183.00V192.05" stroke="#ffca28" stroke-width="1.0" fill="none"/>
 <path d="M375.00,174.00V183.00M375.00,183.00V192.05" stroke="#ffca28" stroke-width="1.0" fill="none"/>
-<text x="34.80" y="187.32" textLength="58.80" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">python3</text>
-<text x="102.00" y="187.32" textLength="109.20" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">test_stats.py</text>
+<text x="34.80 43.20 51.60 60.00 68.40 76.80 85.20" y="187.32" fill="#e4e4e7">python3</text>
+<text x="102.00 110.40 118.80 127.20 135.60 144.00 152.40 160.80 169.20 177.60 186.00 194.40 202.80" y="187.32" fill="#e4e4e7">test_stats.py</text>
 <path d="M26.45,201.00H26.40Q22.20,201.00 22.20,196.80V192.00" stroke="#ffca28" stroke-width="1" fill="none"/>
 <path d="M26.40,201.00H30.60M30.60,201.00H34.85" stroke="#ffca28" stroke-width="1.0" fill="none"/>
 <path d="M34.80,201.00H39.00M39.00,201.00H43.25" stroke="#ffca28" stroke-width="1.0" fill="none"/>
@@ -88,199 +88,199 @@
 <path d="M354.00,201.00H358.20M358.20,201.00H362.45" stroke="#ffca28" stroke-width="1.0" fill="none"/>
 <path d="M362.40,201.00H366.60M366.60,201.00H370.85" stroke="#ffca28" stroke-width="1.0" fill="none"/>
 <path d="M370.80,201.00H370.80Q375.00,201.00 375.00,196.80V192.00" stroke="#ffca28" stroke-width="1" fill="none"/>
-<text x="18.00" y="223.32" textLength="42.00" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">Allow</text>
-<text x="68.40" y="223.32" textLength="42.00" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">this?</text>
-<text x="118.80" y="223.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7" font-weight="bold">[</text>
-<text x="127.20" y="223.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#ffca28">y</text>
-<text x="135.60" y="223.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">=</text>
-<text x="144.00" y="223.32" textLength="42.00" lengthAdjust="spacingAndGlyphs" fill="#ab47bc">allow</text>
-<text x="194.40" y="223.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#ab47bc">/</text>
-<text x="211.20" y="223.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#ffca28">n</text>
-<text x="219.60" y="223.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">=</text>
-<text x="228.00" y="223.32" textLength="33.60" lengthAdjust="spacingAndGlyphs" fill="#ab47bc">deny</text>
-<text x="270.00" y="223.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#ab47bc">/</text>
-<text x="286.80" y="223.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#ffca28">a</text>
-<text x="295.20" y="223.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">=</text>
-<text x="303.60" y="223.32" textLength="50.40" lengthAdjust="spacingAndGlyphs" fill="#ab47bc">always</text>
-<text x="362.40" y="223.32" textLength="42.00" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">allow</text>
-<text x="412.80" y="223.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#ab47bc">/</text>
-<text x="429.60" y="223.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#ffca28">d</text>
-<text x="438.00" y="223.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">=</text>
-<text x="446.40" y="223.32" textLength="58.80" lengthAdjust="spacingAndGlyphs" fill="#ab47bc">details</text>
-<text x="505.20" y="223.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7" font-weight="bold">]</text>
-<text x="513.60" y="223.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">:</text>
-<text x="530.40" y="223.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">a</text>
+<text x="18.00 26.40 34.80 43.20 51.60" y="223.32" fill="#e4e4e7">Allow</text>
+<text x="68.40 76.80 85.20 93.60 102.00" y="223.32" fill="#e4e4e7">this?</text>
+<text x="118.80" y="223.32" fill="#e4e4e7" font-weight="bold">[</text>
+<text x="127.20" y="223.32" fill="#ffca28">y</text>
+<text x="135.60" y="223.32" fill="#e4e4e7">=</text>
+<text x="144.00 152.40 160.80 169.20 177.60" y="223.32" fill="#ab47bc">allow</text>
+<text x="194.40" y="223.32" fill="#ab47bc">/</text>
+<text x="211.20" y="223.32" fill="#ffca28">n</text>
+<text x="219.60" y="223.32" fill="#e4e4e7">=</text>
+<text x="228.00 236.40 244.80 253.20" y="223.32" fill="#ab47bc">deny</text>
+<text x="270.00" y="223.32" fill="#ab47bc">/</text>
+<text x="286.80" y="223.32" fill="#ffca28">a</text>
+<text x="295.20" y="223.32" fill="#e4e4e7">=</text>
+<text x="303.60 312.00 320.40 328.80 337.20 345.60" y="223.32" fill="#ab47bc">always</text>
+<text x="362.40 370.80 379.20 387.60 396.00" y="223.32" fill="#e4e4e7">allow</text>
+<text x="412.80" y="223.32" fill="#ab47bc">/</text>
+<text x="429.60" y="223.32" fill="#ffca28">d</text>
+<text x="438.00" y="223.32" fill="#e4e4e7">=</text>
+<text x="446.40 454.80 463.20 471.60 480.00 488.40 496.80" y="223.32" fill="#ab47bc">details</text>
+<text x="505.20" y="223.32" fill="#e4e4e7" font-weight="bold">]</text>
+<text x="513.60" y="223.32" fill="#e4e4e7">:</text>
+<text x="530.40" y="223.32" fill="#e4e4e7">a</text>
 <circle cx="22.20" cy="255.00" r="3.53" fill="#66bb6a"/>
-<text x="34.80" y="259.32" textLength="33.60" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7" font-weight="bold">Read</text>
-<text x="68.40" y="259.32" textLength="84.00" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">(stats.py)</text>
+<text x="34.80 43.20 51.60 60.00" y="259.32" fill="#e4e4e7" font-weight="bold">Read</text>
+<text x="68.40 76.80 85.20 93.60 102.00 110.40 118.80 127.20 135.60 144.00" y="259.32" fill="#e4e4e7">(stats.py)</text>
 <circle cx="22.20" cy="291.00" r="3.53" fill="#66bb6a"/>
-<text x="34.80" y="295.32" textLength="33.60" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7" font-weight="bold">Edit</text>
-<text x="68.40" y="295.32" textLength="84.00" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">(stats.py)</text>
+<text x="34.80 43.20 51.60 60.00" y="295.32" fill="#e4e4e7" font-weight="bold">Edit</text>
+<text x="68.40 76.80 85.20 93.60 102.00 110.40 118.80 127.20 135.60 144.00" y="295.32" fill="#e4e4e7">(stats.py)</text>
 <path d="M37.74,301.00V311.00H43.20" stroke="#e4e4e7" stroke-width="1" fill="none"/>
-<text x="60.00" y="313.32" textLength="42.00" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">Added</text>
-<text x="110.40" y="313.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7" font-weight="bold">7</text>
-<text x="127.20" y="313.32" textLength="50.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">lines,</text>
-<text x="186.00" y="313.32" textLength="58.80" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">removed</text>
-<text x="253.20" y="313.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7" font-weight="bold">4</text>
-<text x="270.00" y="313.32" textLength="42.00" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">lines</text>
-<text x="76.80" y="331.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">3</text>
-<text x="76.80" y="349.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">4</text>
-<text x="76.80" y="367.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">5</text>
-<text x="102.00" y="367.32" textLength="25.20" lengthAdjust="spacingAndGlyphs" fill="#66d9ef">def</text>
-<text x="135.60" y="367.32" textLength="50.40" lengthAdjust="spacingAndGlyphs" fill="#a6e22e">median</text>
-<text x="186.00" y="367.32" textLength="75.60" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">(values):</text>
+<text x="60.00 68.40 76.80 85.20 93.60" y="313.32" fill="#e4e4e7">Added</text>
+<text x="110.40" y="313.32" fill="#e4e4e7" font-weight="bold">7</text>
+<text x="127.20 135.60 144.00 152.40 160.80 169.20" y="313.32" fill="#e4e4e7">lines,</text>
+<text x="186.00 194.40 202.80 211.20 219.60 228.00 236.40" y="313.32" fill="#e4e4e7">removed</text>
+<text x="253.20" y="313.32" fill="#e4e4e7" font-weight="bold">4</text>
+<text x="270.00 278.40 286.80 295.20 303.60" y="313.32" fill="#e4e4e7">lines</text>
+<text x="76.80" y="331.32" fill="#e4e4e7">3</text>
+<text x="76.80" y="349.32" fill="#e4e4e7">4</text>
+<text x="76.80" y="367.32" fill="#e4e4e7">5</text>
+<text x="102.00 110.40 118.80" y="367.32" fill="#66d9ef">def</text>
+<text x="135.60 144.00 152.40 160.80 169.20 177.60" y="367.32" fill="#a6e22e">median</text>
+<text x="186.00 194.40 202.80 211.20 219.60 228.00 236.40 244.80 253.20" y="367.32" fill="#e4e4e7">(values):</text>
 <rect x="60.00" y="372.00" width="798.00" height="18.00" fill="#7a2936" shape-rendering="crispEdges"/>
-<text x="76.80" y="385.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">6</text>
-<text x="93.60" y="385.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">-</text>
-<text x="135.60" y="385.32" textLength="25.20" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">mid</text>
-<text x="169.20" y="385.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">=</text>
-<text x="186.00" y="385.32" textLength="92.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">len(values)</text>
-<text x="286.80" y="385.32" textLength="16.80" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">//</text>
-<text x="312.00" y="385.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">2</text>
+<text x="76.80" y="385.32" fill="#e4e4e7">6</text>
+<text x="93.60" y="385.32" fill="#e4e4e7">-</text>
+<text x="135.60 144.00 152.40" y="385.32" fill="#e4e4e7">mid</text>
+<text x="169.20" y="385.32" fill="#e4e4e7">=</text>
+<text x="186.00 194.40 202.80 211.20 219.60 228.00 236.40 244.80 253.20 261.60 270.00" y="385.32" fill="#e4e4e7">len(values)</text>
+<text x="286.80 295.20" y="385.32" fill="#e4e4e7">//</text>
+<text x="312.00" y="385.32" fill="#e4e4e7">2</text>
 <rect x="60.00" y="390.00" width="798.00" height="18.00" fill="#7a2936" shape-rendering="crispEdges"/>
-<text x="76.80" y="403.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">7</text>
-<text x="93.60" y="403.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">-</text>
-<text x="135.60" y="403.32" textLength="16.80" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">if</text>
-<text x="160.80" y="403.32" textLength="92.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">len(values)</text>
-<text x="261.60" y="403.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">%</text>
-<text x="278.40" y="403.32" textLength="16.80" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">2:</text>
+<text x="76.80" y="403.32" fill="#e4e4e7">7</text>
+<text x="93.60" y="403.32" fill="#e4e4e7">-</text>
+<text x="135.60 144.00" y="403.32" fill="#e4e4e7">if</text>
+<text x="160.80 169.20 177.60 186.00 194.40 202.80 211.20 219.60 228.00 236.40 244.80" y="403.32" fill="#e4e4e7">len(values)</text>
+<text x="261.60" y="403.32" fill="#e4e4e7">%</text>
+<text x="278.40 286.80" y="403.32" fill="#e4e4e7">2:</text>
 <rect x="60.00" y="408.00" width="798.00" height="18.00" fill="#7a2936" shape-rendering="crispEdges"/>
-<text x="76.80" y="421.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">8</text>
-<text x="93.60" y="421.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">-</text>
-<text x="169.20" y="421.32" textLength="50.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">return</text>
-<text x="228.00" y="421.32" textLength="92.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">values[mid]</text>
+<text x="76.80" y="421.32" fill="#e4e4e7">8</text>
+<text x="93.60" y="421.32" fill="#e4e4e7">-</text>
+<text x="169.20 177.60 186.00 194.40 202.80 211.20" y="421.32" fill="#e4e4e7">return</text>
+<text x="228.00 236.40 244.80 253.20 261.60 270.00 278.40 286.80 295.20 303.60 312.00" y="421.32" fill="#e4e4e7">values[mid]</text>
 <rect x="60.00" y="426.00" width="798.00" height="18.00" fill="#7a2936" shape-rendering="crispEdges"/>
-<text x="76.80" y="439.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">9</text>
-<text x="93.60" y="439.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">-</text>
-<text x="135.60" y="439.32" textLength="50.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">return</text>
-<text x="194.40" y="439.32" textLength="92.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">(values[mid</text>
-<text x="295.20" y="439.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">-</text>
-<text x="312.00" y="439.32" textLength="16.80" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">1]</text>
-<text x="337.20" y="439.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">+</text>
-<text x="354.00" y="439.32" textLength="100.80" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">values[mid])</text>
-<text x="463.20" y="439.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">/</text>
-<text x="480.00" y="439.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">2</text>
+<text x="76.80" y="439.32" fill="#e4e4e7">9</text>
+<text x="93.60" y="439.32" fill="#e4e4e7">-</text>
+<text x="135.60 144.00 152.40 160.80 169.20 177.60" y="439.32" fill="#e4e4e7">return</text>
+<text x="194.40 202.80 211.20 219.60 228.00 236.40 244.80 253.20 261.60 270.00 278.40" y="439.32" fill="#e4e4e7">(values[mid</text>
+<text x="295.20" y="439.32" fill="#e4e4e7">-</text>
+<text x="312.00 320.40" y="439.32" fill="#e4e4e7">1]</text>
+<text x="337.20" y="439.32" fill="#e4e4e7">+</text>
+<text x="354.00 362.40 370.80 379.20 387.60 396.00 404.40 412.80 421.20 429.60 438.00 446.40" y="439.32" fill="#e4e4e7">values[mid])</text>
+<text x="463.20" y="439.32" fill="#e4e4e7">/</text>
+<text x="480.00" y="439.32" fill="#e4e4e7">2</text>
 <rect x="60.00" y="444.00" width="798.00" height="18.00" fill="#225c2b" shape-rendering="crispEdges"/>
-<text x="76.80" y="457.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">6</text>
-<text x="93.60" y="457.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">+</text>
-<text x="135.60" y="457.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#959077">#</text>
-<text x="152.40" y="457.32" textLength="33.60" lengthAdjust="spacingAndGlyphs" fill="#959077">Sort</text>
-<text x="194.40" y="457.32" textLength="25.20" lengthAdjust="spacingAndGlyphs" fill="#959077">the</text>
-<text x="228.00" y="457.32" textLength="50.40" lengthAdjust="spacingAndGlyphs" fill="#959077">values</text>
-<text x="286.80" y="457.32" textLength="16.80" lengthAdjust="spacingAndGlyphs" fill="#959077">to</text>
-<text x="312.00" y="457.32" textLength="58.80" lengthAdjust="spacingAndGlyphs" fill="#959077">compute</text>
-<text x="379.20" y="457.32" textLength="25.20" lengthAdjust="spacingAndGlyphs" fill="#959077">the</text>
-<text x="412.80" y="457.32" textLength="92.40" lengthAdjust="spacingAndGlyphs" fill="#959077">statistical</text>
-<text x="513.60" y="457.32" textLength="50.40" lengthAdjust="spacingAndGlyphs" fill="#959077">median</text>
-<text x="572.40" y="457.32" textLength="84.00" lengthAdjust="spacingAndGlyphs" fill="#959077">correctly.</text>
+<text x="76.80" y="457.32" fill="#e4e4e7">6</text>
+<text x="93.60" y="457.32" fill="#e4e4e7">+</text>
+<text x="135.60" y="457.32" fill="#959077">#</text>
+<text x="152.40 160.80 169.20 177.60" y="457.32" fill="#959077">Sort</text>
+<text x="194.40 202.80 211.20" y="457.32" fill="#959077">the</text>
+<text x="228.00 236.40 244.80 253.20 261.60 270.00" y="457.32" fill="#959077">values</text>
+<text x="286.80 295.20" y="457.32" fill="#959077">to</text>
+<text x="312.00 320.40 328.80 337.20 345.60 354.00 362.40" y="457.32" fill="#959077">compute</text>
+<text x="379.20 387.60 396.00" y="457.32" fill="#959077">the</text>
+<text x="412.80 421.20 429.60 438.00 446.40 454.80 463.20 471.60 480.00 488.40 496.80" y="457.32" fill="#959077">statistical</text>
+<text x="513.60 522.00 530.40 538.80 547.20 555.60" y="457.32" fill="#959077">median</text>
+<text x="572.40 580.80 589.20 597.60 606.00 614.40 622.80 631.20 639.60 648.00" y="457.32" fill="#959077">correctly.</text>
 <rect x="60.00" y="462.00" width="798.00" height="18.00" fill="#225c2b" shape-rendering="crispEdges"/>
-<text x="76.80" y="475.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">7</text>
-<text x="93.60" y="475.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">+</text>
-<text x="135.60" y="475.32" textLength="92.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">sorted_vals</text>
-<text x="236.40" y="475.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#ff4689">=</text>
-<text x="253.20" y="475.32" textLength="117.60" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">sorted(values)</text>
+<text x="76.80" y="475.32" fill="#e4e4e7">7</text>
+<text x="93.60" y="475.32" fill="#e4e4e7">+</text>
+<text x="135.60 144.00 152.40 160.80 169.20 177.60 186.00 194.40 202.80 211.20 219.60" y="475.32" fill="#e4e4e7">sorted_vals</text>
+<text x="236.40" y="475.32" fill="#ff4689">=</text>
+<text x="253.20 261.60 270.00 278.40 286.80 295.20 303.60 312.00 320.40 328.80 337.20 345.60 354.00 362.40" y="475.32" fill="#e4e4e7">sorted(values)</text>
 <rect x="60.00" y="480.00" width="798.00" height="18.00" fill="#225c2b" shape-rendering="crispEdges"/>
-<text x="76.80" y="493.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">8</text>
-<text x="93.60" y="493.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">+</text>
-<text x="135.60" y="493.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">n</text>
-<text x="152.40" y="493.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#ff4689">=</text>
-<text x="169.20" y="493.32" textLength="134.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">len(sorted_vals)</text>
+<text x="76.80" y="493.32" fill="#e4e4e7">8</text>
+<text x="93.60" y="493.32" fill="#e4e4e7">+</text>
+<text x="135.60" y="493.32" fill="#e4e4e7">n</text>
+<text x="152.40" y="493.32" fill="#ff4689">=</text>
+<text x="169.20 177.60 186.00 194.40 202.80 211.20 219.60 228.00 236.40 244.80 253.20 261.60 270.00 278.40 286.80 295.20" y="493.32" fill="#e4e4e7">len(sorted_vals)</text>
 <rect x="60.00" y="498.00" width="798.00" height="18.00" fill="#225c2b" shape-rendering="crispEdges"/>
-<text x="76.80" y="511.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">9</text>
-<text x="93.60" y="511.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">+</text>
-<text x="135.60" y="511.32" textLength="25.20" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">mid</text>
-<text x="169.20" y="511.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#ff4689">=</text>
-<text x="186.00" y="511.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">n</text>
-<text x="202.80" y="511.32" textLength="16.80" lengthAdjust="spacingAndGlyphs" fill="#ff4689">//</text>
-<text x="228.00" y="511.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#ae81ff">2</text>
+<text x="76.80" y="511.32" fill="#e4e4e7">9</text>
+<text x="93.60" y="511.32" fill="#e4e4e7">+</text>
+<text x="135.60 144.00 152.40" y="511.32" fill="#e4e4e7">mid</text>
+<text x="169.20" y="511.32" fill="#ff4689">=</text>
+<text x="186.00" y="511.32" fill="#e4e4e7">n</text>
+<text x="202.80 211.20" y="511.32" fill="#ff4689">//</text>
+<text x="228.00" y="511.32" fill="#ae81ff">2</text>
 <rect x="60.00" y="516.00" width="798.00" height="18.00" fill="#225c2b" shape-rendering="crispEdges"/>
-<text x="68.40" y="529.32" textLength="16.80" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">10</text>
-<text x="93.60" y="529.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">+</text>
-<text x="135.60" y="529.32" textLength="16.80" lengthAdjust="spacingAndGlyphs" fill="#66d9ef">if</text>
-<text x="160.80" y="529.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">n</text>
-<text x="177.60" y="529.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#ff4689">%</text>
-<text x="194.40" y="529.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#ae81ff">2</text>
-<text x="202.80" y="529.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">:</text>
+<text x="68.40 76.80" y="529.32" fill="#e4e4e7">10</text>
+<text x="93.60" y="529.32" fill="#e4e4e7">+</text>
+<text x="135.60 144.00" y="529.32" fill="#66d9ef">if</text>
+<text x="160.80" y="529.32" fill="#e4e4e7">n</text>
+<text x="177.60" y="529.32" fill="#ff4689">%</text>
+<text x="194.40" y="529.32" fill="#ae81ff">2</text>
+<text x="202.80" y="529.32" fill="#e4e4e7">:</text>
 <rect x="60.00" y="534.00" width="798.00" height="18.00" fill="#225c2b" shape-rendering="crispEdges"/>
-<text x="68.40" y="547.32" textLength="16.80" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">11</text>
-<text x="93.60" y="547.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">+</text>
-<text x="169.20" y="547.32" textLength="50.40" lengthAdjust="spacingAndGlyphs" fill="#66d9ef">return</text>
-<text x="228.00" y="547.32" textLength="134.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">sorted_vals[mid]</text>
+<text x="68.40 76.80" y="547.32" fill="#e4e4e7">11</text>
+<text x="93.60" y="547.32" fill="#e4e4e7">+</text>
+<text x="169.20 177.60 186.00 194.40 202.80 211.20" y="547.32" fill="#66d9ef">return</text>
+<text x="228.00 236.40 244.80 253.20 261.60 270.00 278.40 286.80 295.20 303.60 312.00 320.40 328.80 337.20 345.60 354.00" y="547.32" fill="#e4e4e7">sorted_vals[mid]</text>
 <rect x="60.00" y="552.00" width="798.00" height="18.00" fill="#225c2b" shape-rendering="crispEdges"/>
-<text x="68.40" y="565.32" textLength="16.80" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">12</text>
-<text x="93.60" y="565.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">+</text>
-<text x="135.60" y="565.32" textLength="50.40" lengthAdjust="spacingAndGlyphs" fill="#66d9ef">return</text>
-<text x="194.40" y="565.32" textLength="134.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">(sorted_vals[mid</text>
-<text x="337.20" y="565.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#ff4689">-</text>
-<text x="354.00" y="565.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#ae81ff">1</text>
-<text x="362.40" y="565.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">]</text>
-<text x="379.20" y="565.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#ff4689">+</text>
-<text x="396.00" y="565.32" textLength="142.80" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">sorted_vals[mid])</text>
-<text x="547.20" y="565.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#ff4689">/</text>
-<text x="564.00" y="565.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#ae81ff">2</text>
-<text x="60.00" y="583.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">✓</text>
-<text x="76.80" y="583.32" textLength="33.60" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">Done</text>
+<text x="68.40 76.80" y="565.32" fill="#e4e4e7">12</text>
+<text x="93.60" y="565.32" fill="#e4e4e7">+</text>
+<text x="135.60 144.00 152.40 160.80 169.20 177.60" y="565.32" fill="#66d9ef">return</text>
+<text x="194.40 202.80 211.20 219.60 228.00 236.40 244.80 253.20 261.60 270.00 278.40 286.80 295.20 303.60 312.00 320.40" y="565.32" fill="#e4e4e7">(sorted_vals[mid</text>
+<text x="337.20" y="565.32" fill="#ff4689">-</text>
+<text x="354.00" y="565.32" fill="#ae81ff">1</text>
+<text x="362.40" y="565.32" fill="#e4e4e7">]</text>
+<text x="379.20" y="565.32" fill="#ff4689">+</text>
+<text x="396.00 404.40 412.80 421.20 429.60 438.00 446.40 454.80 463.20 471.60 480.00 488.40 496.80 505.20 513.60 522.00 530.40" y="565.32" fill="#e4e4e7">sorted_vals[mid])</text>
+<text x="547.20" y="565.32" fill="#ff4689">/</text>
+<text x="564.00" y="565.32" fill="#ae81ff">2</text>
+<text x="60.00" y="583.32" fill="#e4e4e7">✓</text>
+<text x="76.80 85.20 93.60 102.00" y="583.32" fill="#e4e4e7">Done</text>
 <circle cx="22.20" cy="615.00" r="3.53" fill="#66bb6a"/>
-<text x="34.80" y="619.32" textLength="25.20" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7" font-weight="bold">Run</text>
-<text x="68.40" y="619.32" textLength="58.80" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7" font-weight="bold">command</text>
-<text x="127.20" y="619.32" textLength="67.20" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">(python3</text>
-<text x="202.80" y="619.32" textLength="117.60" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">test_stats.py)</text>
+<text x="34.80 43.20 51.60" y="619.32" fill="#e4e4e7" font-weight="bold">Run</text>
+<text x="68.40 76.80 85.20 93.60 102.00 110.40 118.80" y="619.32" fill="#e4e4e7" font-weight="bold">command</text>
+<text x="127.20 135.60 144.00 152.40 160.80 169.20 177.60 186.00" y="619.32" fill="#e4e4e7">(python3</text>
+<text x="202.80 211.20 219.60 228.00 236.40 244.80 253.20 261.60 270.00 278.40 286.80 295.20 303.60 312.00" y="619.32" fill="#e4e4e7">test_stats.py)</text>
 <path d="M37.74,625.00V635.00H43.20" stroke="#e4e4e7" stroke-width="1" fill="none"/>
-<text x="60.00" y="637.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">3</text>
-<text x="76.80" y="637.32" textLength="58.80" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">passed,</text>
-<text x="144.00" y="637.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">0</text>
-<text x="160.80" y="637.32" textLength="50.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">failed</text>
-<text x="60.00" y="655.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">✓</text>
-<text x="76.80" y="655.32" textLength="33.60" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">Done</text>
+<text x="60.00" y="637.32" fill="#e4e4e7">3</text>
+<text x="76.80 85.20 93.60 102.00 110.40 118.80 127.20" y="637.32" fill="#e4e4e7">passed,</text>
+<text x="144.00" y="637.32" fill="#e4e4e7">0</text>
+<text x="160.80 169.20 177.60 186.00 194.40 202.80" y="637.32" fill="#e4e4e7">failed</text>
+<text x="60.00" y="655.32" fill="#e4e4e7">✓</text>
+<text x="76.80 85.20 93.60 102.00" y="655.32" fill="#e4e4e7">Done</text>
 <circle cx="22.20" cy="687.00" r="3.53" fill="#e4e4e7"/>
-<text x="34.80" y="691.32" textLength="92.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">Implemented</text>
-<text x="135.60" y="691.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">a</text>
-<text x="152.40" y="691.32" textLength="58.80" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">correct</text>
-<text x="219.60" y="691.32" textLength="50.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">median</text>
-<text x="278.40" y="691.32" textLength="92.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">calculation</text>
-<text x="379.20" y="691.32" textLength="16.80" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">by</text>
-<text x="404.40" y="691.32" textLength="58.80" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">sorting</text>
-<text x="471.60" y="691.32" textLength="25.20" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">the</text>
-<text x="505.20" y="691.32" textLength="42.00" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">input</text>
-<text x="555.60" y="691.32" textLength="50.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">values</text>
-<text x="614.40" y="691.32" textLength="50.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">before</text>
-<text x="673.20" y="691.32" textLength="75.60" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">computing</text>
-<text x="757.20" y="691.32" textLength="25.20" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">the</text>
-<text x="790.80" y="691.32" textLength="58.80" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">median.</text>
-<text x="34.80" y="709.32" textLength="25.20" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">All</text>
-<text x="68.40" y="709.32" textLength="42.00" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">tests</text>
-<text x="118.80" y="709.32" textLength="25.20" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">now</text>
-<text x="152.40" y="709.32" textLength="42.00" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">pass:</text>
-<text x="34.80" y="745.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#b1b9f9">3</text>
-<text x="51.60" y="745.32" textLength="58.80" lengthAdjust="spacingAndGlyphs" fill="#b1b9f9">passed,</text>
-<text x="118.80" y="745.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#b1b9f9">0</text>
-<text x="135.60" y="745.32" textLength="50.40" lengthAdjust="spacingAndGlyphs" fill="#b1b9f9">failed</text>
-<text x="34.80" y="781.32" textLength="25.20" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">The</text>
-<text x="68.40" y="781.32" textLength="50.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">median</text>
-<text x="127.20" y="781.32" textLength="67.20" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">function</text>
-<text x="202.80" y="781.32" textLength="25.20" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">now</text>
-<text x="236.40" y="781.32" textLength="58.80" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">handles</text>
-<text x="303.60" y="781.32" textLength="33.60" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">both</text>
-<text x="345.60" y="781.32" textLength="25.20" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">odd</text>
-<text x="379.20" y="781.32" textLength="25.20" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">and</text>
-<text x="412.80" y="781.32" textLength="33.60" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">even</text>
-<text x="454.80" y="781.32" textLength="50.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">length</text>
-<text x="513.60" y="781.32" textLength="42.00" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">lists</text>
-<text x="564.00" y="781.32" textLength="92.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">accurately.</text>
-<text x="34.80" y="817.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">—</text>
-<text x="51.60" y="817.32" textLength="50.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">output</text>
-<text x="110.40" y="817.32" textLength="25.20" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">561</text>
-<text x="144.00" y="817.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">·</text>
-<text x="160.80" y="817.32" textLength="42.00" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">input</text>
-<text x="211.20" y="817.32" textLength="42.00" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">18.8K</text>
-<text x="261.60" y="817.32" textLength="16.80" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">(6</text>
-<text x="286.80" y="817.32" textLength="75.60" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">requests)</text>
-<text x="370.80" y="817.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">·</text>
-<text x="387.60" y="817.32" textLength="58.80" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">context</text>
-<text x="454.80" y="817.32" textLength="92.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">3.45K/52.4K</text>
-<text x="555.60" y="817.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">·</text>
-<text x="572.40" y="817.32" textLength="42.00" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">total</text>
-<text x="622.80" y="817.32" textLength="25.20" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7">15s</text>
+<text x="34.80 43.20 51.60 60.00 68.40 76.80 85.20 93.60 102.00 110.40 118.80" y="691.32" fill="#e4e4e7">Implemented</text>
+<text x="135.60" y="691.32" fill="#e4e4e7">a</text>
+<text x="152.40 160.80 169.20 177.60 186.00 194.40 202.80" y="691.32" fill="#e4e4e7">correct</text>
+<text x="219.60 228.00 236.40 244.80 253.20 261.60" y="691.32" fill="#e4e4e7">median</text>
+<text x="278.40 286.80 295.20 303.60 312.00 320.40 328.80 337.20 345.60 354.00 362.40" y="691.32" fill="#e4e4e7">calculation</text>
+<text x="379.20 387.60" y="691.32" fill="#e4e4e7">by</text>
+<text x="404.40 412.80 421.20 429.60 438.00 446.40 454.80" y="691.32" fill="#e4e4e7">sorting</text>
+<text x="471.60 480.00 488.40" y="691.32" fill="#e4e4e7">the</text>
+<text x="505.20 513.60 522.00 530.40 538.80" y="691.32" fill="#e4e4e7">input</text>
+<text x="555.60 564.00 572.40 580.80 589.20 597.60" y="691.32" fill="#e4e4e7">values</text>
+<text x="614.40 622.80 631.20 639.60 648.00 656.40" y="691.32" fill="#e4e4e7">before</text>
+<text x="673.20 681.60 690.00 698.40 706.80 715.20 723.60 732.00 740.40" y="691.32" fill="#e4e4e7">computing</text>
+<text x="757.20 765.60 774.00" y="691.32" fill="#e4e4e7">the</text>
+<text x="790.80 799.20 807.60 816.00 824.40 832.80 841.20" y="691.32" fill="#e4e4e7">median.</text>
+<text x="34.80 43.20 51.60" y="709.32" fill="#e4e4e7">All</text>
+<text x="68.40 76.80 85.20 93.60 102.00" y="709.32" fill="#e4e4e7">tests</text>
+<text x="118.80 127.20 135.60" y="709.32" fill="#e4e4e7">now</text>
+<text x="152.40 160.80 169.20 177.60 186.00" y="709.32" fill="#e4e4e7">pass:</text>
+<text x="34.80" y="745.32" fill="#b1b9f9">3</text>
+<text x="51.60 60.00 68.40 76.80 85.20 93.60 102.00" y="745.32" fill="#b1b9f9">passed,</text>
+<text x="118.80" y="745.32" fill="#b1b9f9">0</text>
+<text x="135.60 144.00 152.40 160.80 169.20 177.60" y="745.32" fill="#b1b9f9">failed</text>
+<text x="34.80 43.20 51.60" y="781.32" fill="#e4e4e7">The</text>
+<text x="68.40 76.80 85.20 93.60 102.00 110.40" y="781.32" fill="#e4e4e7">median</text>
+<text x="127.20 135.60 144.00 152.40 160.80 169.20 177.60 186.00" y="781.32" fill="#e4e4e7">function</text>
+<text x="202.80 211.20 219.60" y="781.32" fill="#e4e4e7">now</text>
+<text x="236.40 244.80 253.20 261.60 270.00 278.40 286.80" y="781.32" fill="#e4e4e7">handles</text>
+<text x="303.60 312.00 320.40 328.80" y="781.32" fill="#e4e4e7">both</text>
+<text x="345.60 354.00 362.40" y="781.32" fill="#e4e4e7">odd</text>
+<text x="379.20 387.60 396.00" y="781.32" fill="#e4e4e7">and</text>
+<text x="412.80 421.20 429.60 438.00" y="781.32" fill="#e4e4e7">even</text>
+<text x="454.80 463.20 471.60 480.00 488.40 496.80" y="781.32" fill="#e4e4e7">length</text>
+<text x="513.60 522.00 530.40 538.80 547.20" y="781.32" fill="#e4e4e7">lists</text>
+<text x="564.00 572.40 580.80 589.20 597.60 606.00 614.40 622.80 631.20 639.60 648.00" y="781.32" fill="#e4e4e7">accurately.</text>
+<text x="34.80" y="817.32" fill="#e4e4e7">—</text>
+<text x="51.60 60.00 68.40 76.80 85.20 93.60" y="817.32" fill="#e4e4e7">output</text>
+<text x="110.40 118.80 127.20" y="817.32" fill="#e4e4e7">561</text>
+<text x="144.00" y="817.32" fill="#e4e4e7">·</text>
+<text x="160.80 169.20 177.60 186.00 194.40" y="817.32" fill="#e4e4e7">input</text>
+<text x="211.20 219.60 228.00 236.40 244.80" y="817.32" fill="#e4e4e7">18.8K</text>
+<text x="261.60 270.00" y="817.32" fill="#e4e4e7">(6</text>
+<text x="286.80 295.20 303.60 312.00 320.40 328.80 337.20 345.60 354.00" y="817.32" fill="#e4e4e7">requests)</text>
+<text x="370.80" y="817.32" fill="#e4e4e7">·</text>
+<text x="387.60 396.00 404.40 412.80 421.20 429.60 438.00" y="817.32" fill="#e4e4e7">context</text>
+<text x="454.80 463.20 471.60 480.00 488.40 496.80 505.20 513.60 522.00 530.40 538.80" y="817.32" fill="#e4e4e7">3.45K/52.4K</text>
+<text x="555.60" y="817.32" fill="#e4e4e7">·</text>
+<text x="572.40 580.80 589.20 597.60 606.00" y="817.32" fill="#e4e4e7">total</text>
+<text x="622.80 631.20 639.60" y="817.32" fill="#e4e4e7">15s</text>
 <path d="M18.00,849.00H22.20M22.20,849.00H26.45" stroke="#71717a" stroke-width="1.0" fill="none"/>
 <path d="M26.40,849.00H30.60M30.60,849.00H34.85" stroke="#71717a" stroke-width="1.0" fill="none"/>
 <path d="M34.80,849.00H39.00M39.00,849.00H43.25" stroke="#71717a" stroke-width="1.0" fill="none"/>
@@ -381,7 +381,7 @@
 <path d="M832.80,849.00H837.00M837.00,849.00H841.25" stroke="#71717a" stroke-width="1.0" fill="none"/>
 <path d="M841.20,849.00H845.40M845.40,849.00H849.65" stroke="#71717a" stroke-width="1.0" fill="none"/>
 <path d="M849.60,849.00H853.80M853.80,849.00H858.05" stroke="#71717a" stroke-width="1.0" fill="none"/>
-<text x="18.00" y="871.32" textLength="8.40" lengthAdjust="spacingAndGlyphs" fill="#e4e4e7" font-weight="bold">&gt;</text>
+<text x="18.00" y="871.32" fill="#e4e4e7" font-weight="bold">&gt;</text>
 <path d="M18.00,885.00H22.20M22.20,885.00H26.45" stroke="#71717a" stroke-width="1.0" fill="none"/>
 <path d="M26.40,885.00H30.60M30.60,885.00H34.85" stroke="#71717a" stroke-width="1.0" fill="none"/>
 <path d="M34.80,885.00H39.00M39.00,885.00H43.25" stroke="#71717a" stroke-width="1.0" fill="none"/>
@@ -482,7 +482,7 @@
 <path d="M832.80,885.00H837.00M837.00,885.00H841.25" stroke="#71717a" stroke-width="1.0" fill="none"/>
 <path d="M841.20,885.00H845.40M845.40,885.00H849.65" stroke="#71717a" stroke-width="1.0" fill="none"/>
 <path d="M849.60,885.00H853.80M853.80,885.00H858.05" stroke="#71717a" stroke-width="1.0" fill="none"/>
-<text x="34.80" y="907.32" textLength="33.60" lengthAdjust="spacingAndGlyphs" fill="#42a5f5" font-weight="bold">code</text>
-<text x="76.80" y="907.32" textLength="33.60" lengthAdjust="spacingAndGlyphs" fill="#71717a">mode</text>
-<text x="740.40" y="907.32" textLength="100.80" lengthAdjust="spacingAndGlyphs" fill="#71717a">gpt-oss:120b</text>
+<text x="34.80 43.20 51.60 60.00" y="907.32" fill="#42a5f5" font-weight="bold">code</text>
+<text x="76.80 85.20 93.60 102.00" y="907.32" fill="#71717a">mode</text>
+<text x="740.40 748.80 757.20 765.60 774.00 782.40 790.80 799.20 807.60 816.00 824.40 832.80" y="907.32" fill="#71717a">gpt-oss:120b</text>
 </g></svg>
