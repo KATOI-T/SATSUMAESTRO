@@ -1,8 +1,7 @@
 [project]
 name = "satsumaestro"
-dynamic = ["version"]
+dynamic = ["version", "readme"]
 description = "An agentic coding CLI that runs on local LLMs"
-readme = "README.md"
 requires-python = ">=3.12"          # 開発は 3.13、下限 3.12 を許容
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
@@ -63,11 +62,26 @@ satsuma = "satsumaestro.cli.app:main"
 stro = "satsumaestro.cli.app:main"
 
 [build-system]
-requires = ["hatchling>=1.27.0"]
+requires = ["hatchling>=1.27.0", "hatch-fancy-pypi-readme>=23.2.0"]
 build-backend = "hatchling.build"
 
 [tool.hatch.version]
 path = "satsumaestro/__about__.py"
+
+# PyPI の説明では、README.md の相対リンクをその版のタグの URL に替える。
+[tool.hatch.metadata.hooks.fancy-pypi-readme]
+content-type = "text/markdown"
+
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.fragments]]
+path = "README.md"
+
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.substitutions]]
+pattern = '(src="|\]\()(docs/images/[^")]+)'
+replacement = '\1https://raw.githubusercontent.com/KATOI-T/SATSUMAESTRO/v$HFPR_VERSION/\2'
+
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.substitutions]]
+pattern = '(href="|\]\()(?!https?://|#|mailto:)([^")]+)'
+replacement = '\1https://github.com/KATOI-T/SATSUMAESTRO/blob/v$HFPR_VERSION/\2'
 
 [tool.hatch.build.targets.wheel]
 packages = ["satsumaestro"]
