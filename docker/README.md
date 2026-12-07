@@ -37,7 +37,14 @@ SATSUMA_WEB_SEARCH_BASE_URL=http://localhost:8080
 ```
 
 ```json
-{"tools": {"web_search": {"provider": "searxng", "base_url": "http://localhost:8080"}}}
+{
+  "tools": {
+    "web_search": {
+      "provider": "searxng",
+      "base_url": "http://localhost:8080"
+    }
+  }
+}
 ```
 
 ## Change the port
@@ -71,7 +78,7 @@ and changes only:
 
 ## Using it from another machine
 
-Read [Using Ollama on another machine](../README.md#using-ollama-on-another-machine) first. The
+Read [Using Ollama on another machine](../docs/providers.md#using-ollama-on-another-machine) first. The
 compose file binds to `127.0.0.1` only. To accept other machines, change `ports` in
 [searxng/compose.yaml](searxng/compose.yaml):
 

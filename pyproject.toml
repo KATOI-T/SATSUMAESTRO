@@ -1,7 +1,7 @@
 [project]
 name = "satsumaestro"
 dynamic = ["version"]
-description = "An agentic coding CLI that also runs on local LLMs"
+description = "An agentic coding CLI that runs on local LLMs"
 readme = "README.md"
 requires-python = ">=3.12"          # 開発は 3.13、下限 3.12 を許容
 license = "Apache-2.0"

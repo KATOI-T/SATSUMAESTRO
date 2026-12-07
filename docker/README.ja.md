@@ -37,7 +37,14 @@ SATSUMA_WEB_SEARCH_BASE_URL=http://localhost:8080
 ```
 
 ```json
-{"tools": {"web_search": {"provider": "searxng", "base_url": "http://localhost:8080"}}}
+{
+  "tools": {
+    "web_search": {
+      "provider": "searxng",
+      "base_url": "http://localhost:8080"
+    }
+  }
+}
 ```
 
 ## ポートを変える
@@ -71,7 +78,7 @@ make searxng-up SATSUMA_SEARXNG_PORT=8081
 
 ## 別のマシンから使う
 
-先に README の[別のマシンの Ollama を使う](../README.ja.md#別のマシンの-ollama-を使う)を読んでください。
+先に[別のマシンのOllamaを使う](../docs/providers.ja.md#別のマシンのollamaを使う)を読んでください。
 compose は `127.0.0.1` にしか bind しません。ほかのマシンから使うには
 [searxng/compose.yaml](searxng/compose.yaml) の `ports` を変えます。
 

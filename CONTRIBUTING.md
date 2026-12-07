@@ -22,8 +22,8 @@ uv run satsumaestro --version
 ```
 
 Running against a real model needs [Ollama](https://ollama.com) (or another provider) and a model that
-supports tool calling; see the [README](README.md#quick-start-with-ollama). The checks below do not
-need a model or a GPU.
+supports tool calling; see [Quick start with Ollama](docs/models.md#quick-start-with-ollama). The
+checks below do not need a model or a GPU.
 
 ### Make targets
 
