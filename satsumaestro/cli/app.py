@@ -554,7 +554,7 @@ async def _assemble_runtime(
         rt.unconnected = connection.problem
         prompter: PermissionPrompter = (
             InteractivePrompter(
-                _console, plan_steps=cfg.guidance.plan_steps, redact=cfg.redaction.live, cwd=cwd
+                _console, plan_steps=cfg.guidance.plan_steps, redact=cfg.redaction.live
             )
             if interactive
             else DenyPrompter()
@@ -1793,7 +1793,6 @@ def _render_eval_report(report: EvalReport) -> None:
             f"syntax_warn={r.syntax_warnings}" if r.syntax_warnings else "",
             f"edit_miss={r.edit_mismatches}" if r.edit_mismatches else "",
             f"reindent={r.edit_reindents}" if r.edit_reindents else "",
-            f"lineno={r.line_numbers_removed}" if r.line_numbers_removed else "",
             f"stale={r.edit_stale_notes}" if r.edit_stale_notes else "",
             f"related={r.related_code_notes}" if r.related_code_notes else "",
             f"ow_rej={r.overwrite_rejects}" if r.overwrite_rejects else "",
@@ -1977,10 +1976,6 @@ def _event_counts() -> list[tuple[tuple[str, ...], Callable[..., str]]]:
         (
             ("edit_reindents",),
             lambda count: ui("cli.app.applied_with_matched_indentation", count=count),
-        ),
-        (
-            ("line_numbers_removed",),
-            lambda count: ui("cli.app.line_numbers_removed", count=count),
         ),
         (
             ("args_only_replies",),

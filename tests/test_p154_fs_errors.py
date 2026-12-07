@@ -107,7 +107,7 @@ async def test_read_file_escape_is_still_a_path_escape(ws: Path) -> None:
 
 async def test_read_file_success_is_unchanged(ws: Path) -> None:
     res = await ReadFile().run(ReadFile.Input(path="a.txt"), _ctx(ws))
-    assert not res.is_error and res.output == "     1\thello\n"
+    assert not res.is_error and res.output == "hello\n"
 
 
 async def test_edit_file_missing_and_directory(ws: Path) -> None:

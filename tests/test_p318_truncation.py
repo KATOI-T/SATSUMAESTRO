@@ -55,8 +55,7 @@ def _provider(*, kind: ProviderKind = ProviderKind.OPENAI) -> SequencedMockProvi
 def _runtime(
     tmp_path: Path, provider: SequencedMockProvider, config: RuntimeConfig | None = None
 ) -> ConversationRuntime:
-    # 行番号（7 字）を足した結果が約 8 万字になる行数
-    (tmp_path / "data.txt").write_text("0123456789abcdef\n" * 3_300, encoding="utf-8")
+    (tmp_path / "data.txt").write_text("0123456789abcdef\n" * 4_700, encoding="utf-8")
     return ConversationRuntime(
         session=new_session(tmp_path, "mock-model"),
         provider=provider,  # type: ignore[arg-type]

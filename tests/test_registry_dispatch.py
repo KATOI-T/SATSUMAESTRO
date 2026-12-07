@@ -18,7 +18,7 @@ async def test_typed_dispatch_read_file(tool_ctx: ToolContext) -> None:
     inp = reg.validate_input(call)
     result = await reg.run("read_file", inp, tool_ctx)
     assert isinstance(result, ToolResult)
-    assert result.output == "     1\thi"
+    assert result.output == "hi"
     assert result.is_error is False
 
 
