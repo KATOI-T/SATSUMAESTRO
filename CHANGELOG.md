@@ -5,6 +5,22 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `satsumaestro install-launcher` for Windows with Smart App Control on, which blocks the
+  `satsumaestro.exe`, `satsuma.exe` and `stro.exe` launchers that `uv tool install` writes because
+  they are not signed. It writes `satsumaestro.cmd`, `satsuma.cmd` and `stro.cmd`, which run the
+  tool environment's Python with `-m satsumaestro`, to `%LOCALAPPDATA%\satsumaestro\bin`, and puts
+  that folder first on the user `PATH`. Run it once with
+  `& "$(uv tool dir)\satsumaestro\Scripts\python.exe" -m satsumaestro install-launcher`; `--remove`
+  takes the launchers and the `PATH` entry away. See "Smart App Control" in `docs/install.md`.
+  ([#121](https://github.com/KATOI-T/SATSUMAESTRO/issues/121))
+- On Windows, `satsumaestro doctor` shows the Smart App Control state (`smart app control`), the
+  file each command starts and whether it is signed (`launcher`), and whether the Python is signed
+  (`python`), with what to do when one of them would be blocked.
+
 ## [0.5.5] - 2026-12-07
 
 ### Added
