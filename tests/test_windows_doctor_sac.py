@@ -154,9 +154,24 @@ def test_enforce_points_to_install_launcher_with_the_tool_python() -> None:
         "enforce", files=files_in(UV_BIN, ".exe"), signs={**SIGNED_PYTHONS, **UNSIGNED_EXE}
     )
     detail = found["launcher"][1]
-    assert f'& "{TOOL_PYTHON}" -m satsumaestro install-launcher' in detail
+    assert f"& '{TOOL_PYTHON}' -m satsumaestro install-launcher" in detail
     assert f"satsumaestro.exe, satsuma.exe, stro.exe in {UV_BIN} (not signed)" in detail
     assert "launcher row" in found["smart app control"][1]
+
+
+def test_the_command_keeps_dollar_and_backtick_and_doubles_apostrophes() -> None:
+    python = r"C:\Users\O'Brien\$py`x\python.exe"
+    with pinned_ui_language("en"):
+        found = windows_start_rows(
+            WINDOWS,
+            env=env_with(OURS, UV_BIN),
+            sac=lambda: "enforce",
+            signature=signatures({python: "signed", **UNSIGNED_EXE}),
+            exists=files_in(UV_BIN, ".exe").__contains__,
+            pythons=(python,),
+        )
+    detail = dict((c, d) for c, _, d in found)["launcher"]
+    assert r"& 'C:\Users\O''Brien\$py`x\python.exe' -m satsumaestro install-launcher" in detail
 
 
 def test_launchers_in_one_folder_share_one_line() -> None:
@@ -268,7 +283,7 @@ def test_japanese_rows() -> None:
             pythons=(TOOL_PYTHON,),
         )
     detail = dict((c, d) for c, _, d in found)["launcher"]
-    assert f"{UV_BIN}のsatsumaestro.exe, satsuma.exe, stro.exe（署名なし）" in detail
+    assert f"「{UV_BIN}」のsatsumaestro.exe, satsuma.exe, stro.exe（署名なし）" in detail
 
 
 # --- PATH の引き方
@@ -374,10 +389,11 @@ def test_a_file_without_a_signature_is_unsigned(tmp_path: Path) -> None:
 @windows_only
 def test_the_pythons_match_get_authenticode_signature() -> None:
     pythons = sorted({sys.executable, getattr(sys, "_base_executable", sys.executable)})
+    quoted = [p.replace("'", "''") for p in pythons]
     script = "; ".join(
         f"$s = Get-AuthenticodeSignature -LiteralPath '{p}'; "
         "Write-Output ('{0} {1}' -f $s.Status, $s.SignatureType)"
-        for p in pythons
+        for p in quoted
     )
     out = subprocess.run(
         ["powershell", "-NoProfile", "-Command", script],

@@ -33,7 +33,7 @@ _BROADCAST_TIMEOUT_MS = 5000
 
 
 class LauncherError(Exception):
-    """.cmd を置けない理由（``reason`` は ``not_ascii`` か ``no_localappdata``）。"""
+    """.cmd を置けない理由（``reason`` は ``not_ascii``・``no_localappdata``・``not_ours``）。"""
 
     def __init__(self, reason: str, path: str = "") -> None:
         super().__init__(reason)
@@ -43,6 +43,9 @@ class LauncherError(Exception):
 
 class UserPath(Protocol):
     """利用者の PATH の値（登録簿の ``HKCU\\Environment`` の ``Path``）。"""
+
+    # 読んだ値が ``%名前%`` を展開する型か（無ければ真）。書くときもこの型を保つ
+    expands: bool
 
     def read(self) -> str | None: ...
 
@@ -57,6 +60,7 @@ class LauncherResult:
     files: tuple[Path, ...]
     path_changed: bool
     kept: tuple[Path, ...] = ()
+    entry: str = LAUNCHER_ENTRY
 
 
 def expand(text: str, env: Mapping[str, str]) -> str:
@@ -101,27 +105,34 @@ def path_entries(value: str | None) -> list[str]:
     return [part for part in (value or "").split(";") if part.strip()]
 
 
-def _same(entry: str, other: str, env: Mapping[str, str]) -> bool:
+def launcher_entry(env: Mapping[str, str], *, expands: bool = True) -> str:
+    """PATH に足す項目（展開しない型の値には、展開したフォルダのパスを書く）。"""
+    return LAUNCHER_ENTRY if expands else expand(LAUNCHER_ENTRY, env)
+
+
+def _ours(entries: list[str], env: Mapping[str, str], expands: bool) -> list[bool]:
     def norm(text: str) -> str:
-        return ntpath.normcase(ntpath.normpath(expand(text.strip().strip('"'), env)))
+        text = text.strip().strip('"')
+        return ntpath.normcase(ntpath.normpath(expand(text, env) if expands else text))
 
-    return norm(entry) == norm(other)
+    mine = norm(launcher_entry(env, expands=expands))
+    return [norm(e) == mine for e in entries]
 
 
-def with_launcher_first(value: str | None, env: Mapping[str, str]) -> str:
+def with_launcher_first(value: str | None, env: Mapping[str, str], *, expands: bool = True) -> str:
     """利用者の PATH の先頭に .cmd のフォルダを置いた値（ほかの同じ項目は外す）。"""
     entries = path_entries(value)
-    ours = [_same(e, LAUNCHER_ENTRY, env) for e in entries]
+    ours = _ours(entries, env, expands)
     if ours[:1] == [True] and not any(ours[1:]):
         return value or ""
     rest = [e for e, mine in zip(entries, ours, strict=True) if not mine]
-    return ";".join([LAUNCHER_ENTRY, *rest])
+    return ";".join([launcher_entry(env, expands=expands), *rest])
 
 
-def without_launcher(value: str | None, env: Mapping[str, str]) -> str:
+def without_launcher(value: str | None, env: Mapping[str, str], *, expands: bool = True) -> str:
     """利用者の PATH から .cmd のフォルダを外した値。"""
     entries = path_entries(value)
-    rest = [e for e in entries if not _same(e, LAUNCHER_ENTRY, env)]
+    rest = [e for e, mine in zip(entries, _ours(entries, env, expands), strict=True) if not mine]
     return (value or "") if len(rest) == len(entries) else ";".join(rest)
 
 
@@ -201,64 +212,82 @@ def install_launchers(
     """3 つの .cmd を書き、利用者の PATH の先頭にそのフォルダを置く（何度回しても同じ）。"""
     line = launcher_line(python, env, short_name)
     folder = launcher_folder(env)
-    folder.mkdir(parents=True, exist_ok=True)
-    files = []
-    for name in LAUNCHER_NAMES:
-        target = folder / f"{name}.cmd"
-        target.write_bytes(line.encode("ascii"))
-        files.append(target)
+    files = [folder / f"{name}.cmd" for name in LAUNCHER_NAMES]
+    for target in files:
+        text = _launcher_text(target)
+        if text is not None and not is_ours(text):
+            raise LauncherError("not_ours", path=str(target))
+    # 書く前に読む（読めなければ何も変えずに止める）
     before = user_path.read()
-    after = with_launcher_first(before, env)
+    entry = launcher_entry(env, expands=user_path.expands)
+    folder.mkdir(parents=True, exist_ok=True)
+    for target in files:
+        target.write_bytes(line.encode("ascii"))
+    after = with_launcher_first(before, env, expands=user_path.expands)
     changed = after != (before or "")
     if changed:
         user_path.write(after)
-    return LauncherResult(folder, tuple(files), changed)
+    return LauncherResult(folder, tuple(files), changed, entry=entry)
+
+
+def _launcher_text(target: Path) -> str | None:
+    try:
+        return target.read_bytes().decode("ascii", errors="replace")
+    except FileNotFoundError:
+        return None
 
 
 def remove_launchers(env: Mapping[str, str], user_path: UserPath) -> LauncherResult:
     """PATH の項目と、自分が書いた .cmd を外す（フォルダが空になれば消す）。"""
     folder = launcher_folder(env)
+    before = user_path.read()
     removed, kept = [], []
     for name in LAUNCHER_NAMES:
         target = folder / f"{name}.cmd"
-        try:
-            text = target.read_bytes().decode("ascii", errors="replace")
-        except FileNotFoundError:
+        text = _launcher_text(target)
+        if text is None:
             continue
         if is_ours(text):
             target.unlink()
             removed.append(target)
         else:
             kept.append(target)
-    try:
-        folder.rmdir()
-    except OSError:
-        pass
-    before = user_path.read()
-    after = without_launcher(before, env)
+    for empty in (folder, folder.parent):
+        try:
+            empty.rmdir()
+        except OSError:
+            break
+    after = without_launcher(before, env, expands=user_path.expands)
     changed = after != (before or "")
     if changed:
         user_path.write(after)
-    return LauncherResult(folder, tuple(removed), changed, tuple(kept))
+    entry = launcher_entry(env, expands=user_path.expands)
+    return LauncherResult(folder, tuple(removed), changed, tuple(kept), entry)
 
 
 class RegistryUserPath:
     """登録簿の ``HKCU\\Environment`` の ``Path``（書いたら開いている窓に知らせる）。"""
 
+    expands = True
+
     def read(self) -> str | None:
         winreg = _winreg()
         try:
             with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as key:
-                value, _kind = winreg.QueryValueEx(key, "Path")
-        except OSError:
+                value, kind = winreg.QueryValueEx(key, "Path")
+        except FileNotFoundError:
             return None
-        return value if isinstance(value, str) else None
+        if not isinstance(value, str):
+            raise OSError(f"Path in HKCU\\Environment is not a text value (type {kind})")
+        self.expands = kind == winreg.REG_EXPAND_SZ
+        return value
 
     def write(self, value: str) -> None:
         winreg = _winreg()
+        kind = winreg.REG_EXPAND_SZ if self.expands else winreg.REG_SZ
         access = winreg.KEY_SET_VALUE
         with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, "Environment", 0, access) as key:
-            winreg.SetValueEx(key, "Path", 0, winreg.REG_EXPAND_SZ, value)
+            winreg.SetValueEx(key, "Path", 0, kind, value)
         _announce_environment()
 
 
@@ -331,6 +360,7 @@ __all__ = [
     "install_launchers",
     "is_launcher_file",
     "is_ours",
+    "launcher_entry",
     "launcher_folder",
     "launcher_line",
     "path_entries",

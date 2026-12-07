@@ -13,7 +13,6 @@ from rich.text import Text
 from satsumaestro.i18n.text import ui
 from satsumaestro.osdep.host import Host, current_host
 from satsumaestro.osdep.launcher import (
-    LAUNCHER_ENTRY,
     LauncherError,
     RegistryUserPath,
     SignatureState,
@@ -57,6 +56,8 @@ def run_install_launcher(
     except LauncherError as exc:
         if exc.reason == "not_ascii":
             reason = ui("cli.launcher.not_ascii", path=exc.path)
+        elif exc.reason == "not_ours":
+            reason = ui("cli.launcher.not_ours_kept", path=exc.path)
         else:
             reason = ui("cli.launcher.no_localappdata")
         console.print(Text(reason, style="red"))
@@ -68,9 +69,9 @@ def run_install_launcher(
     console.print(Text(ui("cli.launcher.wrote", names=names, folder=str(result.folder))))
     console.print(Text(ui("cli.launcher.each_runs", python=python)))
     if result.path_changed:
-        console.print(Text(ui("cli.launcher.path_added", entry=LAUNCHER_ENTRY)))
+        console.print(Text(ui("cli.launcher.path_added", entry=result.entry)))
     else:
-        console.print(Text(ui("cli.launcher.path_present", entry=LAUNCHER_ENTRY)))
+        console.print(Text(ui("cli.launcher.path_present", entry=result.entry)))
     console.print(Text(ui("cli.launcher.open_a_new_terminal")))
     shadowing = shadowing_files(result.folder, env, machine_path(), user_path.read(), exists)
     for name, path in shadowing:
@@ -86,9 +87,9 @@ def _remove(console: Console, env: Mapping[str, str], user_path: UserPath) -> in
     for path in result.kept:
         console.print(Text(ui("cli.launcher.not_ours", path=str(path)), style="yellow"))
     if result.path_changed:
-        console.print(Text(ui("cli.launcher.path_removed", entry=LAUNCHER_ENTRY)))
+        console.print(Text(ui("cli.launcher.path_removed", entry=result.entry)))
     else:
-        console.print(Text(ui("cli.launcher.path_absent", entry=LAUNCHER_ENTRY)))
+        console.print(Text(ui("cli.launcher.path_absent", entry=result.entry)))
     return 0
 
 
@@ -172,7 +173,8 @@ def _launcher_row(
     ]
     blocked = blocked and state in ("enforce", "evaluation")
     if blocked:
-        lines.append(ui("cli.launcher.launcher_blocked", python=python))
+        # PowerShell の単引用符の中では $ も ` もそのまま（' だけ重ねる）
+        lines.append(ui("cli.launcher.launcher_blocked", python=python.replace("'", "''")))
     return ("warn" if blocked else "ok", "\n".join(lines)), blocked
 
 

@@ -12,10 +12,12 @@ from typer.testing import CliRunner
 from satsumaestro.cli import app as cli_app
 from satsumaestro.cli.launcher import run_install_launcher
 from satsumaestro.i18n.text import pinned_ui_language
+from satsumaestro.osdep import launcher as launcher_mod
 from satsumaestro.osdep.host import Host
 from satsumaestro.osdep.launcher import (
     LAUNCHER_ENTRY,
     LauncherError,
+    RegistryUserPath,
     first_on_path,
     install_launchers,
     is_ours,
@@ -41,8 +43,9 @@ def no_short_name(path: str) -> str | None:
 
 
 class FakeUserPath:
-    def __init__(self, value: str | None) -> None:
+    def __init__(self, value: str | None, *, expands: bool = True) -> None:
         self.value = value
+        self.expands = expands
         self.writes = 0
 
     def read(self) -> str | None:
@@ -206,6 +209,158 @@ def test_removing_everything_removes_the_empty_folder(tmp_path: Path) -> None:
     assert again.files == () and not again.path_changed
 
 
+def test_removing_also_removes_the_empty_parent_folder(tmp_path: Path) -> None:
+    user = FakeUserPath(None)
+    install_launchers(TOOL_PYTHON, _env(tmp_path), user, no_short_name)
+    remove_launchers(_env(tmp_path), user)
+    assert not (tmp_path / "satsumaestro").exists() and tmp_path.exists()
+
+
+def test_removing_keeps_a_parent_folder_that_is_not_empty(tmp_path: Path) -> None:
+    user = FakeUserPath(None)
+    installed = install_launchers(TOOL_PYTHON, _env(tmp_path), user, no_short_name)
+    (tmp_path / "satsumaestro" / "other.txt").write_text("keep")
+    remove_launchers(_env(tmp_path), user)
+    assert not installed.folder.exists() and (tmp_path / "satsumaestro" / "other.txt").exists()
+
+
+def test_installing_stops_before_a_file_it_did_not_write(tmp_path: Path) -> None:
+    folder = tmp_path / "satsumaestro" / "bin"
+    folder.mkdir(parents=True)
+    (folder / "stro.cmd").write_bytes(b"@echo mine\r\n")
+    user = FakeUserPath(r"C:\a")
+    with pytest.raises(LauncherError) as caught:
+        install_launchers(TOOL_PYTHON, _env(tmp_path), user, no_short_name)
+    assert caught.value.reason == "not_ours" and caught.value.path == str(folder / "stro.cmd")
+    assert sorted(p.name for p in folder.iterdir()) == ["stro.cmd"]
+    assert (folder / "stro.cmd").read_bytes() == b"@echo mine\r\n"
+    assert user.writes == 0
+
+
+class UnreadablePath(FakeUserPath):
+    def read(self) -> str | None:
+        raise PermissionError("access denied")
+
+
+def test_a_path_that_cannot_be_read_changes_nothing(tmp_path: Path) -> None:
+    user = UnreadablePath(r"C:\a")
+    with pytest.raises(PermissionError):
+        install_launchers(TOOL_PYTHON, _env(tmp_path), user, no_short_name)
+    assert user.writes == 0 and not (tmp_path / "satsumaestro").exists()
+    installed = install_launchers(TOOL_PYTHON, _env(tmp_path), FakeUserPath(None), no_short_name)
+    with pytest.raises(PermissionError):
+        remove_launchers(_env(tmp_path), user)
+    assert all(p.exists() for p in installed.files) and user.writes == 0
+
+
+# --- 展開しない型（REG_SZ）の PATH
+
+
+def test_a_path_that_does_not_expand_gets_the_folder_itself(tmp_path: Path) -> None:
+    env = _env(tmp_path)
+    folder = f"{tmp_path}\\satsumaestro\\bin"
+    user = FakeUserPath(r"C:\Tools\%SDK%\bin", expands=False)
+    result = install_launchers(TOOL_PYTHON, env, user, no_short_name)
+    assert user.value == folder + r";C:\Tools\%SDK%\bin"
+    assert result.entry == folder and user.expands is False
+    again = install_launchers(TOOL_PYTHON, env, user, no_short_name)
+    assert not again.path_changed and user.writes == 1
+    removed = remove_launchers(env, user)
+    assert removed.path_changed and user.value == r"C:\Tools\%SDK%\bin"
+    assert removed.entry == folder
+
+
+def test_a_literal_variable_entry_is_not_the_folder_when_the_path_does_not_expand() -> None:
+    value = LAUNCHER_ENTRY + r";C:\a"
+    folder = r"C:\Users\me\AppData\Local\satsumaestro\bin"
+    assert with_launcher_first(value, ENV, expands=False) == folder + ";" + value
+    assert without_launcher(value, ENV, expands=False) == value
+    assert without_launcher(folder + r";C:\a", ENV, expands=False) == r"C:\a"
+
+
+# --- 登録簿（偽の winreg）
+
+
+class FakeKey:
+    def __enter__(self) -> FakeKey:
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        return None
+
+
+class FakeWinreg:
+    HKEY_CURRENT_USER = 1
+    KEY_SET_VALUE = 2
+    REG_SZ = 1
+    REG_EXPAND_SZ = 2
+    REG_MULTI_SZ = 7
+
+    def __init__(self, stored: tuple[object, int] | None, error: OSError | None = None) -> None:
+        self.stored = stored
+        self.error = error
+        self.written: list[tuple[str, int]] = []
+
+    def OpenKey(self, root: int, name: str) -> FakeKey:  # noqa: N802
+        if self.error is not None:
+            raise self.error
+        return FakeKey()
+
+    def QueryValueEx(self, key: FakeKey, name: str) -> tuple[object, int]:  # noqa: N802
+        if self.stored is None:
+            raise FileNotFoundError(name)
+        return self.stored
+
+    def CreateKeyEx(self, root: int, name: str, reserved: int, access: int) -> FakeKey:  # noqa: N802
+        return FakeKey()
+
+    def SetValueEx(self, key: FakeKey, name: str, reserved: int, kind: int, value: str) -> None:  # noqa: N802
+        self.written.append((value, kind))
+
+
+def _registry(monkeypatch: pytest.MonkeyPatch, fake: FakeWinreg) -> None:
+    monkeypatch.setattr(launcher_mod, "_winreg", lambda: fake)
+    monkeypatch.setattr(launcher_mod, "_announce_environment", lambda: None)
+
+
+@pytest.mark.parametrize(("kind", "expands"), [(2, True), (1, False)])
+def test_the_registry_keeps_the_type_of_the_value(
+    monkeypatch: pytest.MonkeyPatch, kind: int, expands: bool
+) -> None:
+    fake = FakeWinreg((r"C:\a", kind))
+    _registry(monkeypatch, fake)
+    user = RegistryUserPath()
+    assert user.read() == r"C:\a" and user.expands is expands
+    user.write(r"C:\b")
+    assert fake.written == [(r"C:\b", kind)]
+
+
+def test_a_missing_path_is_none_and_is_written_as_expandable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = FakeWinreg(None)
+    _registry(monkeypatch, fake)
+    user = RegistryUserPath()
+    assert user.read() is None
+    user.write(LAUNCHER_ENTRY)
+    assert fake.written == [(LAUNCHER_ENTRY, FakeWinreg.REG_EXPAND_SZ)]
+
+
+@pytest.mark.parametrize(
+    "fake",
+    [
+        FakeWinreg((r"C:\a", 2), error=PermissionError("access denied")),
+        FakeWinreg(([r"C:\a"], FakeWinreg.REG_MULTI_SZ)),
+    ],
+)
+def test_a_path_that_cannot_be_read_is_an_error(
+    monkeypatch: pytest.MonkeyPatch, fake: FakeWinreg
+) -> None:
+    _registry(monkeypatch, fake)
+    with pytest.raises(OSError):
+        RegistryUserPath().read()
+
+
 def test_without_localappdata_there_is_no_folder() -> None:
     with pytest.raises(LauncherError) as caught:
         install_launchers(
@@ -226,10 +381,15 @@ def test_an_exe_earlier_on_the_system_path_is_reported() -> None:
 
 
 def _run(
-    tmp_path: Path, *, remove: bool = False, system: str = "", host: Host = WINDOWS
+    tmp_path: Path,
+    *,
+    remove: bool = False,
+    system: str = "",
+    host: Host = WINDOWS,
+    expands: bool = True,
 ) -> tuple[int, str, FakeUserPath]:
     out = io.StringIO()
-    user = FakeUserPath(r"C:\Users\me\.local\bin")
+    user = FakeUserPath(r"C:\Users\me\.local\bin", expands=expands)
     env = _env(tmp_path)
     files = {r"C:\Users\me\.local\bin\stro.exe", r"C:\uvbin\satsuma.exe"}
     files |= {
@@ -258,6 +418,15 @@ def test_the_command_reports_what_it_did(tmp_path: Path) -> None:
     assert f"Put {LAUNCHER_ENTRY} first on your user PATH." in out
     assert "Open a new terminal" in out and "still starts" not in out
     assert user.value is not None and user.value.startswith(LAUNCHER_ENTRY + ";")
+
+
+def test_the_command_shows_the_folder_it_put_on_a_path_that_does_not_expand(
+    tmp_path: Path,
+) -> None:
+    code, out, user = _run(tmp_path, expands=False)
+    folder = f"{tmp_path}\\satsumaestro\\bin"
+    assert code == 0 and f"Put {folder} first on your user PATH." in out
+    assert user.value == folder + r";C:\Users\me\.local\bin"
 
 
 def test_the_command_warns_when_the_system_path_wins(tmp_path: Path) -> None:
@@ -295,6 +464,33 @@ def test_the_command_reports_a_path_it_cannot_write(tmp_path: Path) -> None:
             exists=lambda p: False,
         )
     assert code == 1 and "has characters that a .cmd file cannot hold" in out.getvalue()
+
+
+def test_the_command_stops_at_a_file_it_did_not_write(tmp_path: Path) -> None:
+    folder = tmp_path / "satsumaestro" / "bin"
+    folder.mkdir(parents=True)
+    (folder / "satsuma.cmd").write_text("@echo mine\r\n")
+    code, out, user = _run(tmp_path)
+    assert code == 1 and "was not written by install-launcher, so nothing was changed" in out
+    assert user.writes == 0
+
+
+def test_the_command_reports_a_path_it_cannot_read(tmp_path: Path) -> None:
+    out = io.StringIO()
+    with pinned_ui_language("en"):
+        code = run_install_launcher(
+            Console(file=out, width=300),
+            remove=False,
+            host=WINDOWS,
+            env=_env(tmp_path),
+            user_path=UnreadablePath(r"C:\a"),
+            python=TOOL_PYTHON,
+            short_name=no_short_name,
+            machine_path=lambda: "",
+            exists=lambda p: False,
+        )
+    assert code == 1
+    assert "Could not update the launchers or your user PATH: access denied" in out.getvalue()
 
 
 def test_the_cli_has_the_command(monkeypatch: pytest.MonkeyPatch) -> None:
