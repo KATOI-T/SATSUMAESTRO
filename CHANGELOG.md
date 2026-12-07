@@ -5,7 +5,7 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.5.5.1] - 2026-12-08
 
 ### Added
 
@@ -690,6 +690,7 @@ First public release.
 - `satsumaestro doctor`, `config`, `session`, `trust`, `models`, `mcp`, `rag` and `eval` commands.
 - On native Windows, the CLI stops at startup and points to WSL2.
 
+[0.5.5.1]: https://github.com/KATOI-T/SATSUMAESTRO/releases/tag/v0.5.5.1
 [0.5.5]: https://github.com/KATOI-T/SATSUMAESTRO/releases/tag/v0.5.5
 [0.5.4]: https://github.com/KATOI-T/SATSUMAESTRO/releases/tag/v0.5.4
 [0.5.3]: https://github.com/KATOI-T/SATSUMAESTRO/releases/tag/v0.5.3
