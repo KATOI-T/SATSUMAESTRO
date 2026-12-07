@@ -37,7 +37,14 @@ SATSUMA_WEB_SEARCH_BASE_URL=http://localhost:8080
 ```
 
 ```json
-{"tools": {"web_search": {"provider": "searxng", "base_url": "http://localhost:8080"}}}
+{
+  "tools": {
+    "web_search": {
+      "provider": "searxng",
+      "base_url": "http://localhost:8080"
+    }
+  }
+}
 ```
 
 ## Change the port

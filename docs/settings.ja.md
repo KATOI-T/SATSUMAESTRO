@@ -48,7 +48,14 @@
 **Web検索**（`web_search`）は、モデルが組み立てた検索語を第三者のサービスへ送るので、使う人が検索先を選びます。おすすめは[SearXNG](https://github.com/searxng/searxng)の自前ホストです。
 
 ```json
-{"tools": {"web_search": {"provider": "searxng", "base_url": "http://localhost:8080"}}}
+{
+  "tools": {
+    "web_search": {
+      "provider": "searxng",
+      "base_url": "http://localhost:8080"
+    }
+  }
+}
 ```
 
 SearXNGのDockerの設定はリポジトリの[`docker/`](../docker)にあります（cloneの中で`make searxng-up`）。`"provider": "duckduckgo"`も選べますが、DuckDuckGoの非公式のHTML版を使う形で、利用規約とbot判定の対象になり、連続して使うと検索が沈黙することがあります。環境変数`SATSUMA_WEB_SEARCH_PROVIDER` / `SATSUMA_WEB_SEARCH_BASE_URL`でも設定できます。
@@ -62,7 +69,12 @@ SearXNGのDockerの設定はリポジトリの[`docker/`](../docker)にありま
 ```json
 {
   "tools": {
-    "web_fetch": {"enabled": true, "confirm": "first-use", "allow_private_hosts": false, "max_bytes": 2000000}
+    "web_fetch": {
+      "enabled": true,
+      "confirm": "first-use",
+      "allow_private_hosts": false,
+      "max_bytes": 2000000
+    }
   }
 }
 ```
@@ -88,7 +100,19 @@ satsumaestro rag stats
 **MCPサーバ**: 設定の`mcp_servers`に足し、`satsumaestro mcp list`で確かめます。
 
 ```json
-{"mcp_servers": {"files": {"transport": "stdio", "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "."]}}}
+{
+  "mcp_servers": {
+    "files": {
+      "transport": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-filesystem",
+        "."
+      ]
+    }
+  }
+}
 ```
 
 `transport`は`stdio`（`command`・`args`・`env`）か`streamable-http`（`url`）です。MCPサーバのツールも、組み込みのツールと同じ権限の確認を通り、`.satsuma/policy.md`の`## Allow`で名指ししない限り、呼ぶたびに確認します。

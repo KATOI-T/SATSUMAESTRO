@@ -86,7 +86,12 @@ Start the server in LM Studio (the Developer tab, or `lms server start`) and put
 the model in `~/.satsuma/settings.json`. Model names are the ones `lms ls` shows.
 
 ```json
-{"provider": {"base_url": "http://localhost:1234/v1", "default_model": "openai/gpt-oss-20b"}}
+{
+  "provider": {
+    "base_url": "http://localhost:1234/v1",
+    "default_model": "openai/gpt-oss-20b"
+  }
+}
 ```
 
 **Make the window larger first**: LM Studio's default window (often 4K–8K) is too small. Before
@@ -122,7 +127,12 @@ llama-server -m gpt-oss-20b.gguf -c 32768
 ```
 
 ```json
-{"provider": {"base_url": "http://127.0.0.1:9931/v1", "default_model": "gpt-oss-20b"}}
+{
+  "provider": {
+    "base_url": "http://127.0.0.1:9931/v1",
+    "default_model": "gpt-oss-20b"
+  }
+}
 ```
 
 - With `--parallel N`, each request gets 1/N of `-c` (unless `--kv-unified` is set)

@@ -56,7 +56,12 @@ SATSUMA_WEB_SEARCH_BASE_URL=http://192.168.x.x:8080  # SearXNG（使う場合の
 LM Studioでサーバを起動し（Developerのタブか`lms server start`）、接続先とモデルを`~/.satsuma/settings.json`に書きます。モデル名は`lms ls`に出る名前です。
 
 ```json
-{"provider": {"base_url": "http://localhost:1234/v1", "default_model": "openai/gpt-oss-20b"}}
+{
+  "provider": {
+    "base_url": "http://localhost:1234/v1",
+    "default_model": "openai/gpt-oss-20b"
+  }
+}
 ```
 
 **先に窓を大きくする**: LM Studioの既定の窓（4K〜8Kのことが多い）では足りません。始める前に、My ModelsでモデルのContext Lengthを32768以上にするか、自分で読み込みます。
@@ -86,7 +91,12 @@ llama-server -m gpt-oss-20b.gguf -c 32768
 ```
 
 ```json
-{"provider": {"base_url": "http://127.0.0.1:9931/v1", "default_model": "gpt-oss-20b"}}
+{
+  "provider": {
+    "base_url": "http://127.0.0.1:9931/v1",
+    "default_model": "gpt-oss-20b"
+  }
+}
 ```
 
 - `--parallel N`を付けると、1つの要求に使える窓は`-c`のN分の1になります（`--kv-unified`を付けたときを除く）

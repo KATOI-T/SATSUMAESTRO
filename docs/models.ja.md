@@ -6,12 +6,17 @@
 
 1. [Ollama](https://ollama.com)を入れ、メモリに合ったモデルを取得します（[モデルの選び方](#モデルの選び方)）
    ```bash
-   ollama pull qwen3:8b
+   ollama pull gpt-oss:20b
    ```
 2. モデルの文脈の窓を16Kトークン以上にします（[文脈の窓](#文脈の窓)）
 3. Ollamaの場所と使うモデルを`~/.satsuma/settings.json`に書きます
    ```json
-   {"provider": {"base_url": "http://localhost:11434/v1", "default_model": "qwen3:8b"}}
+   {
+     "provider": {
+       "base_url": "http://localhost:11434/v1",
+       "default_model": "gpt-oss:20b"
+     }
+   }
    ```
    モデルは必ず書きます（未設定のままだと、`satsumaestro prompt`は何も送らずに止まってサーバのモデルの一覧を出し、REPLは`/model`で選ぶよう案内します）。シェルの`OLLAMA_HOST` / `OLLAMA_MODEL`でも構いません
 4. 設定を確かめてから、作業するディレクトリでREPLを起動します
@@ -67,8 +72,8 @@ launchctl setenv OLLAMA_CONTEXT_LENGTH 16384 && brew services restart ollama   #
 ```
 
 ```
-# Modelfile（モデルごとに決める）。ollama create qwen3:8b-ctx16k -f Modelfile で作る
-FROM qwen3:8b
+# Modelfile（モデルごとに決める）。ollama create gpt-oss:20b-ctx16k -f Modelfile で作る
+FROM gpt-oss:20b
 PARAMETER num_ctx 16384
 ```
 

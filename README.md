@@ -15,25 +15,15 @@
 </p>
 
 ---
+
 SATSUMAESTRO reads your code, plans, edits files and runs commands in a loop — it streams the
 model's reply, calls tools, checks permissions, runs them and returns the results — until the task
 is done. It is built to work well with local LLMs, and it can also use cloud LLMs.
 
-## Contents
+## Comparison with other tools
 
-- [Requirements and installation](https://github.com/KATOI-T/SATSUMAESTRO/blob/main/docs/install.md)
-- [Models and the context window](https://github.com/KATOI-T/SATSUMAESTRO/blob/main/docs/models.md)
-- [Comparison with other tools](#comparison-with-other-tools-aider-polyglot)
-- [Using the REPL](https://github.com/KATOI-T/SATSUMAESTRO/blob/main/docs/repl.md)
-- [Servers and providers](https://github.com/KATOI-T/SATSUMAESTRO/blob/main/docs/providers.md)
-- [Settings](https://github.com/KATOI-T/SATSUMAESTRO/blob/main/docs/settings.md)
-- [Permissions and safety](https://github.com/KATOI-T/SATSUMAESTRO/blob/main/docs/permissions.md)
-- [Contributing, security and license](#contributing-security-and-license)
-
-## Comparison with other tools (Aider Polyglot)
-
-Same model, same tasks, same conditions, only the harness changed: all 225 tasks of Aider Polyglot
-(C++, Go, Java, JavaScript, Python and Rust). Measured by us on 2026-10-30.
+Below are the results of each harness on all 225 tasks of Aider Polyglot, measured under the same
+conditions.
 
 ![Aider Polyglot, 225 tasks with gpt-oss:120b. Tasks passed: SATSUMAESTRO 212, OpenCode 219, aider 105. Tokens per passed task: 104K, 221K and 28K. Median time per task: 73 s, 75 s and 62 s.](https://raw.githubusercontent.com/KATOI-T/SATSUMAESTRO/main/docs/images/polyglot-comparison.png)
 
@@ -48,6 +38,68 @@ Same model, same tasks, same conditions, only the harness changed: all 225 tasks
 
 How to run it yourself is in
 [CONTRIBUTING.md](https://github.com/KATOI-T/SATSUMAESTRO/blob/main/CONTRIBUTING.md#evaluations).
+
+## Installation
+
+```bash
+uv tool install satsumaestro
+```
+
+```bash
+pipx install satsumaestro
+```
+
+```bash
+brew install katoi-t/tap/satsumaestro
+```
+
+Python 3.12 or later is required. On Windows, install [Git for Windows](https://gitforwindows.org/)
+first. For updating, Windows and WSL2, see
+[Requirements and installation](https://github.com/KATOI-T/SATSUMAESTRO/blob/main/docs/install.md).
+
+## Quick start
+
+Write the server and the model in `~/.satsuma/settings.json`.
+
+For Ollama on your own machine:
+
+```json
+{
+  "provider": {
+    "base_url": "http://localhost:11434/v1",
+    "default_model": "gpt-oss:20b"
+  }
+}
+```
+
+Then start it in your project:
+
+```bash
+stro
+```
+
+`satsumaestro` and `satsuma` start it too.
+
+The model needs a context window of 16K tokens or more; see
+[Models and the context window](https://github.com/KATOI-T/SATSUMAESTRO/blob/main/docs/models.md).
+For LM Studio and other servers, and for cloud LLMs, see
+[Servers and providers](https://github.com/KATOI-T/SATSUMAESTRO/blob/main/docs/providers.md).
+
+## Modes
+
+Shift+Tab switches between two modes:
+
+- **code** (default): reads and edits the files in your project. Bash commands that are not
+  read-only, and deleting files, ask first.
+- **plan**: only reads and writes a plan file, then asks you to approve the plan before building it.
+
+See [Using the REPL](https://github.com/KATOI-T/SATSUMAESTRO/blob/main/docs/repl.md) for the commands and
+more.
+
+## Documentation
+
+For setup, providers, settings and permissions, see the
+[documentation](https://github.com/KATOI-T/SATSUMAESTRO/blob/main/docs/README.md).
 
 ## Contributing, security and license
 

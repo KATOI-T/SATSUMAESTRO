@@ -7,12 +7,17 @@ English | [日本語](models.ja.md)
 1. Install [Ollama](https://ollama.com) and pull a model that fits your memory (see
    [Choosing a model](#choosing-a-model)):
    ```bash
-   ollama pull qwen3:8b
+   ollama pull gpt-oss:20b
    ```
 2. Give the model a context window of 16K tokens or more (see [Context window](#context-window)).
 3. Tell SATSUMAESTRO where Ollama is and which model to use, in `~/.satsuma/settings.json`:
    ```json
-   {"provider": {"base_url": "http://localhost:11434/v1", "default_model": "qwen3:8b"}}
+   {
+     "provider": {
+       "base_url": "http://localhost:11434/v1",
+       "default_model": "gpt-oss:20b"
+     }
+   }
    ```
    Always set a model: without one, `satsumaestro prompt` stops before sending anything and lists
    the models on the server, and the REPL asks you to choose one with `/model`. The shell variables
@@ -86,8 +91,8 @@ launchctl setenv OLLAMA_CONTEXT_LENGTH 16384 && brew services restart ollama   #
 ```
 
 ```
-# Modelfile (per model). Create it with: ollama create qwen3:8b-ctx16k -f Modelfile
-FROM qwen3:8b
+# Modelfile (per model). Create it with: ollama create gpt-oss:20b-ctx16k -f Modelfile
+FROM gpt-oss:20b
 PARAMETER num_ctx 16384
 ```
 

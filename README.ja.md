@@ -18,20 +18,9 @@
 
 SATSUMAESTROは、コードを読み、計画を立て、ファイルを書き換え、コマンドを実行する、という作業を「モデルの応答を流す → ツールを呼ぶ → 権限を確かめる → 実行する → 結果を返す」の繰り返しで、作業が終わるまで進めます。ローカルLLMでうまく動くように作っていて、クラウドLLMも使えます。
 
-## 目次
+## ほかのツールとの比較
 
-- [動作環境と入れ方](docs/install.ja.md)
-- [モデルと文脈の窓](docs/models.ja.md)
-- [ほかのツールとの比較](#ほかのツールとの比較aider-polyglot)
-- [REPLの使い方](docs/repl.ja.md)
-- [サーバとプロバイダ](docs/providers.ja.md)
-- [設定](docs/settings.ja.md)
-- [権限と安全](docs/permissions.ja.md)
-- [貢献・セキュリティ・ライセンス](#貢献セキュリティライセンス)
-
-## ほかのツールとの比較（Aider Polyglot）
-
-同じモデル・同じ題・同じ条件で、ハーネスだけを替えて、Aider Polyglotの全225題（C++・Go・Java・JavaScript・Python・Rust）を解かせました（当社調べ・2026-10-30）。
+以下は同じ条件で、ハーネス毎にAider Polyglotの全225題での計測結果です。
 
 ![Aider Polyglotの225題（gpt-oss:120b）。合格した題はSATSUMAESTRO 212・OpenCode 219・aider 105。合格1題あたりのトークンは10.4万・22.1万・2.8万。1題の時間の中央値は73秒・75秒・62秒。](docs/images/polyglot-comparison.ja.png)
 
@@ -45,6 +34,60 @@ SATSUMAESTROは、コードを読み、計画を立て、ファイルを書き�
 | 1題の往復（中央値） | 8 | 13 | 2 |
 
 自分で回す手順は[CONTRIBUTING.md](CONTRIBUTING.md#evaluations)（英語）にあります。
+
+## 入れ方
+
+```bash
+uv tool install satsumaestro
+```
+
+```bash
+pipx install satsumaestro
+```
+
+```bash
+brew install katoi-t/tap/satsumaestro
+```
+
+Python 3.12以上が必要です。Windowsでは先に[Git for Windows](https://gitforwindows.org/)を入れます。更新・Windows・WSL2は[動作環境と入れ方](docs/install.ja.md)にあります。
+
+## 使い始める
+
+接続先のサーバとモデルを`~/.satsuma/settings.json`に書きます。
+
+ローカル環境のOllamaを使用する場合：
+
+```json
+{
+  "provider": {
+    "base_url": "http://localhost:11434/v1",
+    "default_model": "gpt-oss:20b"
+  }
+}
+```
+
+作業するフォルダで起動します。
+
+```bash
+stro
+```
+
+`satsumaestro`や`satsuma`でも起動できます。
+
+モデルの文脈の窓は16Kトークン以上が必要です。窓の決め方は[モデルと文脈の窓](docs/models.ja.md)に、LM Studioなどのサーバと、クラウドLLMの設定は[サーバとプロバイダ](docs/providers.ja.md)にあります。
+
+## モード
+
+Shift+Tabで2つのモードを切り替えます。
+
+- **code**（既定）: 作業場所のファイルを読み、書き換えます。読み取りだけでないbashのコマンドと、ファイルの削除は確認します
+- **plan**: 読むことと計画ファイルを書くことだけをし、作る前に計画の承認を求めます
+
+コマンドなどは[REPLの使い方](docs/repl.ja.md)にあります。
+
+## 文書
+
+設定・プロバイダ・権限などは[文書](docs/README.ja.md)にあります。
 
 ## 貢献・セキュリティ・ライセンス
 

@@ -75,7 +75,14 @@ Both are **off by default** and are not shown to the model as tools. Their setti
 you choose the backend. A self-hosted [SearXNG](https://github.com/searxng/searxng) is recommended:
 
 ```json
-{"tools": {"web_search": {"provider": "searxng", "base_url": "http://localhost:8080"}}}
+{
+  "tools": {
+    "web_search": {
+      "provider": "searxng",
+      "base_url": "http://localhost:8080"
+    }
+  }
+}
 ```
 
 The repository has a ready-made Docker setup for SearXNG in
@@ -95,7 +102,12 @@ variables `SATSUMA_WEB_SEARCH_PROVIDER` and `SATSUMA_WEB_SEARCH_BASE_URL` work t
 ```json
 {
   "tools": {
-    "web_fetch": {"enabled": true, "confirm": "first-use", "allow_private_hosts": false, "max_bytes": 2000000}
+    "web_fetch": {
+      "enabled": true,
+      "confirm": "first-use",
+      "allow_private_hosts": false,
+      "max_bytes": 2000000
+    }
   }
 }
 ```
@@ -138,7 +150,19 @@ starting one for each language (once per session; refused in `prompt`). Skip the
 `satsumaestro mcp list`:
 
 ```json
-{"mcp_servers": {"files": {"transport": "stdio", "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "."]}}}
+{
+  "mcp_servers": {
+    "files": {
+      "transport": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-filesystem",
+        "."
+      ]
+    }
+  }
+}
 ```
 
 `transport` is `stdio` (with `command`, `args` and `env`) or `streamable-http` (with `url`). Tools

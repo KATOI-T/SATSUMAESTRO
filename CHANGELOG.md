@@ -21,7 +21,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and others) asks every time, also in `danger-full-access`, and does not run in `read-only` mode.
   The model is told that commands run in Git Bash. `satsumaestro update` shows the upgrade command
   on Windows and asks you to quit every SATSUMAESTRO before running it. Commands do not run in
-  PowerShell, cmd or WSL. See "Windows" in the README.
+  PowerShell, cmd or WSL. See "Windows" in `docs/install.md`.
 - `satsumaestro doctor` shows the shell that runs commands (`shell`) and the hooks that are set
   (`hooks`). When hooks are set and no shell can run them, the REPL says so when it starts.
 - `edit_file`, `write_file` and `append_file` remove the `read_file` line numbers from the text when
@@ -33,6 +33,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- The README is now a short overview: the benchmark, installing, a quick start and the two modes.
+  The rest moved, unchanged, to English and Japanese pages under `docs/`.
 - A PreToolUse hook that cannot start, for example because its shell or working directory is
   missing, denies the tool call and tells the model why. Before, the hook was skipped and the call
   went ahead.
