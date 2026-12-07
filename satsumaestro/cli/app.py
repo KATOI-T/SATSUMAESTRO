@@ -23,6 +23,7 @@ from satsumaestro.__about__ import __version__
 from satsumaestro.cli import language_gate, startup
 from satsumaestro.cli.banner import print_banner
 from satsumaestro.cli.errors_ui import account_turn_failure, rejected_key_text
+from satsumaestro.cli.launcher import run_install_launcher
 from satsumaestro.cli.line_input import ask_line
 from satsumaestro.cli.load_watch import load_probe
 from satsumaestro.cli.render import RichRenderer
@@ -1056,6 +1057,15 @@ def update(
     yes: bool = typer.Option(False, "--yes", "-y", help=ui("cli.app.upgrade_without_asking")),
 ) -> None:
     code = run_update(_console, yes=yes, interactive=_on_terminal())
+    if code:
+        raise typer.Exit(code)
+
+
+@app.command("install-launcher", help=ui("cli.launcher.help"))
+def install_launcher_cmd(
+    remove: bool = typer.Option(False, "--remove", help=ui("cli.launcher.remove_help")),
+) -> None:
+    code = run_install_launcher(_console, remove=remove)
     if code:
         raise typer.Exit(code)
 

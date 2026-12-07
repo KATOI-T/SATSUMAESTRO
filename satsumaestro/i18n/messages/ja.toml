@@ -354,6 +354,24 @@ more_lines = "… ほか {n} 行"
 [cli.language_gate]
 choose_the_screen_language = "画面の言語を選んでください"
 
+[cli.launcher]
+help = "Windows用。Smart App Controlが.exeの起動を止めるときに、satsumaestro・satsuma・stroの.cmdを利用者のPATHの先頭に置く"
+remove_help = ".cmdとそのPATHの項目を外す"
+windows_only = "install-launcherはWindowsだけのコマンドです（Smart App Controlが.exeの起動を止める件のため）。"
+not_ascii = "Pythonのパス（{path}）に.cmdに書けない文字があり、Windowsの短い名前もありません。パスがASCIIの文字だけのフォルダ（例: UV_TOOL_DIRで指定）にSATSUMAESTROを入れてから、もう一度回してください。"
+no_localappdata = "LOCALAPPDATAが設定されていないので、.cmdを置くフォルダがありません。"
+could_not_write = ".cmdを書けませんでした: {error}"
+wrote = "{folder}に{names}を書きました"
+each_runs = "どれも{python} -m satsumaestroを動かします"
+path_added = "利用者のPATHの先頭に{entry}を置きました。"
+path_present = "{entry}はもう利用者のPATHの先頭にあります。"
+open_a_new_terminal = "新しい端末を開き、stro・satsuma・satsumaestroで起動してください。"
+still_runs = "新しい端末でも、{name}は{path}を起動します（システムのPATHでそちらが先に来ます）。そのフォルダをシステムのPATHから外すか、{name}.cmdで起動してください。"
+removed = "{folder}から{names}を外しました"
+not_ours = "{path}はinstall-launcherが書いたものでないので、残しました。"
+path_removed = "利用者のPATHから{entry}を外しました。"
+path_absent = "{entry}は利用者のPATHにありませんでした。"
+
 [cli.render]
 thinking = "考え中…"
 thinking_about_the_next_step = "次の操作を考え中…"

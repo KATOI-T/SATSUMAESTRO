@@ -354,6 +354,24 @@ more_lines = { one = "… {n} more line", other = "… {n} more lines" }
 [cli.language_gate]
 choose_the_screen_language = "Choose the screen language"
 
+[cli.launcher]
+help = "Windows: put .cmd launchers for satsumaestro, satsuma and stro first on your user PATH, for when Smart App Control blocks the .exe ones"
+remove_help = "Remove the .cmd launchers and their PATH entry"
+windows_only = "install-launcher is only for Windows, where Smart App Control can block the .exe launchers."
+not_ascii = "The path of Python ({path}) has characters that a .cmd file cannot hold, and Windows has no short name for it. Install SATSUMAESTRO under a folder whose path has only ASCII characters (for example, set UV_TOOL_DIR), then run this again."
+no_localappdata = "LOCALAPPDATA is not set, so there is no folder for the launchers."
+could_not_write = "Could not write the launchers: {error}"
+wrote = "Wrote {names} to {folder}"
+each_runs = "Each runs {python} -m satsumaestro"
+path_added = "Put {entry} first on your user PATH."
+path_present = "{entry} is already first on your user PATH."
+open_a_new_terminal = "Open a new terminal, then start SATSUMAESTRO with stro, satsuma or satsumaestro."
+still_runs = "In a new terminal, {name} still starts {path}, which comes earlier on PATH (the system PATH). Remove that folder from the system PATH, or start SATSUMAESTRO with {name}.cmd."
+removed = "Removed {names} from {folder}"
+not_ours = "Left {path} in place: install-launcher did not write it."
+path_removed = "Removed {entry} from your user PATH."
+path_absent = "{entry} was not on your user PATH."
+
 [cli.render]
 thinking = "Thinking…"
 thinking_about_the_next_step = "Thinking about the next step…"
