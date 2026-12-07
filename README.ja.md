@@ -20,6 +20,10 @@ SATSUMAESTROは、コードを読み、設計をして、ファイルを書き�
 
 ※推奨モデルは[こちら](docs/models.ja.md#モデルの選び方)から参照できます
 
+<p align="center">
+  <img alt="ターミナルのSATSUMAESTRO（gpt-oss:120b）。python test_stats.pyを実行して失敗を直すよう頼むと、許可を得てテストを実行し、stats.pyを読み、medianが入力をソートするよう編集し、テストを実行し直して通過を確かめる。" src="docs/images/repl.ja.svg" />
+</p>
+
 ## ほかのツールとの比較
 
 同じモデル（gpt-oss:120b）・同じ条件で、Aider Polyglotの全225題をハーネスごとに解かせた結果です。

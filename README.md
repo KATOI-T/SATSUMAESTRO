@@ -24,6 +24,10 @@ results. It is built mainly for local LLMs, and it also works with
 Recommended models are listed under
 [Choosing a model](https://github.com/KATOI-T/SATSUMAESTRO/blob/main/docs/models.md#choosing-a-model).
 
+<p align="center">
+  <img alt="SATSUMAESTRO in a terminal with gpt-oss:120b: asked to run python test_stats.py and fix what fails, it runs the test after asking permission, reads stats.py, edits median to sort its input, and reruns the test, which passes." src="https://raw.githubusercontent.com/KATOI-T/SATSUMAESTRO/main/docs/images/repl.svg" />
+</p>
+
 ## Comparison with other tools
 
 We ran all 225 Aider Polyglot tasks with each harness, using the same model (gpt-oss:120b) under
