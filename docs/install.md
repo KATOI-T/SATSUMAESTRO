@@ -111,6 +111,9 @@ run `uv tool update-shell` and open a new terminal. Then continue with the
 [quick start](models.md#quick-start-with-ollama), with Ollama for Windows or another provider. `~` there is
 your user folder, so the settings file is `%USERPROFILE%\.satsuma\settings.json`.
 
+If Windows says that `satsumaestro.exe` or `stro.exe` "was blocked by an application control
+policy", see [Smart App Control](#smart-app-control).
+
 What is different on Windows:
 
 - If Git for Windows is not in its default place, set `SATSUMA_GIT_BASH_PATH` (in the environment or
@@ -132,6 +135,67 @@ What is different on Windows:
   that you allow, such as `cmd`: a command run there can still delete these paths.
 - The file tools refuse names that Windows reads as something else: alternate data streams
   (`a.txt:s`), reserved names (`NUL`, `CON` and others) and names that end with a dot or a space.
+
+#### Smart App Control
+
+Smart App Control in Windows 11 blocks programs that are not signed. `satsumaestro.exe`,
+`satsuma.exe` and `stro.exe` are small launchers that `uv tool install` writes on your machine, and
+they are not signed, so with Smart App Control on, the commands fail:
+
+```
+Program 'stro.exe' failed to run: ... This file was blocked by an application control policy.
+```
+
+Smart App Control can be off, on, or in evaluation mode. In evaluation mode, Windows can turn it on
+later by itself, so commands that worked before can stop. You can see the state in Windows Security
+(App & browser control > Smart App Control settings) or in the `smart app control` row of
+`satsumaestro doctor`. `Get-AuthenticodeSignature "$env:USERPROFILE\.local\bin\stro.exe"` shows
+`NotSigned` for the launcher.
+
+To use SATSUMAESTRO with Smart App Control on:
+
+1. Install it with the Python from python.org. A Python that uv installs for you is not signed
+   either, and Smart App Control blocks it too.
+   ```powershell
+   winget install --id Python.Python.3.13 -e
+   ```
+   Open a new terminal, then:
+   ```powershell
+   uv tool install --reinstall --no-managed-python --python 3.13 satsumaestro
+   ```
+2. Put `.cmd` launchers in front of the `.exe` ones. This runs SATSUMAESTRO through its Python, so
+   it works while the `.exe` launchers are blocked:
+   ```powershell
+   & "$(uv tool dir)\satsumaestro\Scripts\python.exe" -m satsumaestro install-launcher
+   ```
+   It writes `satsumaestro.cmd`, `satsuma.cmd` and `stro.cmd` to `%LOCALAPPDATA%\satsumaestro\bin`
+   and puts that folder first on your user `PATH`. Open a new terminal, and `satsumaestro`,
+   `satsuma` and `stro` start again, in PowerShell and in cmd. They keep working after
+   `uv tool upgrade satsumaestro`.
+3. Run `satsumaestro doctor`. Besides `smart app control`, the `launcher` row shows which file each
+   command starts and whether it is signed, and the `python` row shows whether the Python is signed.
+   When something would be blocked, the row says what to do.
+
+If a folder on the system `PATH` has a file with one of these names, that file still starts first.
+`install-launcher` tells you so; remove the folder from the system `PATH`, or start SATSUMAESTRO
+with the `.cmd` name (for example `stro.cmd`).
+
+The `.cmd` launchers go through cmd, which brings two limits:
+
+- cmd reads the arguments before SATSUMAESTRO does. Spaces, Japanese text and a single `%` pass
+  unchanged, but `&` and `|` split the command, `^` is dropped, and a variable name between two `%`
+  (such as `%OS%`) is replaced by its value. PowerShell adds quotes only around an argument with a
+  space, so `stro --cwd C:\R&D` runs `D` as a separate command. For such arguments, use
+  `& "$(uv tool dir)\satsumaestro\Scripts\python.exe" -m satsumaestro` in place of `stro`.
+- Once you have pressed Ctrl+C in a session, cmd asks `Terminate batch job (Y/N)?` after
+  SATSUMAESTRO exits. SATSUMAESTRO has already exited; answer `N` to go back to the prompt.
+
+To remove the launchers and the `PATH` entry, run the long form below. Run through `stro`, it
+removes them too, but cmd then cannot find the running `stro.cmd`, prints an error and exits with 1.
+
+```powershell
+& "$(uv tool dir)\satsumaestro\Scripts\python.exe" -m satsumaestro install-launcher --remove
+```
 
 #### Inside WSL2
 

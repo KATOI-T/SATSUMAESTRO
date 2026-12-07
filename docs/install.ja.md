@@ -89,6 +89,8 @@ satsumaestro doctor
 
 shellの行が`ok`で`Git Bash (…\bin\bash.exe)`なら使えます。`satsumaestro`が見つからなければ、`uv tool update-shell`を回して端末を開き直します。その後は、Windows版のOllamaかほかのプロバイダで[Ollamaで始める](models.ja.md#ollamaで始める)へ進みます。そこでの`~`はユーザーのフォルダなので、設定のファイルは`%USERPROFILE%\.satsuma\settings.json`です。
 
+Windowsが`satsumaestro.exe`や`stro.exe`の起動をアプリケーション制御のポリシーで止めるときは、[Smart App Control](#smart-app-control)をご覧ください。
+
 Windowsで違うところ:
 
 - Git for Windowsを既定でない場所に入れたときは、`SATSUMA_GIT_BASH_PATH`（環境変数か`.env`）に、その入れ先の`bin\bash.exe`のフルパスを設定します
@@ -98,6 +100,46 @@ Windowsで違うところ:
 - ほかのシェルを動かすコマンド（`cmd`・`powershell`・`wsl`・`start`など）と、Windowsのシステムの状態を変えるコマンド（`reg`・`taskkill`・`icacls`・`robocopy`・`attrib`など）は、`danger-full-access`でも毎回確認します。`read-only`のモードでは動かさず、`a`で覚えることもできません。どちらも決まった名前の一覧で見分けるので、一覧にないWindowsのコマンドは、ほかのコマンドと同じ扱いです
 - Gitの入れ先のフォルダと、`C:\Windows`・`C:\Program Files`・`C:\ProgramData`の下にある物の削除は、ファイル系のツールからでも、bashの`rm`・`rmdir`・`unlink`・`find -delete`からでも断ります。この検査は、確認して許可したほかのシェル（`cmd`など）の中までは見ないので、その中のコマンドはこれらを消せます
 - ファイル系のツールは、Windowsが別の物として読む名前を断ります。代替データストリーム（`a.txt:s`）・予約名（`NUL`・`CON`など）・末尾がドットか空白の名前です
+
+#### Smart App Control
+
+Windows 11のSmart App Controlは、署名の無いプログラムを止めます。`satsumaestro.exe`・`satsuma.exe`・`stro.exe`は、`uv tool install`が手元で書く小さな起動用のファイルで、署名がありません。そのため、Smart App Controlがオンだとコマンドが動きません:
+
+```
+Program 'stro.exe' failed to run: ... This file was blocked by an application control policy.
+```
+
+Smart App Controlには、オフ・オン・評価モードがあります。評価モードでは、Windowsが後で自らオンにすることがあり、それまで動いたコマンドが止まることがあります。状態は`satsumaestro doctor`のsmart app controlの行で見られます（Windowsセキュリティのアプリでも見られます）。起動用のファイルに`Get-AuthenticodeSignature "$env:USERPROFILE\.local\bin\stro.exe"`を回すと`NotSigned`と出ます。
+
+Smart App ControlがオンのままSATSUMAESTROを使うには:
+
+1. python.orgのPythonで入れます。uvが自動で入れるPythonも署名が無く、Smart App Controlに止められます
+   ```powershell
+   winget install --id Python.Python.3.13 -e
+   ```
+   端末を開き直してから:
+   ```powershell
+   uv tool install --reinstall --no-managed-python --python 3.13 satsumaestro
+   ```
+2. `.exe`の起動用のファイルより先に、`.cmd`の起動用のファイルを置きます。SATSUMAESTROのPythonから動かすので、`.exe`が止められていても使えます
+   ```powershell
+   & "$(uv tool dir)\satsumaestro\Scripts\python.exe" -m satsumaestro install-launcher
+   ```
+   `%LOCALAPPDATA%\satsumaestro\bin`に`satsumaestro.cmd`・`satsuma.cmd`・`stro.cmd`を書き、そのフォルダを利用者の`PATH`の先頭に置きます。端末を開き直すと、PowerShellでもcmdでも`satsumaestro`・`satsuma`・`stro`で起動します。`uv tool upgrade satsumaestro`の後もそのまま使えます
+3. `satsumaestro doctor`を回します。smart app controlの行のほか、launcherの行に各コマンドが起動するファイルとその署名、pythonの行にPythonの署名が出ます。止められそうなときは、どうすればよいかも出ます
+
+システムの`PATH`のフォルダに同じ名前のファイルがあると、そちらが先に起動します。そのときは`install-launcher`がそう伝えるので、そのフォルダをシステムの`PATH`から外すか、`.cmd`の付いた名前（例: `stro.cmd`）で起動してください。
+
+`.cmd`の起動用のファイルはcmdを通るので、限界が2つあります:
+
+- 引数は、SATSUMAESTROより先にcmdが読みます。空白・日本語・1つだけの`%`はそのまま渡りますが、`&`と`|`はコマンドを分け、`^`は消え、2つの`%`で挟んだ変数の名前（`%OS%`など）はその値に替わります。PowerShellは空白のある引数にしか引用符を付けないので、`stro --cwd C:\R&D`は`D`を別のコマンドとして動かします。こうした引数を渡すときは、`stro`の代わりに`& "$(uv tool dir)\satsumaestro\Scripts\python.exe" -m satsumaestro`を使ってください
+- そのセッションで一度でもCtrl+Cを押すと、SATSUMAESTROが終わった後にcmdが`バッチ ジョブを終了しますか (Y/N)?`と聞きます。SATSUMAESTROはもう終わっているので、`N`と答えれば元のプロンプトに戻ります
+
+起動用のファイルと`PATH`の項目を外すには、次の長い形で回します。`stro`から回しても外せますが、動いている`stro.cmd`が消えるので、cmdがエラーを出して終了コード1で終わります。
+
+```powershell
+& "$(uv tool dir)\satsumaestro\Scripts\python.exe" -m satsumaestro install-launcher --remove
+```
 
 #### WSL2の中で使う
 

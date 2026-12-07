@@ -23,6 +23,7 @@ from satsumaestro.__about__ import __version__
 from satsumaestro.cli import language_gate, startup
 from satsumaestro.cli.banner import print_banner
 from satsumaestro.cli.errors_ui import account_turn_failure, rejected_key_text
+from satsumaestro.cli.launcher import run_install_launcher, windows_start_rows
 from satsumaestro.cli.line_input import ask_line
 from satsumaestro.cli.load_watch import load_probe
 from satsumaestro.cli.render import RichRenderer
@@ -1056,6 +1057,15 @@ def update(
     yes: bool = typer.Option(False, "--yes", "-y", help=ui("cli.app.upgrade_without_asking")),
 ) -> None:
     code = run_update(_console, yes=yes, interactive=_on_terminal())
+    if code:
+        raise typer.Exit(code)
+
+
+@app.command("install-launcher", help=ui("cli.launcher.help"))
+def install_launcher_cmd(
+    remove: bool = typer.Option(False, "--remove", help=ui("cli.launcher.remove_help")),
+) -> None:
+    code = run_install_launcher(_console, remove=remove)
     if code:
         raise typer.Exit(code)
 
@@ -2179,6 +2189,9 @@ def _doctor(cwd: Path, *, probe: bool = False, trust: bool = False) -> None:
     table.add_row("provider", "ok", _provider_label(cfg, model, ENVIRON))
     table.add_row("shell", *startup.shell_row())
     table.add_row("hooks", *startup.hooks_row(cfg.hooks))
+    for check, status, detail in windows_start_rows():
+        # 空白の無い日本語とパスを「…」で切らずに折り返す
+        table.add_row(check, status, Text(detail, overflow="fold"))
     table.add_row("api key", *_key_status(cfg, model, ENVIRON, probe=probe))
 
     default_mode = PermissionMode(cfg.permission.default_mode)

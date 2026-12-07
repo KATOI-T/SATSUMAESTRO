@@ -230,6 +230,7 @@ def test_doctor_probe_non_ollama_is_noop(monkeypatch, tmp_path: Path) -> None:
         monkeypatch.delenv(k, raising=False)
     monkeypatch.setenv("OPENAI_BASE_URL", "http://localhost:8080/v1")
     monkeypatch.setenv("SATSUMA_CONFIG_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("COLUMNS", "200")
     _mock_web_search_http(monkeypatch, lambda req: httpx.Response(200, text="<html></html>"))
     result = runner.invoke(cli_app.app, ["doctor", "--cwd", str(tmp_path), "--probe", "--trust"])
     assert result.exit_code == 0, result.output
@@ -359,6 +360,7 @@ def test_doctor_web_fetch_enabled(monkeypatch, tmp_path: Path) -> None:
 
 def test_doctor_web_search_duckduckgo_offline(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setenv("SATSUMA_CONFIG_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("COLUMNS", "200")
     (tmp_path / ".satsuma").mkdir()
     (tmp_path / ".satsuma" / "settings.json").write_text(
         '{"tools": {"web_search": {"provider": "duckduckgo"}}}', encoding="utf-8"
