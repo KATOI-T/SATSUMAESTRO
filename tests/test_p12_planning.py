@@ -194,7 +194,7 @@ async def test_plan_mode_denies_write_and_bash(tmp_path: Path) -> None:
         assert by_id[tid].is_error is True
         assert "plan mode" in by_id[tid].output
     assert by_id["r1"].is_error is False
-    assert by_id["r1"].output.startswith("     1\tbody")
+    assert by_id["r1"].output.startswith("body")
     assert "<system-reminder>" in by_id["r1"].output
     assert not (tmp_path / "out.txt").exists()
     assert (tmp_path / "src.txt").read_text(encoding="utf-8") == "body"

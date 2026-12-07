@@ -11,7 +11,6 @@ from satsumaestro.osdep.textio import TextFile, read_existing, write_text_file
 from satsumaestro.security.enforcer import PermissionMode
 from satsumaestro.tools import fs_errors, related_code, syntax_check
 from satsumaestro.tools.base import Tool, ToolContext, ToolResult, ToolSpec
-from satsumaestro.tools.builtins import read_file
 from satsumaestro.tools.schema import model_tool_schema
 from satsumaestro.util import chunking
 
@@ -43,19 +42,20 @@ class AppendFile(Tool):
     async def run(self, inp: BaseModel, ctx: ToolContext) -> ToolResult:
         assert isinstance(inp, AppendFile.Input)
         real = ctx.jail.resolve(inp.path)
-        content, note, flags = read_file.unnumbered_content(inp.content)
         existing = await asyncio.to_thread(read_existing, real)
         current = existing.text if existing is not None else None
-        updated = (current or "") + content
+        updated = (current or "") + inp.content
         form = existing or TextFile("")
+        note = ""
+        flags: list[str] = []
         if ctx.config.tools.syntax_check:
             check = await asyncio.to_thread(syntax_check.check_edit, real, current, updated)
             if check.after is not None and not check.after.ok:
                 if check.before_ok:
-                    note += syntax_check.break_warning(inp.path, check.after)
+                    note = syntax_check.break_warning(inp.path, check.after)
                     flags.append(syntax_check.FLAG_WARNING)
                 else:
-                    note += syntax_check.append_note(inp.path, check.after)
+                    note = syntax_check.append_note(inp.path, check.after)
         try:
             await asyncio.to_thread(write_text_file, real, updated, form.newline, form.bom)
         except OSError as e:
@@ -69,6 +69,6 @@ class AppendFile(Tool):
         flags += related_flags
         total = len(updated)
         return ToolResult(
-            output=f"appended {len(content)} bytes to {inp.path} (now {total} bytes){note}",
+            output=f"appended {len(inp.content)} bytes to {inp.path} (now {total} bytes){note}",
             flags=flags,
         )

@@ -11,7 +11,6 @@ from satsumaestro.osdep.textio import TextFile, read_existing, write_text_file
 from satsumaestro.security.enforcer import PermissionMode
 from satsumaestro.tools import fs_errors, overwrite_guard, related_code, syntax_check
 from satsumaestro.tools.base import Tool, ToolContext, ToolResult, ToolSpec
-from satsumaestro.tools.builtins import read_file
 from satsumaestro.tools.schema import model_tool_schema
 from satsumaestro.util import chunking
 
@@ -38,7 +37,8 @@ class WriteFile(Tool):
     async def run(self, inp: BaseModel, ctx: ToolContext) -> ToolResult:
         assert isinstance(inp, WriteFile.Input)
         real = ctx.jail.resolve(inp.path)
-        content, note, flags = read_file.unnumbered_content(inp.content)
+        note = ""
+        flags: list[str] = []
         existing = await asyncio.to_thread(read_existing, real)
         before = existing.text if existing is not None else None
         if (
@@ -46,9 +46,9 @@ class WriteFile(Tool):
             and ctx.reads is not None
             and ctx.config.tools.overwrite_guard
             and overwrite_guard.is_guarded(real, ctx.jail.root, ctx.reads.written)
-            and overwrite_guard.is_fragment(before, content)
+            and overwrite_guard.is_fragment(before, inp.content)
         ):
-            first = overwrite_guard.first_line(content)
+            first = overwrite_guard.first_line(inp.content)
             if ctx.reads.overwrite_override(real, first):
                 flags.append(overwrite_guard.FLAG_OVERRIDE)
             else:
@@ -56,30 +56,29 @@ class WriteFile(Tool):
                 return ToolResult(
                     output=overwrite_guard.reject_message(
                         inp.path, before, ctx.reads.written_by.get(real, [])
-                    )
-                    + note,
+                    ),
                     is_error=True,
-                    flags=[overwrite_guard.FLAG_REJECT, *flags],
+                    flags=[overwrite_guard.FLAG_REJECT],
                 )
         if ctx.config.tools.syntax_check:
-            check = await asyncio.to_thread(syntax_check.check_edit, real, before, content)
+            check = await asyncio.to_thread(syntax_check.check_edit, real, before, inp.content)
             if check.after is not None and not check.after.ok:
-                note += syntax_check.write_warning(inp.path, check.after)
+                note = syntax_check.write_warning(inp.path, check.after)
                 if check.before_ok:
                     flags.append(syntax_check.FLAG_WARNING)
         try:
             form = existing or TextFile("")
-            await asyncio.to_thread(write_text_file, real, content, form.newline, form.bom)
+            await asyncio.to_thread(write_text_file, real, inp.content, form.newline, form.bom)
         except OSError as e:
             return fs_errors.error_result(e, inp.path)
         if ctx.reads is not None:
-            ctx.reads.note_write(real, content, tool="write_file")
+            ctx.reads.note_write(real, inp.content, tool="write_file")
         related, related_flags = await asyncio.to_thread(
-            related_code.after_write, ctx, real, before, content
+            related_code.after_write, ctx, real, before, inp.content
         )
         note += related
         flags += related_flags
         replaced = overwrite_guard.replaced_note(before or "")
         return ToolResult(
-            output=f"wrote {len(content)} bytes to {inp.path}{replaced}{note}", flags=flags
+            output=f"wrote {len(inp.content)} bytes to {inp.path}{replaced}{note}", flags=flags
         )

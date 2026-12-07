@@ -91,7 +91,7 @@ def test_every_known_tool_has_english_text() -> None:
         (_call("glob_search"), "", "no matches"),
         (_call("list_directory"), "", "empty directory"),
         (_call("list_directory"), "a.py\nsub/\n(2 entries)", "2 entries"),
-        (_call("grep_search", output_mode="files_with_matches"), "a.py:3:x\nb.py:1:x", "2 files"),
+        (_call("grep_search", output_mode="files_with_matches"), "a.py\nb.py", "2 files"),
         (_call("grep_search"), "a.py:3:x\na.py:9:y", "2 matches"),
     ],
 )

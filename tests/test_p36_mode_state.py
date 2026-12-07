@@ -646,7 +646,7 @@ async def test_reading_the_unwritten_plan_file_returns_guidance_not_an_error(
     assert by_id["r1"].is_error is False
     assert by_id["r1"].output == PLAN_FILE_READ_MISSING.format(plan_file=plan_rel)
     assert "FileNotFoundError" not in by_id["r1"].output
-    assert by_id["r2"].is_error is False and by_id["r2"].output.startswith("     1\t# Plan")
+    assert by_id["r2"].is_error is False and by_id["r2"].output.startswith("# Plan")
 
 
 async def test_reading_the_plan_file_outside_plan_mode_is_not_intercepted(tmp_path: Path) -> None:

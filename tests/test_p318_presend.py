@@ -99,7 +99,7 @@ async def test_tool_results_that_cross_the_threshold_are_folded_before_sending(
     first = provider.requests[1].messages[0].blocks[0]
     assert isinstance(first, TextBlock) and first.text.startswith(_SUMMARY_PREFIX)
     last = provider.requests[1].messages[-1].blocks[0]
-    assert isinstance(last, ToolResultBlock) and last.output == "     1\t" + "x" * 9_000
+    assert isinstance(last, ToolResultBlock) and last.output == "x" * 9_000
 
 
 async def test_nothing_is_folded_while_the_estimate_stays_under_the_threshold(

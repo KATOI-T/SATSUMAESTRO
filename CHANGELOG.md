@@ -24,12 +24,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   PowerShell, cmd or WSL. See "Windows" in the README.
 - `satsumaestro doctor` shows the shell that runs commands (`shell`) and the hooks that are set
   (`hooks`). When hooks are set and no shell can run them, the REPL says so when it starts.
-- `edit_file`, `write_file` and `append_file` remove the `read_file` line numbers from the text when
-  every line of `old`, or of the content, starts with one, apply the change without them and say so
-  in the result. The confirmation card and the previews show the same text, so copied numbers are
-  not shown as changed lines. Text that is not a copy of a numbered result, such as tab-separated
-  rows that begin with a number, is written as given.
-  ([#103](https://github.com/KATOI-T/SATSUMAESTRO/issues/103))
 
 ### Changed
 
@@ -39,17 +33,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - bash, hooks, language servers, the git commands for the system prompt, workers and eval agents
   start and stop their child processes in one place. On macOS and Linux the commands run with the
   same arguments and are stopped the same way as before.
-- Every line of a `read_file` result starts with its line number and a tab, and a result that does
-  not reach the end of the file ends with a line such as
-  `[read_file: showing lines 1-500 of 2000. To read on, use offset=501.]`. A read stops after
-  2,000,000 bytes of text, a whole file and a range alike, and ends with the same kind of line,
-  saying where it stopped. The tool description now asks for the whole file in one call and points
-  to `grep_search` for finding the place to look.
-  ([#103](https://github.com/KATOI-T/SATSUMAESTRO/issues/103))
-- `grep_search` with `output_mode: "files_with_matches"` prints one line per file with its first
-  match as `path:line:text`, cut at 200 characters, instead of the path alone. Lines are counted the
-  way `read_file` counts them, so a form feed or a Unicode line separator does not start a new line.
-  ([#103](https://github.com/KATOI-T/SATSUMAESTRO/issues/103))
 
 ### Fixed
 
