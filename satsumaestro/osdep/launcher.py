@@ -11,6 +11,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
+from satsumaestro.osdep._win_signature import (
+    SignatureState,
+    SmartAppControl,
+    signature_state,
+    smart_app_control_state,
+)
+
 LAUNCHER_NAMES = ("satsumaestro", "satsuma", "stro")
 LAUNCHER_ENTRY = r"%LOCALAPPDATA%\satsumaestro\bin"
 DEFAULT_PATHEXT = ".COM;.EXE;.BAT;.CMD"
@@ -142,6 +149,30 @@ def first_on_path(
     return None
 
 
+def _search(env: Mapping[str, str], path_value: str | None) -> tuple[list[str], str]:
+    folders = [expand(e, env).strip('"') for e in path_entries(path_value)]
+    pathext = {k.upper(): v for k, v in env.items()}.get("PATHEXT") or DEFAULT_PATHEXT
+    return folders, pathext
+
+
+def started_files(env: Mapping[str, str], exists: Callable[[str], bool]) -> dict[str, str | None]:
+    """今の PATH で、3 つの名前それぞれが起動するファイル（無ければ ``None``）。"""
+    path_value = {k.upper(): v for k, v in env.items()}.get("PATH")
+    folders, pathext = _search(env, path_value)
+    return {name: first_on_path(name, folders, pathext, exists) for name in LAUNCHER_NAMES}
+
+
+def is_launcher_file(path: str, env: Mapping[str, str]) -> bool:
+    """``install-launcher`` が置き場に書いた .cmd のパスか。"""
+    try:
+        folder = launcher_folder(env)
+    except LauncherError:
+        return False
+    head, name = ntpath.split(path)
+    same = ntpath.normcase(head) == ntpath.normcase(str(folder))
+    return same and name.lower().endswith(".cmd")
+
+
 def shadowing_files(
     folder: Path,
     env: Mapping[str, str],
@@ -150,10 +181,8 @@ def shadowing_files(
     exists: Callable[[str], bool],
 ) -> list[tuple[str, str]]:
     """新しい端末で、``folder`` の .cmd より先に起こされるファイル（名前と、そのパス）。"""
-    folders = [
-        expand(e, env).strip('"') for e in path_entries(machine_path) + path_entries(user_path)
-    ]
-    pathext = {k.upper(): v for k, v in env.items()}.get("PATHEXT") or DEFAULT_PATHEXT
+    joined = ";".join(part for part in (machine_path, user_path or "") if part)
+    folders, pathext = _search(env, joined)
     found = []
     for name in LAUNCHER_NAMES:
         first = first_on_path(name, folders, pathext, exists)
@@ -289,6 +318,8 @@ def _winreg() -> Any:
 
 __all__ = [
     "DEFAULT_PATHEXT",
+    "SignatureState",
+    "SmartAppControl",
     "LAUNCHER_ENTRY",
     "LAUNCHER_NAMES",
     "LauncherError",
@@ -298,6 +329,7 @@ __all__ = [
     "expand",
     "first_on_path",
     "install_launchers",
+    "is_launcher_file",
     "is_ours",
     "launcher_folder",
     "launcher_line",
@@ -305,6 +337,9 @@ __all__ = [
     "remove_launchers",
     "shadowing_files",
     "short_path_name",
+    "signature_state",
+    "smart_app_control_state",
+    "started_files",
     "system_path",
     "with_launcher_first",
     "without_launcher",

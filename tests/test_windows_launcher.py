@@ -257,7 +257,7 @@ def test_the_command_reports_what_it_did(tmp_path: Path) -> None:
     assert f"Each runs {TOOL_PYTHON} -m satsumaestro" in out
     assert f"Put {LAUNCHER_ENTRY} first on your user PATH." in out
     assert "Open a new terminal" in out and "still starts" not in out
-    assert user.value.startswith(LAUNCHER_ENTRY + ";")
+    assert user.value is not None and user.value.startswith(LAUNCHER_ENTRY + ";")
 
 
 def test_the_command_warns_when_the_system_path_wins(tmp_path: Path) -> None:

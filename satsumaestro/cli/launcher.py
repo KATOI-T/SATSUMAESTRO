@@ -1,10 +1,11 @@
-"""``satsumaestro install-launcher``: Smart App Control が止める .exe の代わりに .cmd を置く。"""
+"""``satsumaestro install-launcher`` と doctor の Smart App Control の行（Windows だけ）。"""
 
 from __future__ import annotations
 
+import ntpath
 import os
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 
 from rich.console import Console
 from rich.text import Text
@@ -15,11 +16,17 @@ from satsumaestro.osdep.launcher import (
     LAUNCHER_ENTRY,
     LauncherError,
     RegistryUserPath,
+    SignatureState,
+    SmartAppControl,
     UserPath,
     install_launchers,
+    is_launcher_file,
     remove_launchers,
     shadowing_files,
     short_path_name,
+    signature_state,
+    smart_app_control_state,
+    started_files,
     system_path,
 )
 from satsumaestro.util.environ import ENVIRON
@@ -85,4 +92,98 @@ def _remove(console: Console, env: Mapping[str, str], user_path: UserPath) -> in
     return 0
 
 
-__all__ = ["run_install_launcher"]
+_BLOCKABLE = ("unsigned", "untrusted")
+
+
+def windows_start_rows(
+    host: Host | None = None,
+    *,
+    env: Mapping[str, str] = ENVIRON,
+    sac: Callable[[], SmartAppControl | None] = smart_app_control_state,
+    signature: Callable[[str], SignatureState] = signature_state,
+    exists: Callable[[str], bool] = os.path.isfile,
+    pythons: Sequence[str] | None = None,
+) -> list[tuple[str, str, str]]:
+    """doctor の smart app control・launcher・python の行（Windows でなければ空）。"""
+    if not (host or current_host()).is_windows:
+        return []
+    state = sac()
+    if pythons is None:
+        pythons = (sys.executable, getattr(sys, "_base_executable", sys.executable))
+    signs: dict[str, SignatureState] = {}
+    for path in pythons:
+        if path and not any(ntpath.normcase(path) == ntpath.normcase(p) for p in signs):
+            signs[path] = signature(path)
+    python = next(iter(signs), sys.executable)
+    launcher, launcher_blocked = _launcher_row(env, state, signature, exists, python)
+    # 強制のときは、この Python が動いていること自体が通った証になる
+    python_blocked = state == "evaluation" and any(s in _BLOCKABLE for s in signs.values())
+    lines = [ui("cli.launcher.python_file", path=p, label=_label(s)) for p, s in signs.items()]
+    if python_blocked:
+        lines.append(ui("cli.launcher.python_blocked"))
+    return [
+        ("smart app control", *_sac_row(state, launcher_blocked or python_blocked)),
+        ("launcher", *launcher),
+        ("python", "warn" if python_blocked else "ok", "\n".join(lines)),
+    ]
+
+
+def _sac_row(state: SmartAppControl | None, blocked: bool) -> tuple[str, str]:
+    if state is None:
+        return "-", ui("cli.launcher.sac_not_available")
+    if state == "off":
+        return "ok", ui("cli.launcher.sac_off")
+    if state == "enforce":
+        if blocked:
+            return "warn", ui("cli.launcher.sac_on_blocked")
+        return "ok", ui("cli.launcher.sac_on")
+    if blocked:
+        return "warn", ui("cli.launcher.sac_evaluation_blocked")
+    return "ok", ui("cli.launcher.sac_evaluation")
+
+
+def _launcher_row(
+    env: Mapping[str, str],
+    state: SmartAppControl | None,
+    signature: Callable[[str], SignatureState],
+    exists: Callable[[str], bool],
+    python: str,
+) -> tuple[tuple[str, str], bool]:
+    groups: dict[tuple[str, str], list[str]] = {}
+    blocked = False
+    for path in started_files(env, exists).values():
+        if path is None:
+            continue
+        if is_launcher_file(path, env):
+            label = ui("cli.launcher.from_install_launcher")
+        elif ntpath.splitext(path)[1].lower() in (".exe", ".com"):
+            sign = signature(path)
+            blocked = blocked or sign in _BLOCKABLE
+            label = _label(sign)
+        else:
+            label = ui("cli.launcher.script")
+        folder, name = ntpath.split(path)
+        groups.setdefault((folder, label), []).append(name)
+    if not groups:
+        return ("-", ui("cli.launcher.launcher_none")), False
+    lines = [
+        ui("cli.launcher.launcher_files", files=", ".join(names), folder=folder, label=label)
+        for (folder, label), names in groups.items()
+    ]
+    blocked = blocked and state in ("enforce", "evaluation")
+    if blocked:
+        lines.append(ui("cli.launcher.launcher_blocked", python=python))
+    return ("warn" if blocked else "ok", "\n".join(lines)), blocked
+
+
+def _label(state: SignatureState) -> str:
+    if state == "signed":
+        return ui("cli.launcher.signed")
+    if state == "unsigned":
+        return ui("cli.launcher.unsigned")
+    if state == "untrusted":
+        return ui("cli.launcher.untrusted")
+    return ui("cli.launcher.signature_unknown")
+
+
+__all__ = ["run_install_launcher", "windows_start_rows"]
