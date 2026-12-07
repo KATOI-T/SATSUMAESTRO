@@ -13,23 +13,20 @@ English | [日本語](install.ja.md)
 
 ## Install
 
-```bash
-uv tool install satsumaestro      # or: pipx install satsumaestro
-satsumaestro --version
-```
+Install it in one of these ways. `satsumaestro`, `satsuma` and `stro` are the same command, and
+`satsumaestro --version` shows what you installed.
 
-`satsumaestro`, `satsuma` and `stro` are the same command. To install the latest source from
-GitHub instead:
+**uv**
 
 ```bash
-uv tool install git+https://github.com/KATOI-T/SATSUMAESTRO
+uv tool install satsumaestro
 ```
 
 Remove it with `uv tool uninstall satsumaestro`.
 If you do not have [uv](https://docs.astral.sh/uv/) yet: `curl -LsSf https://astral.sh/uv/install.sh | sh`
 (on Windows, see [Windows](#windows)).
 
-With [Homebrew](https://brew.sh) on macOS or Linux:
+**Homebrew** (macOS and Linux)
 
 ```bash
 brew install katoi-t/tap/satsumaestro
@@ -38,6 +35,31 @@ brew install katoi-t/tap/satsumaestro
 Remove it with `brew uninstall satsumaestro`. On Apple silicon Macs with macOS 15 or later,
 Homebrew installs a prebuilt bottle. Elsewhere, installs and upgrades build from source and take
 about 10 minutes.
+
+**pipx**
+
+```bash
+pipx install satsumaestro
+```
+
+Remove it with `pipx uninstall satsumaestro`.
+
+**pip** (inside a virtual environment)
+
+```bash
+pip install satsumaestro
+```
+
+Remove it with `pip uninstall satsumaestro`. `satsumaestro update` shows the command for a pip
+install but does not run it.
+
+**The latest source from GitHub**
+
+```bash
+uv tool install git+https://github.com/KATOI-T/SATSUMAESTRO
+```
+
+Remove it with `uv tool uninstall satsumaestro`.
 
 ### Updating
 

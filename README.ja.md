@@ -16,11 +16,15 @@
 
 ---
 
-SATSUMAESTROは、コードを読み、計画を立て、ファイルを書き換え、コマンドを実行する、という作業を「モデルの応答を流す → ツールを呼ぶ → 権限を確かめる → 実行する → 結果を返す」の繰り返しで、作業が終わるまで進めます。ローカルLLMでうまく動くように作っていて、クラウドLLMも使えます。
+SATSUMAESTROは、コードを読み、設計をして、ファイルを書き換え、コマンドを実行する、という作業を「モデルの応答を流す → ツールを呼ぶ → 権限を確かめる → 実行する → 結果を返す」と繰り返すことで、セキュリティを担保しながらコード生成を行うツールです。主にローカルLLMでの動作を想定して作られていますが、クラウドLLMでも使用可能です。
+
+※推奨モデルは[こちら](docs/models.ja.md#モデルの選び方)から参照できます
 
 ## ほかのツールとの比較
 
-以下は同じ条件で、ハーネス毎にAider Polyglotの全225題での計測結果です。
+同じモデル（gpt-oss:120b）・同じ条件で、Aider Polyglotの全225題をハーネスごとに解かせた結果です。
+
+OpenCodeと比べて、正答率と速度はほぼ同等で、トークンの消費量は約半分という結果でした。
 
 ![Aider Polyglotの225題（gpt-oss:120b）。合格した題はSATSUMAESTRO 212・OpenCode 219・aider 105。合格1題あたりのトークンは10.4万・22.1万・2.8万。1題の時間の中央値は73秒・75秒・62秒。](docs/images/polyglot-comparison.ja.png)
 
@@ -41,15 +45,13 @@ SATSUMAESTROは、コードを読み、計画を立て、ファイルを書き�
 uv tool install satsumaestro
 ```
 
-```bash
-pipx install satsumaestro
-```
+または
 
 ```bash
 brew install katoi-t/tap/satsumaestro
 ```
 
-Python 3.12以上が必要です。Windowsでは先に[Git for Windows](https://gitforwindows.org/)を入れます。更新・Windows・WSL2は[動作環境と入れ方](docs/install.ja.md)にあります。
+詳細は[動作環境と入れ方](docs/install.ja.md)にあります。
 
 ## 使い始める
 

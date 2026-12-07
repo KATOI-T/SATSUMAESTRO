@@ -16,14 +16,20 @@
 
 ---
 
-SATSUMAESTRO reads your code, plans, edits files and runs commands in a loop — it streams the
-model's reply, calls tools, checks permissions, runs them and returns the results — until the task
-is done. It is built to work well with local LLMs, and it can also use cloud LLMs.
+SATSUMAESTRO reads code, designs changes, edits files and runs commands by repeating one loop — stream
+the model's reply, call tools, check permissions, run them and return the results — so that it
+writes code while keeping security in place. It is built mainly for local LLMs, and it can use
+cloud LLMs too.
+
+See the
+[recommended models](https://github.com/KATOI-T/SATSUMAESTRO/blob/main/docs/models.md#choosing-a-model).
 
 ## Comparison with other tools
 
-Below are the results of each harness on all 225 tasks of Aider Polyglot, measured under the same
-conditions.
+Results on all 225 Aider Polyglot tasks, with each harness running the same model (gpt-oss:120b)
+under the same conditions.
+
+Compared with OpenCode, the pass rate and the speed are about the same, and token use came out at about half.
 
 ![Aider Polyglot, 225 tasks with gpt-oss:120b. Tasks passed: SATSUMAESTRO 212, OpenCode 219, aider 105. Tokens per passed task: 104K, 221K and 28K. Median time per task: 73 s, 75 s and 62 s.](https://raw.githubusercontent.com/KATOI-T/SATSUMAESTRO/main/docs/images/polyglot-comparison.png)
 
@@ -45,17 +51,14 @@ How to run it yourself is in
 uv tool install satsumaestro
 ```
 
-```bash
-pipx install satsumaestro
-```
+or
 
 ```bash
 brew install katoi-t/tap/satsumaestro
 ```
 
-Python 3.12 or later is required. On Windows, install [Git for Windows](https://gitforwindows.org/)
-first. For updating, Windows and WSL2, see
-[Requirements and installation](https://github.com/KATOI-T/SATSUMAESTRO/blob/main/docs/install.md).
+See [Requirements and installation](https://github.com/KATOI-T/SATSUMAESTRO/blob/main/docs/install.md)
+for the details.
 
 ## Quick start
 

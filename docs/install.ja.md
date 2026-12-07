@@ -10,26 +10,47 @@
 
 ## 入れ方
 
-```bash
-uv tool install satsumaestro      # または pipx install satsumaestro
-satsumaestro --version
-```
+次のどれか1つで入れます。`satsumaestro`・`satsuma`・`stro`は同じコマンドで、`satsumaestro --version`で入れた版を確かめられます。
 
-`satsumaestro`・`satsuma`・`stro`は同じコマンドです。GitHubの最新のソースから入れるなら:
+**uv**
 
 ```bash
-uv tool install git+https://github.com/KATOI-T/SATSUMAESTRO
+uv tool install satsumaestro
 ```
 
 削除は`uv tool uninstall satsumaestro`です。[uv](https://docs.astral.sh/uv/)が無ければ`curl -LsSf https://astral.sh/uv/install.sh | sh`で入れます（Windowsでは[Windows](#windows)をご覧ください）。
 
-macOSとLinuxでは[Homebrew](https://brew.sh)でも入れられます。
+**Homebrew**（macOSとLinux）
 
 ```bash
 brew install katoi-t/tap/satsumaestro
 ```
 
 削除は`brew uninstall satsumaestro`です。macOS 15以降のAppleシリコンのMacでは、ビルド済みのもの（bottle）を入れます。ほかの環境では、入れるときと更新のたびにソースからビルドするので、10分ほどかかります。
+
+**pipx**
+
+```bash
+pipx install satsumaestro
+```
+
+削除は`pipx uninstall satsumaestro`です。
+
+**pip**（仮想環境の中で）
+
+```bash
+pip install satsumaestro
+```
+
+削除は`pip uninstall satsumaestro`です。pipで入れた場合、`satsumaestro update`は更新のコマンドを出すだけで、回しません。
+
+**GitHubの最新のソース**
+
+```bash
+uv tool install git+https://github.com/KATOI-T/SATSUMAESTRO
+```
+
+削除は`uv tool uninstall satsumaestro`です。
 
 ### 更新
 
