@@ -21,6 +21,14 @@ run commands: stream the model's reply, call tools, check permissions, run them 
 results. It is built mainly for local LLMs, and it also works with
 [supported cloud LLMs](docs/providers.md#providers).
 
+- **Built for local LLMs.** On all 225 Aider Polyglot tasks with gpt-oss:120b, it passed 212 (OpenCode
+  219) with about half the tokens per passed task (104K against 221K).
+- **You decide what it may do.** The rules go in one Markdown file, `.satsuma/policy.md`. By default,
+  file writes inside the workspace run without asking, while bash commands that are not read-only and
+  file deletions ask first.
+- **Plan before change.** In plan mode (Shift+Tab), the model only reads and writes a plan, and asks
+  for your approval before it changes anything.
+
 Recommended models are listed under
 [Choosing a model](docs/models.md#choosing-a-model).
 
