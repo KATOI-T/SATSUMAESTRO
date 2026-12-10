@@ -495,6 +495,8 @@ class ConversationRuntime:
         self.fit_base: tuple[int, int] | None = None
         self.unconnected: str | None = None
         self._window_notes: list[str] = []
+        self._session_unsaved = False
+        self._session_notes: list[str] = []
         self._prefill = PrefillClock()
         self.aborted_summary: TurnSummary | None = None
         self._turn_snapshot: Callable[[], TurnSummary] | None = None
@@ -903,8 +905,8 @@ class ConversationRuntime:
         reason = "interrupted: the user stopped the turn before this call returned a result."
         messages.append(_tool_result_msg([_err_block(c, reason) for c in calls]))
         try:
-            self.store.save(self.session)
-        except Exception:  # 保存の失敗で取り消しを別の失敗に変えない
+            self.save_session()
+        except Exception:  # 書けない以外の保存の失敗でも、取り消しを別の失敗に変えない
             _log.warning("could not save the session after an interrupted turn", exc_info=True)
 
     async def _run_turn(
@@ -1066,7 +1068,7 @@ class ConversationRuntime:
                         )
                     )
                 )
-                self.store.save(self.session)
+                self.save_session()
                 return "retried"
             if index < total:
                 close_step(index, iteration)
@@ -1100,11 +1102,11 @@ class ConversationRuntime:
                     )
                 )
                 plan_step(render, index + 1, total, text)
-                self.store.save(self.session)
+                self.save_session()
                 return "next"
             close_step(index, iteration)
             self._clear_plan_steps()
-            self.store.save(self.session)
+            self.save_session()
             return "finished"
 
         reminders = ReminderState() if self.config.guidance.reminders else None
@@ -1338,7 +1340,7 @@ class ConversationRuntime:
                         reminders.note_tool_call_rewrite()
                     rewrite_notes = _with_language(tool_call_rewrite_note(), expected_language)
                     self.session.messages.append(_user_msg(format_reminder(rewrite_notes)))
-                    self.store.save(self.session)
+                    self.save_session()
                     continue
                 read_s = self._waited_s(req, counters)
                 limit = self.config.guidance.step_timeout_recoveries if stepping else 1
@@ -1392,7 +1394,7 @@ class ConversationRuntime:
                     if language_note(expected_language):
                         timeout_notes.append(language_note(expected_language))
                 self.session.messages.append(_user_msg(format_reminder(timeout_notes)))
-                self.store.save(self.session)
+                self.save_session()
                 continue
             except RepetitionAbort as e:
                 recovering = not repetition_recovered and self._has_budget(iteration)
@@ -1420,7 +1422,7 @@ class ConversationRuntime:
                 if language_note(expected_language):
                     repetition_notes.append(language_note(expected_language))
                 self.session.messages.append(_user_msg(format_reminder(repetition_notes)))
-                self.store.save(self.session)
+                self.save_session()
                 continue
             total_usage = _add(total_usage, assistant.usage)
             # 修復で送り直した写しは履歴と違う（誘導・修復用のモデル）ので、読まれる量も違う。
@@ -1488,7 +1490,7 @@ class ConversationRuntime:
                 and not self._shrink_before_compaction(counters)
             ):
                 await compact_history(iteration)
-            self.store.save(self.session)
+            self.save_session()
 
             total_tool_calls += len(tool_calls)
             if stepping:
@@ -1520,7 +1522,7 @@ class ConversationRuntime:
                         self.session.messages.append(
                             _user_msg(format_reminder(_with_language(note, expected_language)))
                         )
-                        self.store.save(self.session)
+                        self.save_session()
                         continue
                 if (
                     self._plan_mode_active()
@@ -1537,7 +1539,7 @@ class ConversationRuntime:
                         self.session.messages.append(
                             _user_msg(format_reminder(_with_language(plan_note, expected_language)))
                         )
-                        self.store.save(self.session)
+                        self.save_session()
                         continue
                 if (
                     not _text_of(assistant)
@@ -1559,7 +1561,7 @@ class ConversationRuntime:
                     if language_note(expected_language):
                         retry_notes.append(language_note(expected_language))
                     self.session.messages.append(_user_msg(format_reminder(retry_notes)))
-                    self.store.save(self.session)
+                    self.save_session()
                     continue
                 verdict = None
                 if (
@@ -1588,7 +1590,7 @@ class ConversationRuntime:
                         self.session.messages.append(
                             _user_msg(format_reminder(_with_language(note, expected_language)))
                         )
-                        self.store.save(self.session)
+                        self.save_session()
                         continue
                 final_text = _text_of(assistant)
                 detected_language = (
@@ -1612,7 +1614,7 @@ class ConversationRuntime:
                     self.session.messages.append(
                         _user_msg(format_reminder([language_mismatch_note(expected_language)]))
                     )
-                    self.store.save(self.session)
+                    self.save_session()
                     continue
                 if stepping and self.session.plan_steps and not is_blocked_reply(final_text):
                     if advance_step(iteration) in ("retried", "next"):
@@ -1682,7 +1684,7 @@ class ConversationRuntime:
                 )
             self._shrink_written(assistant, results, counters)
             self.session.messages.append(_tool_result_msg(results))
-            self.store.save(self.session)
+            self.save_session()
             if counters.user_denied is not None:
                 return finish("", "user_denied", iteration)
             if counters.unknown_loop:
@@ -1967,7 +1969,32 @@ class ConversationRuntime:
             self._runtime_factory.use_provider(provider, model)
         if self.decomposition is not None:
             self.decomposition.use_provider(provider, model)
-        self.store.save(self.session)
+        self.save_session()
+
+    def save_session(self) -> bool:
+        """セッションを保存し、書けたかを返す（書けなくても止めず、続く間は 1 回だけ知らせる）。"""
+        try:
+            self.store.save(self.session)
+        except OSError as exc:
+            # 保存は再開のための写しで、書けない場所（権限の無いフォルダ・満杯のディスク）でも
+            # 会話そのものは続けられる。次に書けたときは全体を書くので、欠けは残らない。
+            if not self._session_unsaved:
+                self._session_unsaved = True
+                _log.warning("could not save the session: %s", exc)
+                # 満杯のディスクなど、OS がパスを添えない失敗では作業場所を示す
+                path = exc.filename or self.cwd
+                reason = exc.strerror or type(exc).__name__
+                self._session_notes.append(
+                    ui("engine.runtime.session_not_saved", path=path, reason=reason)
+                )
+            return False
+        self._session_unsaved = False
+        return True
+
+    def take_session_notes(self) -> list[str]:
+        """保存できなかった知らせを取り出す（画面を持つ側が、コマンドやターンの後に出す）。"""
+        notes, self._session_notes = self._session_notes, []
+        return notes
 
     async def refit_for_model(
         self, env: Mapping[str, str] | None = None
@@ -2078,7 +2105,7 @@ class ConversationRuntime:
                 expected,
                 limit,
             )
-            self.store.save(self.session)
+            self.save_session()
             whole = request_tokens(system, tools_json, messages)
         if expected < limit:
             return whole
@@ -2088,7 +2115,7 @@ class ConversationRuntime:
             if index is not None:
                 del messages[index:]
                 dropped = True
-        self.store.save(self.session)
+        self.save_session()
         raise ContextOverflowError(expected, limit, dropped_request=dropped)
 
     def _keeps_written_body(self, tool: str, path: str) -> bool:

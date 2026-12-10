@@ -100,6 +100,7 @@ Windowsで違うところ:
 - ほかのシェルを動かすコマンド（`cmd`・`powershell`・`wsl`・`start`など）と、Windowsのシステムの状態を変えるコマンド（`reg`・`taskkill`・`icacls`・`robocopy`・`attrib`など）は、`danger-full-access`でも毎回確認します。`read-only`のモードでは動かさず、`a`で覚えることもできません。どちらも決まった名前の一覧で見分けるので、一覧にないWindowsのコマンドは、ほかのコマンドと同じ扱いです
 - Gitの入れ先のフォルダと、`C:\Windows`・`C:\Program Files`・`C:\ProgramData`の下にある物の削除は、ファイル系のツールからでも、bashの`rm`・`rmdir`・`unlink`・`find -delete`からでも断ります。この検査は、確認して許可したほかのシェル（`cmd`など）の中までは見ないので、その中のコマンドはこれらを消せます
 - ファイル系のツールは、Windowsが別の物として読む名前を断ります。代替データストリーム（`a.txt:s`）・予約名（`NUL`・`CON`など）・末尾がドットか空白の名前です
+- 端末は、ユーザーのフォルダで開くとは限りません。たとえば、管理者として開いたPowerShellは`C:\Windows\System32`で始まります。SATSUMAESTROは起動したフォルダを作業場所にするので、先に`cd`で作業するフォルダへ移ります。書き込めないフォルダでは、セッションを保存できないと知らせて動き続けますが、その会話は終了した後に再開できません
 
 #### Smart App Control
 

@@ -135,6 +135,11 @@ What is different on Windows:
   that you allow, such as `cmd`: a command run there can still delete these paths.
 - The file tools refuse names that Windows reads as something else: alternate data streams
   (`a.txt:s`), reserved names (`NUL`, `CON` and others) and names that end with a dot or a space.
+- A terminal does not always start in your user folder: PowerShell run as administrator, for
+  example, starts in `C:\Windows\System32`. SATSUMAESTRO works on the folder it is started in, so
+  `cd` to the folder you want to work in first. In a folder it cannot write to, it says that the
+  session cannot be saved and keeps working, but that conversation cannot be resumed after you
+  quit.
 
 #### Smart App Control
 
