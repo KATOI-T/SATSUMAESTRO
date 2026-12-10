@@ -5,6 +5,23 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- A session that cannot be saved no longer stops a command or a turn. In a folder SATSUMAESTRO
+  cannot write to, such as `C:\Windows\System32` without administrator rights or a read-only
+  folder, `/provider` ended with "The command failed: [WinError 5] Access is denied" after it had
+  switched the provider, without fitting the context window to the model or saving the choice,
+  and a message, a mode change with Shift+Tab and `satsumaestro prompt` failed with the same
+  error. Now the REPL says once that the session cannot be saved, with the path and the reason,
+  and keeps working; `satsumaestro prompt` says it on stderr. That conversation cannot be resumed
+  after you quit. The session is saved again as soon as a save works.
+- Answering `y` to the trust question no longer ends with a traceback when the record of trusted
+  directories (`~/.satsuma/trusted.json`) cannot be written: the directory is trusted for that
+  run, and the question comes again next time. `satsumaestro trust add` and `trust remove` stop
+  with the reason instead of a traceback.
+
 ## [0.5.5.1] - 2026-12-08
 
 ### Added

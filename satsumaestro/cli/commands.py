@@ -60,7 +60,7 @@ def _mode_hint() -> str:
 def cycle_main_mode(rt: ConversationRuntime) -> ModeState:
     """Shift+Tab: plan ⇄ code を循環する（sub は維持・カード無し・保存あり）。"""
     state = rt.set_mode(main="code" if rt.session.mode.main == "plan" else "plan")
-    rt.store.save(rt.session)
+    rt.save_session()
     return state
 
 
@@ -402,7 +402,7 @@ class SlashDispatcher:
             nothing = ui("cli.commands.nothing_to_fold_too_few")
             self._print(f"[dim]{nothing}[/dim]")
             return
-        self.rt.store.save(self.rt.session)
+        self.rt.save_session()
         n = outcome.dropped_messages
         folded = ui("cli.commands.compacted_folded_messages_into_a", n=n)
         self._print(f"[dim]{folded}[/dim]")
@@ -703,7 +703,7 @@ class SlashDispatcher:
         else:
             self._print(_mode_hint())
             return
-        self.rt.store.save(session)
+        self.rt.save_session()
 
     async def _cmd_sub_mode(self, args: list[str]) -> None:
         """接頭辞で省略した権限サブモードの確認・変更。"""
@@ -743,7 +743,7 @@ class SlashDispatcher:
         session.plan_step_estimates = []
         session.plan_budget_lines = 0
         self.rt.set_mode(main="code")
-        self.rt.store.save(session)
+        self.rt.save_session()
         cleared = ui("cli.commands.cleared_the_conversation_todos_and")
         self._print(f"[dim]{cleared}[/dim]")
 

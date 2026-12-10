@@ -41,6 +41,9 @@ class _FakeRuntime:
     def take_window_notes(self) -> list[str]:
         return []
 
+    def take_session_notes(self) -> list[str]:
+        return []
+
     async def run_turn(self, line: str, *_: Any, **__: Any) -> TurnSummary:
         self.calls.append(line)
         outcome = self._outcomes.pop(0)
