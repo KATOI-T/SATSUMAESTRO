@@ -5,6 +5,18 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- In plan mode, a new request that reads like an approval, such as "Implement a login page" after
+  going back to plan mode, is planned again instead of approving and running the plan file left
+  from earlier work. A typed approval now approves a plan only while it waits for your answer: the
+  last turn showed the plan for approval or wrote it, ended normally, and the mode has not changed
+  since. Typing "Go ahead" right after declining the plan still approves it. When no plan waits,
+  the request goes to the model in plan mode like any other request.
+  ([#105](https://github.com/KATOI-T/SATSUMAESTRO/issues/105))
+
 ## [0.5.5.1] - 2026-12-08
 
 ### Added
