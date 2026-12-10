@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -79,9 +80,30 @@ def _invalid(exc: ValidationError) -> str:
     return ui("config.loader.invalid_settings", exc=exc)
 
 
+def _cannot_read(path: Path, exc: OSError | UnicodeDecodeError) -> ConfigError:
+    """在るのに読めなかった設定のファイルと、その理由を添えた ``ConfigError``。"""
+    if isinstance(exc, UnicodeDecodeError):
+        return ConfigError(ui("config.loader.the_settings_file_is_not", path=path))
+    reason = exc.strerror or type(exc).__name__
+    return ConfigError(ui("config.loader.cannot_read_the_settings", path=path, reason=reason))
+
+
+def _is_file(path: Path) -> bool:
+    """``path`` がファイルか（無いと確かめられたときだけ偽。確かめられなければ ``ConfigError``）。
+
+    ``Path.is_file`` は、入れないフォルダの中を Python の版によって例外にも偽にもするので使わない。
+    """
+    try:
+        return stat.S_ISREG(path.stat().st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError as exc:
+        raise _cannot_read(path, exc) from exc
+
+
 def _load_json(path: Path) -> dict[str, Any]:
-    """JSON ファイルを dict として読む。"""
-    if not path.is_file():
+    """JSON ファイルを dict として読む（無ければ空。在るのに読めなければ ``ConfigError``）。"""
+    if not _is_file(path):
         return {}
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -89,6 +111,8 @@ def _load_json(path: Path) -> dict[str, Any]:
         raise ConfigError(
             ui("config.loader.invalid_json_in_the_settings", path=path, exc=exc)
         ) from exc
+    except (OSError, UnicodeDecodeError) as exc:
+        raise _cannot_read(path, exc) from exc
     if not isinstance(data, dict):
         raise ConfigError(ui("config.loader.the_settings_file_must_be", path=path))
     return data
@@ -228,7 +252,7 @@ def _keep_selection(merged: dict[str, Any], user: Mapping[str, Any]) -> dict[str
 
 def _dotenv_ollama(path: Path) -> dict[str, str]:
     """``.env`` の空でない ``OLLAMA_*``（シェルの値より優先する分）。"""
-    if not path.is_file():
+    if not _is_file(path):
         return {}
     return {
         key: value.strip()
@@ -298,20 +322,31 @@ class ConfigLoader:
         except ValidationError as exc:
             raise ConfigError(_invalid(exc)) from exc
         dotenv = find_project_file(self.cwd, ".env")
-        if not section.into_environ:
-            if dotenv is None:
+        if dotenv is None:
+            if section.into_environ:
+                forget_dotenv()
+            else:
                 hold_dotenv({}, {})
-                return
-            # load_dotenv と同じく、${...} はシェルの値を先に見て展開する
-            values = DotEnv(dotenv, encoding="utf-8", override=False).dict()
-            preferred = _dotenv_ollama(dotenv)
-            hold_dotenv(values, preferred)
-            note_dotenv_file(dotenv, preferred)
             return
-        forget_dotenv()
-        if dotenv is not None:
+        try:
+            self._take_dotenv(dotenv, into_environ=section.into_environ)
+        except (OSError, UnicodeDecodeError) as exc:
+            raise _cannot_read(dotenv, exc) from exc
+
+    def _take_dotenv(self, dotenv: Path, *, into_environ: bool) -> None:
+        """``.env`` を読み、``os.environ`` に書くか、書かずに持つ。
+
+        書かずに持つときも ``load_dotenv`` と同じく、``${...}`` はシェルの値を先に見て展開する。
+        """
+        if into_environ:
+            forget_dotenv()
             load_dotenv(dotenv)
             prefer_dotenv_ollama(dotenv)
+            return
+        values = DotEnv(dotenv, encoding="utf-8", override=False).dict()
+        preferred = _dotenv_ollama(dotenv)
+        hold_dotenv(values, preferred)
+        note_dotenv_file(dotenv, preferred)
 
     def _merge_layers(self) -> dict[str, Any]:
         self._moved = []
@@ -350,9 +385,7 @@ class ConfigLoader:
             state_dir = directory / AGENT_DIRNAME
             if state_dir.resolve() == home:
                 continue
-            if (state_dir / "settings.json").is_file() or (
-                state_dir / "settings.local.json"
-            ).is_file():
+            if _is_file(state_dir / "settings.json") or _is_file(state_dir / "settings.local.json"):
                 return state_dir
         return None
 
