@@ -9,6 +9,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- In plan mode, a new request that reads like an approval, such as "Implement a login page" after
+  going back to plan mode, is planned again instead of approving and running the plan file left
+  from earlier work. A typed approval now approves a plan only while it waits for your answer: the
+  last turn showed the plan for approval or wrote it, ended normally, and the mode has not changed
+  since. Typing "Go ahead" right after declining the plan still approves it. When no plan waits,
+  the request goes to the model in plan mode like any other request.
+  ([#105](https://github.com/KATOI-T/SATSUMAESTRO/issues/105))
+
+## [0.5.5.2] - 2026-12-10
+
+### Fixed
+
 - A session that cannot be saved no longer stops a command or a turn. In a folder SATSUMAESTRO
   cannot write to, such as `C:\Windows\System32` without administrator rights or a read-only
   folder, `/provider` ended with "The command failed: [WinError 5] Access is denied" after it had
@@ -29,13 +41,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   do for invalid JSON. On Python 3.14, a `.satsuma` folder that cannot be opened was taken as no
   settings without a word; it stops in the same way now. In the REPL, a turn still starts when the
   settings can no longer be read after start-up.
-- In plan mode, a new request that reads like an approval, such as "Implement a login page" after
-  going back to plan mode, is planned again instead of approving and running the plan file left
-  from earlier work. A typed approval now approves a plan only while it waits for your answer: the
-  last turn showed the plan for approval or wrote it, ended normally, and the mode has not changed
-  since. Typing "Go ahead" right after declining the plan still approves it. When no plan waits,
-  the request goes to the model in plan mode like any other request.
-  ([#105](https://github.com/KATOI-T/SATSUMAESTRO/issues/105))
 
 ## [0.5.5.1] - 2026-12-08
 
@@ -722,6 +727,7 @@ First public release.
 - `satsumaestro doctor`, `config`, `session`, `trust`, `models`, `mcp`, `rag` and `eval` commands.
 - On native Windows, the CLI stops at startup and points to WSL2.
 
+[0.5.5.2]: https://github.com/KATOI-T/SATSUMAESTRO/releases/tag/v0.5.5.2
 [0.5.5.1]: https://github.com/KATOI-T/SATSUMAESTRO/releases/tag/v0.5.5.1
 [0.5.5]: https://github.com/KATOI-T/SATSUMAESTRO/releases/tag/v0.5.5
 [0.5.4]: https://github.com/KATOI-T/SATSUMAESTRO/releases/tag/v0.5.4
