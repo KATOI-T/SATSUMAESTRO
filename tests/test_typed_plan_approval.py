@@ -66,6 +66,15 @@ class _Interrupt(DenyPrompter):
         raise asyncio.CancelledError
 
 
+class _Approve(DenyPrompter):
+    def confirm_plan_exit(self, plan_text: str | None) -> PlanExitVerdict:
+        return PlanExitVerdict(approved=True)
+
+
+def _enter() -> Script:
+    return [ToolUse(id="e1", name="enter_plan_mode", input={}), MessageStop()]
+
+
 def _plan_path(rt: ConversationRuntime, tmp_path: Path) -> Path:
     return tmp_path / rt.plan_file_relpath()
 
@@ -83,6 +92,53 @@ async def test_plan_written_in_the_turn_without_the_card_is_approvable(tmp_path:
     rt = _runtime(tmp_path, lambda p: [_write_plan(p), _say("The plan is written."), _say("Done.")])
     rt.set_mode(main="plan")
     await rt.run_turn("Plan a search page")
+    assert rt.approve_plan_from_text("Go ahead") is True
+
+
+async def test_plan_written_under_a_corrected_tool_name_is_approvable(tmp_path: Path) -> None:
+    def scripts(p: str) -> list[Script]:
+        write = ToolUse(id="w1", name="writeFile", input={"path": p, "content": PLAN})
+        return [[write, MessageStop()], _say("The plan is written."), _say("Done.")]
+
+    rt = _runtime(tmp_path, scripts)
+    rt.set_mode(main="plan")
+    await rt.run_turn("Plan a search page")
+    assert rt.approve_plan_from_text("Go ahead") is True
+
+
+async def test_plan_approved_before_the_model_enters_plan_mode_again_is_not_approvable(
+    tmp_path: Path,
+) -> None:
+    rt = _runtime(
+        tmp_path, lambda p: [_write_plan(p), _exit(), _enter(), _say("Back in plan mode.")]
+    )
+    rt._expand(["enter_plan_mode"])
+    rt.set_mode(main="plan")
+    await rt.run_turn("Plan a search page", prompter=_Approve())
+    assert rt.session.mode.main == "plan"
+    assert _plan_path(rt, tmp_path).is_file()
+    assert rt.approve_plan_from_text("Implement a login page") is False
+    assert rt.session.mode.main == "plan"
+
+
+async def test_plan_written_after_the_model_enters_plan_mode_again_is_approvable(
+    tmp_path: Path,
+) -> None:
+    rt = _runtime(
+        tmp_path,
+        lambda p: [
+            _write_plan(p),
+            _exit(),
+            _enter(),
+            _write_plan(p),
+            _say("The new plan is written."),
+            _say("Done."),
+        ],
+    )
+    rt._expand(["enter_plan_mode"])
+    rt.set_mode(main="plan")
+    await rt.run_turn("Plan a search page", prompter=_Approve())
+    assert rt.session.mode.main == "plan"
     assert rt.approve_plan_from_text("Go ahead") is True
 
 
@@ -114,6 +170,19 @@ async def test_turn_without_the_plan_leaves_an_old_plan_unapprovable(tmp_path: P
     _plan_path(rt, tmp_path).write_text(PLAN, encoding="utf-8")
     rt.set_mode(main="plan")
     await rt.run_turn("What does search.py do?")
+    assert rt.approve_plan_from_text("Go ahead") is False
+
+
+async def test_failed_write_leaves_an_old_plan_unapprovable(tmp_path: Path) -> None:
+    def scripts(p: str) -> list[Script]:
+        write = ToolUse(id="w1", name="write_file", input={"path": p})
+        return [[write, MessageStop()], _say("It renders the list."), _say("Done.")]
+
+    rt = _runtime(tmp_path, scripts)
+    _plan_path(rt, tmp_path).parent.mkdir(parents=True, exist_ok=True)
+    _plan_path(rt, tmp_path).write_text(PLAN, encoding="utf-8")
+    rt.set_mode(main="plan")
+    await rt.run_turn("Plan a search page")
     assert rt.approve_plan_from_text("Go ahead") is False
 
 

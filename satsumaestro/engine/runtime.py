@@ -406,7 +406,6 @@ class _PlanExitState:
     """plan の承認へ繋ぐ差し戻しの判定材料（ターン寿命）。"""
 
     wrote_plan: bool = False
-    plan_written: bool = False
     write_denied: bool = False
     nudged: bool = False
     approved: bool = False
@@ -483,7 +482,8 @@ class ConversationRuntime:
         self._missing_plan_nudges = 0
         # 打った承認が承認できるのは、前のターンで出したか書いた計画が答えを待つ間だけ
         self._plan_awaiting_answer = False
-        self._plan_presented = False
+        # このターンの計画モードで計画を書いたかカードに出したか（主のモードが変われば消す）
+        self._plan_made_in_turn = False
         self._mkdir_hinted: set[Path] = set()
         self._session_outputs = output_guard.SessionOutputs()
         self._rate_samples: list[tuple[int, float]] = []
@@ -537,6 +537,7 @@ class ConversationRuntime:
         self.session.mode = ModeState(main=main or cur.main, sub=sub or cur.sub)
         if main is not None and main != cur.main:
             self._plan_awaiting_answer = False
+            self._plan_made_in_turn = False
         if main == "plan" and cur.main != "plan":
             self._clear_plan_steps()
         self._apply_mode_effects()
@@ -806,9 +807,22 @@ class ConversationRuntime:
                 call.name, SimpleNamespace(path=call.input.get("path"))
             ) and ok.get(call.id, False):
                 state.wrote_plan = True
-                state.plan_written = True
         if any(r.is_error and r.output.startswith(PLAN_MODE_DENY_PREFIX) for r in results):
             state.write_denied = True
+
+    def _note_plan_made(
+        self, call: ToolUseBlock, block: ToolResultBlock, main_before: MainMode
+    ) -> None:
+        """動かしたツール（直した名前と入力）から、このターンに計画を書いたかを控える。"""
+        if self.session.mode.main != main_before:
+            # 計画モードを出入りしたら、それより前に書いたか出した計画は答えを待たない
+            self._plan_made_in_turn = False
+        elif (
+            not block.is_error
+            and self._plan_mode_active()
+            and self._targets_plan_file(call.name, SimpleNamespace(path=call.input.get("path")))
+        ):
+            self._plan_made_in_turn = True
 
     def _plan_file_ready(self) -> bool:
         """計画ファイルが存在し、中身が空でないか（過去のターンで書いた分も含む）。"""
@@ -924,7 +938,7 @@ class ConversationRuntime:
         external_mark = self._external_reads.begin_turn(top=self._ctx.depth == 0)
         self._missing_plan_nudges = 0
         self._plan_awaiting_answer = False
-        self._plan_presented = False
+        self._plan_made_in_turn = False
         self._plan_budget_sendbacks = 0
         self._plan_budget_verdicts = []
         self._plan_budget_sent = []
@@ -1195,9 +1209,7 @@ class ConversationRuntime:
             """ターンの要約を作って記録する（返答で終えた / ユーザーの拒否で止めた）。"""
             summary = summarize(final_text, stop_reason, iteration + 1)
             if stop_reason == "end_turn" and self._plan_mode_active():
-                self._plan_awaiting_answer = self._plan_file_ready() and (
-                    self._plan_presented or plan_exit.plan_written
-                )
+                self._plan_awaiting_answer = self._plan_file_ready() and self._plan_made_in_turn
             notify(TurnEnded(summary))
             return summary
 
@@ -2630,7 +2642,9 @@ class ConversationRuntime:
                     counters.tool_arg_rereads += 1
             notify(ToolDispatched(iteration, call.name))
             quiet = self._plan_clamp_predicted(call)
+            main_before = self.session.mode.main
             block = await execute(call, quiet=quiet)
+            self._note_plan_made(call, block, main_before)
             if canonical is not None:
                 if counters is not None:
                     counters.tool_name_fixes += 1
@@ -2957,7 +2971,7 @@ class ConversationRuntime:
                         self._plan_budget_forced = True
                     if isinstance(prompter, PlanBudgetAware):
                         prompter.set_plan_budget(budget, plan_steps, budget_verdict)
-                self._plan_presented = True
+                self._plan_made_in_turn = True
                 with paused(render):
                     plan_verdict = (
                         prompter.confirm_plan_exit(plan_text)
