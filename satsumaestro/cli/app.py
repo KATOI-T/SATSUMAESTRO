@@ -376,7 +376,12 @@ def _decide_trust(cwd: Path, *, trust: bool, interactive: bool) -> bool:
         decision = decide_trust(cwd, trust_flag=trust, ask=_ask_trust if interactive else None)
     except TrustQuit:
         raise typer.Exit(0) from None
-    if decision.basis is TrustBasis.ANSWERED:
+    if decision.record_error is not None:
+        not_recorded = ui(
+            "cli.app.trusted_not_recorded", root=decision.root, error=decision.record_error
+        )
+        _console.print(Text(not_recorded, style="yellow"))
+    elif decision.basis is TrustBasis.ANSWERED:
         _console.print(Text(_trusted_line(decision.root, TrustStore().path), style="dim"))
     elif decision.basis is TrustBasis.DECLINED:
         _console.print(
@@ -749,6 +754,12 @@ def _memory_layers(cwd: Path, project_memory_file: str, *, project: bool) -> lis
     return layers
 
 
+def _show_session_notes(rt: ConversationRuntime) -> None:
+    """セッションを保存できなかった知らせを、答えと混ざらない標準エラーに出す。"""
+    for note in rt.take_session_notes():
+        _err_console.print(Text(note, style="yellow"))
+
+
 async def _run_once(
     text: str,
     model: str | None,
@@ -780,6 +791,7 @@ async def _run_once(
         recorder, _log = _build_telemetry(rt)
         if output_format == "json":
             summary = await rt.run_turn(text, prompter, NullRenderer(), observer=recorder)
+            _show_session_notes(rt)
             background = await _drain_background(rt)
             payload = {
                 "final_text": summary.final_text,
@@ -802,6 +814,7 @@ async def _run_once(
                 done = await rt.run_turn(text, prompter, render, observer=recorder)
             finally:
                 render.end_turn(delegated=done.delegated_usage if done else None)
+                _show_session_notes(rt)
             await _drain_background(rt)
     finally:
         await _shutdown(rt.mcp, rt.rag, rt.orchestrator, rt.background, rt.lsp)
@@ -1095,6 +1108,12 @@ def languages_cmd(
         typer.echo(f"{s.code}\t{name}{screen}")
 
 
+def _trust_record_failed(e: OSError) -> typer.Exit:
+    """信頼の記録を書けなかった理由を出し、終了の例外を返す。"""
+    typer.echo(ui("cli.app.cannot_write_the_trust_record", error=e), err=True)
+    return typer.Exit(1)
+
+
 @app.command(
     "trust",
     help=ui("cli.app.trust_a_directory_add_record"),
@@ -1106,7 +1125,10 @@ def trust_cmd(
     store = TrustStore()
     root = trust_root(cwd or Path.cwd())
     if action == "add":
-        store.trust(root)
+        try:
+            store.trust(root)
+        except OSError as e:
+            raise _trust_record_failed(e) from e
         typer.echo(_trusted_line(root, store.path))
     elif action == "list":
         roots = store.roots()
@@ -1115,7 +1137,11 @@ def trust_cmd(
         if not roots:
             typer.echo(ui("cli.app.no_trusted_directories"))
     elif action == "remove":
-        if not store.untrust(root):
+        try:
+            removed = store.untrust(root)
+        except OSError as e:
+            raise _trust_record_failed(e) from e
+        if not removed:
             typer.echo(ui("cli.app.not_recorded", root=root), err=True)
             raise typer.Exit(1)
         typer.echo(ui("cli.app.removed", root=root))

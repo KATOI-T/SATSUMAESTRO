@@ -231,6 +231,9 @@ async def test_one_shot_prompt_keeps_the_model(
         async def run_turn(self, *args: Any, **kwargs: Any) -> Any:
             return NS(delegated_usage=None)
 
+        def take_session_notes(self) -> list[str]:
+            return []
+
     async def assemble_one_turn(*args: Any, **kwargs: Any) -> Any:
         render = NS(start_turn=lambda: None, end_turn=lambda **_: None)
         return _OneTurn(), None, render

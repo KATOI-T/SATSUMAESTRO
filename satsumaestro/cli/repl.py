@@ -332,6 +332,12 @@ async def _reconnected(rt: ConversationRuntime, console: Console) -> bool:
     return True
 
 
+def _show_session_notes(rt: ConversationRuntime, console: Console) -> None:
+    """セッションを保存できなかった知らせを出す。"""
+    for note in rt.take_session_notes():
+        console.print(Text(note, style="yellow"))
+
+
 # Windows には SIGHUP が無い
 _STOP_SIGNALS = tuple(
     getattr(signal, name) for name in ("SIGTERM", "SIGHUP") if hasattr(signal, name)
@@ -432,6 +438,8 @@ async def run_repl(
             except Exception as e:
                 failed = ui("cli.repl.the_command_failed", error=e)
                 console.print(f"[red]{failed}[/red]")
+            finally:
+                _show_session_notes(rt, console)
             continue
 
         if rt.unconnected is not None and not await _reconnected(rt, console):
@@ -473,6 +481,7 @@ async def run_repl(
             render.end_turn(delegated=summary.delegated_usage if summary else None)
             for note in rt.take_window_notes():
                 context_notice(render, note)
+            _show_session_notes(rt, console)
             pending = rt.session.plan_steps
             if pending:
                 step = f"{rt.session.plan_step_index}/{len(pending)}"

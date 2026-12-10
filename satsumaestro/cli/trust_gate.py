@@ -31,6 +31,8 @@ class TrustBasis(StrEnum):
 class TrustDecision:
     root: Path
     basis: TrustBasis
+    # 信頼すると答えたが記録に書けなかった理由（今回だけ信頼する）
+    record_error: str | None = None
 
     @property
     def trusted(self) -> bool:
@@ -82,7 +84,10 @@ def decide_trust(
         return TrustDecision(root, TrustBasis.UNTRUSTED)
     answer = ask(root)
     if answer == "y":
-        store.trust(root)
+        try:
+            store.trust(root)
+        except OSError as e:
+            return TrustDecision(root, TrustBasis.ANSWERED, record_error=str(e))
         return TrustDecision(root, TrustBasis.ANSWERED)
     if answer == "q":
         raise TrustQuit
