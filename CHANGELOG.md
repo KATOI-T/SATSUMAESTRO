@@ -21,6 +21,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   directories (`~/.satsuma/trusted.json`) cannot be written: the directory is trusted for that
   run, and the question comes again next time. `satsumaestro trust add` and `trust remove` stop
   with the reason instead of a traceback.
+- A settings file that exists but cannot be read no longer ends with a traceback. When
+  `~/.satsuma/settings.json`, `.satsuma.json`, `.satsuma/settings.json`,
+  `.satsuma/settings.local.json` or `.env` has no read permission, is in a folder that cannot be
+  opened, or is not UTF-8 text (a file written with `>` in Windows PowerShell 5.1 is UTF-16),
+  `repl`, `prompt`, `doctor`, `config`, `mcp` and `rag` stop with the file and the reason, as they
+  do for invalid JSON. On Python 3.14, a `.satsuma` folder that cannot be opened was taken as no
+  settings without a word; it stops in the same way now. In the REPL, a turn still starts when the
+  settings can no longer be read after start-up.
 
 ## [0.5.5.1] - 2026-12-08
 

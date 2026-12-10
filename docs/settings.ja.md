@@ -17,6 +17,8 @@
 
 `.env`の値はプロセスの環境に書かれるので、bash・フック・LSPサーバにも見えます。`dotenv.into_environ`を`false`にすると、SATSUMAESTROの設定と鍵にだけ使います。このとき、プロキシの設定などライブラリが自分で読む値は、シェルで設定したときだけ効きます。
 
+1〜4と`.env`はBOMなしのUTF-8で保存してください。在るのに読めないとき（読む権限が無い・`.satsuma`フォルダを開けない・UTF-8でない。Windows PowerShell 5.1の`>`で書いたファイルはUTF-16になります）は、その設定を読まずに続けるのではなく、ファイルと理由を示して止まります。
+
 会話の記録・計画・索引などの手元の状態は`.satsuma/`の下に書きます。初めて書くときに`.satsuma/.gitignore`を置き、これらがコミットされないようにします（`settings.json`・`policy.md`・`memory.md`・`skills/`は共有できるまま）。
 
 2〜4・`.env`・`.satsuma/policy.md`・`.satsuma/memory.md`・`.satsuma/skills`はリポジトリに同梱でき、フック・MCPサーバ・LSPサーバ・権限モード・接続先を書けるので、**信頼したディレクトリでだけ**読みます。

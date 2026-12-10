@@ -25,6 +25,11 @@ The base mode comes from the nearest file that sets `mode:`.
 Set `dotenv.into_environ` to `false` to use them only for SATSUMAESTRO's own settings and keys;
 values that libraries read on their own, such as proxy settings, then work only from the shell.
 
+Save files 1–4 and `.env` as UTF-8 without a BOM. When one of them exists but cannot be read,
+SATSUMAESTRO stops with the file and the reason instead of going on without those settings: no read
+permission, a `.satsuma` folder that cannot be opened, or text that is not UTF-8 (a file written
+with `>` in Windows PowerShell 5.1 is UTF-16).
+
 Session records, plans, the search index and other local state are written under `.satsuma/`. The
 first time SATSUMAESTRO writes there, it adds `.satsuma/.gitignore` so that this state is not
 committed; `settings.json`, `policy.md`, `memory.md` and `skills/` stay shareable.
