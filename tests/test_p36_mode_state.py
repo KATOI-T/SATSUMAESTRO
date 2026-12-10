@@ -535,6 +535,7 @@ def test_is_plan_approval_text_rejects(text: str) -> None:
 def test_approve_plan_from_text_requires_plan_file(tmp_path: Path) -> None:
     rt = _runtime(SequencedMockProvider([[MessageStop()]]), tmp_path)
     rt.set_mode(main="plan")
+    rt._plan_awaiting_answer = True
     assert rt.approve_plan_from_text("実装に移って") is False
     assert rt.session.mode.main == "plan"
     plan_path = tmp_path / plan_file_relpath(rt.session.session_id)
@@ -560,6 +561,7 @@ async def test_approve_plan_from_text_then_writes_succeed(tmp_path: Path) -> Non
     plan_path = tmp_path / plan_file_relpath(rt.session.session_id)
     plan_path.parent.mkdir(parents=True)
     plan_path.write_text("# plan", encoding="utf-8")
+    rt._plan_awaiting_answer = True
     assert rt.approve_plan_from_text("進めてください") is True
     await rt.run_turn("進めてください")
     assert _blocks(rt)["w1"].is_error is False

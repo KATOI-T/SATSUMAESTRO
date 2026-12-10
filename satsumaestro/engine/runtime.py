@@ -406,6 +406,7 @@ class _PlanExitState:
     """plan の承認へ繋ぐ差し戻しの判定材料（ターン寿命）。"""
 
     wrote_plan: bool = False
+    plan_written: bool = False
     write_denied: bool = False
     nudged: bool = False
     approved: bool = False
@@ -480,6 +481,9 @@ class ConversationRuntime:
         self._expanded: set[str] = set(session.expanded_tools)
         self._last_request: ApiRequest | None = None
         self._missing_plan_nudges = 0
+        # 打った承認が承認できるのは、前のターンで出したか書いた計画が答えを待つ間だけ
+        self._plan_awaiting_answer = False
+        self._plan_presented = False
         self._mkdir_hinted: set[Path] = set()
         self._session_outputs = output_guard.SessionOutputs()
         self._rate_samples: list[tuple[int, float]] = []
@@ -529,6 +533,8 @@ class ConversationRuntime:
         """ユーザー操作（/mode・Shift+Tab・--mode）からの唯一の遷移口。"""
         cur = self.session.mode
         self.session.mode = ModeState(main=main or cur.main, sub=sub or cur.sub)
+        if main is not None and main != cur.main:
+            self._plan_awaiting_answer = False
         if main == "plan" and cur.main != "plan":
             self._clear_plan_steps()
         self._apply_mode_effects()
@@ -546,7 +552,7 @@ class ConversationRuntime:
 
     def approve_plan_from_text(self, user_text: str) -> bool:
         """ユーザー発話による plan 承認。"""
-        if not self._plan_mode_active():
+        if not self._plan_mode_active() or not self._plan_awaiting_answer:
             return False
         if not (self.cwd / self.plan_file_relpath()).is_file():
             return False
@@ -798,6 +804,7 @@ class ConversationRuntime:
                 call.name, SimpleNamespace(path=call.input.get("path"))
             ) and ok.get(call.id, False):
                 state.wrote_plan = True
+                state.plan_written = True
         if any(r.is_error and r.output.startswith(PLAN_MODE_DENY_PREFIX) for r in results):
             state.write_denied = True
 
@@ -914,6 +921,8 @@ class ConversationRuntime:
         self.session.prompt_history.append(user_text)
         external_mark = self._external_reads.begin_turn(top=self._ctx.depth == 0)
         self._missing_plan_nudges = 0
+        self._plan_awaiting_answer = False
+        self._plan_presented = False
         self._plan_budget_sendbacks = 0
         self._plan_budget_verdicts = []
         self._plan_budget_sent = []
@@ -1183,6 +1192,10 @@ class ConversationRuntime:
         def finish(final_text: str, stop_reason: str, iteration: int) -> TurnSummary:
             """ターンの要約を作って記録する（返答で終えた / ユーザーの拒否で止めた）。"""
             summary = summarize(final_text, stop_reason, iteration + 1)
+            if stop_reason == "end_turn" and self._plan_mode_active():
+                self._plan_awaiting_answer = self._plan_file_ready() and (
+                    self._plan_presented or plan_exit.plan_written
+                )
             notify(TurnEnded(summary))
             return summary
 
@@ -2917,6 +2930,7 @@ class ConversationRuntime:
                         self._plan_budget_forced = True
                     if isinstance(prompter, PlanBudgetAware):
                         prompter.set_plan_budget(budget, plan_steps, budget_verdict)
+                self._plan_presented = True
                 with paused(render):
                     plan_verdict = (
                         prompter.confirm_plan_exit(plan_text)
