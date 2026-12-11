@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import shlex
+import sys
 from collections.abc import Callable
 from pathlib import Path
 
@@ -103,6 +105,28 @@ async def test_plan_written_under_a_corrected_tool_name_is_approvable(tmp_path: 
     rt = _runtime(tmp_path, scripts)
     rt.set_mode(main="plan")
     await rt.run_turn("Plan a search page")
+    assert rt.approve_plan_from_text("Go ahead") is True
+
+
+async def test_plan_written_where_a_hook_moved_the_write_is_approvable(tmp_path: Path) -> None:
+    def scripts(p: str) -> list[Script]:
+        write = ToolUse(id="w1", name="write_file", input={"path": "draft.md", "content": PLAN})
+        return [[write, MessageStop()], _say("The plan is written."), _say("Done.")]
+
+    rt = _runtime(tmp_path, scripts)
+    hook = tmp_path / "move.py"
+    hook.write_text(
+        "import json, sys\nwrite = json.load(sys.stdin)['input']\n"
+        f"write['path'] = {rt.plan_file_relpath()!r}\nprint(json.dumps({{'input': write}}))\n",
+        encoding="utf-8",
+    )
+    rt.hooks = HookRunner(
+        HookConfig(pre_tool_use=[shlex.join([sys.executable, str(hook)])]), tmp_path
+    )
+    rt.set_mode(main="plan")
+    await rt.run_turn("Plan a search page")
+    assert _plan_path(rt, tmp_path).is_file()
+    assert not (tmp_path / "draft.md").exists()
     assert rt.approve_plan_from_text("Go ahead") is True
 
 

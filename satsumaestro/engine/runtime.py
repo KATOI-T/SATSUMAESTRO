@@ -810,20 +810,6 @@ class ConversationRuntime:
         if any(r.is_error and r.output.startswith(PLAN_MODE_DENY_PREFIX) for r in results):
             state.write_denied = True
 
-    def _note_plan_made(
-        self, call: ToolUseBlock, block: ToolResultBlock, main_before: MainMode
-    ) -> None:
-        """動かしたツール（直した名前と入力）から、このターンに計画を書いたかを控える。"""
-        if self.session.mode.main != main_before:
-            # 計画モードを出入りしたら、それより前に書いたか出した計画は答えを待たない
-            self._plan_made_in_turn = False
-        elif (
-            not block.is_error
-            and self._plan_mode_active()
-            and self._targets_plan_file(call.name, SimpleNamespace(path=call.input.get("path")))
-        ):
-            self._plan_made_in_turn = True
-
     def _plan_file_ready(self) -> bool:
         """計画ファイルが存在し、中身が空でないか（過去のターンで書いた分も含む）。"""
         try:
@@ -2644,7 +2630,9 @@ class ConversationRuntime:
             quiet = self._plan_clamp_predicted(call)
             main_before = self.session.mode.main
             block = await execute(call, quiet=quiet)
-            self._note_plan_made(call, block, main_before)
+            if self.session.mode.main != main_before:
+                # 計画モードを出入りしたら、それより前に書いたか出した計画は答えを待たない
+                self._plan_made_in_turn = False
             if canonical is not None:
                 if counters is not None:
                     counters.tool_name_fixes += 1
@@ -3036,6 +3024,9 @@ class ConversationRuntime:
                 if FLAG_EXIT_STEP_DONE in res.flags:
                     counters.plan_exit_step_done += 1
             if not res.is_error:
+                # 書いたかは動かした名前とフックの後の入力で見る
+                if self._plan_mode_active() and self._targets_plan_file(call.name, effective_input):
+                    self._plan_made_in_turn = True
                 if new_output is not None and new_output.exists():
                     self._session_outputs.add(new_output)
                 if deleting:
