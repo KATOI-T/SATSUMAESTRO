@@ -214,7 +214,7 @@ async def test_interrupted_turn_after_a_waiting_plan_ends_the_wait(tmp_path: Pat
     assert rt.approve_plan_from_text("Go ahead") is False
 
 
-async def test_interrupted_card_leaves_the_plan_unapprovable(tmp_path: Path) -> None:
+async def test_turn_cancelled_at_the_card_leaves_the_plan_unapprovable(tmp_path: Path) -> None:
     rt = _runtime(tmp_path, lambda p: [_write_plan(p), _exit()])
     rt.set_mode(main="plan")
     with pytest.raises(asyncio.CancelledError):
