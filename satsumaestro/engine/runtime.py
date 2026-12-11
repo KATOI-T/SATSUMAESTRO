@@ -480,6 +480,8 @@ class ConversationRuntime:
         self._expanded: set[str] = set(session.expanded_tools)
         self._last_request: ApiRequest | None = None
         self._missing_plan_nudges = 0
+        self._plan_awaiting_answer = False
+        self._plan_made_in_turn = False
         self._mkdir_hinted: set[Path] = set()
         self._session_outputs = output_guard.SessionOutputs()
         self._rate_samples: list[tuple[int, float]] = []
@@ -531,6 +533,9 @@ class ConversationRuntime:
         """ユーザー操作（/mode・Shift+Tab・--mode）からの唯一の遷移口。"""
         cur = self.session.mode
         self.session.mode = ModeState(main=main or cur.main, sub=sub or cur.sub)
+        if main is not None and main != cur.main:
+            self._plan_awaiting_answer = False
+            self._plan_made_in_turn = False
         if main == "plan" and cur.main != "plan":
             self._clear_plan_steps()
         self._apply_mode_effects()
@@ -548,7 +553,7 @@ class ConversationRuntime:
 
     def approve_plan_from_text(self, user_text: str) -> bool:
         """ユーザー発話による plan 承認。"""
-        if not self._plan_mode_active():
+        if not self._plan_mode_active() or not self._plan_awaiting_answer:
             return False
         if not (self.cwd / self.plan_file_relpath()).is_file():
             return False
@@ -916,6 +921,8 @@ class ConversationRuntime:
         self.session.prompt_history.append(user_text)
         external_mark = self._external_reads.begin_turn(top=self._ctx.depth == 0)
         self._missing_plan_nudges = 0
+        self._plan_awaiting_answer = False
+        self._plan_made_in_turn = False
         self._plan_budget_sendbacks = 0
         self._plan_budget_verdicts = []
         self._plan_budget_sent = []
@@ -1185,6 +1192,8 @@ class ConversationRuntime:
         def finish(final_text: str, stop_reason: str, iteration: int) -> TurnSummary:
             """ターンの要約を作って記録する（返答で終えた / ユーザーの拒否で止めた）。"""
             summary = summarize(final_text, stop_reason, iteration + 1)
+            if stop_reason == "end_turn" and self._plan_mode_active():
+                self._plan_awaiting_answer = self._plan_file_ready() and self._plan_made_in_turn
             notify(TurnEnded(summary))
             return summary
 
@@ -2617,7 +2626,11 @@ class ConversationRuntime:
                     counters.tool_arg_rereads += 1
             notify(ToolDispatched(iteration, call.name))
             quiet = self._plan_clamp_predicted(call)
+            main_before = self.session.mode.main
             block = await execute(call, quiet=quiet)
+            if self.session.mode.main != main_before:
+                # 計画モードを出入りしたら、それより前に書いたか出した計画は答えを待たない
+                self._plan_made_in_turn = False
             if canonical is not None:
                 if counters is not None:
                     counters.tool_name_fixes += 1
@@ -2944,6 +2957,7 @@ class ConversationRuntime:
                         self._plan_budget_forced = True
                     if isinstance(prompter, PlanBudgetAware):
                         prompter.set_plan_budget(budget, plan_steps, budget_verdict)
+                self._plan_made_in_turn = True
                 with paused(render):
                     plan_verdict = (
                         prompter.confirm_plan_exit(plan_text)
@@ -3008,6 +3022,9 @@ class ConversationRuntime:
                 if FLAG_EXIT_STEP_DONE in res.flags:
                     counters.plan_exit_step_done += 1
             if not res.is_error:
+                # 書いたかは動かした名前とフックの後の入力で見る
+                if self._plan_mode_active() and self._targets_plan_file(call.name, effective_input):
+                    self._plan_made_in_turn = True
                 if new_output is not None and new_output.exists():
                     self._session_outputs.add(new_output)
                 if deleting:

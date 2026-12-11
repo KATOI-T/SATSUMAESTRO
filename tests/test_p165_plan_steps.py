@@ -547,6 +547,7 @@ async def test_approve_plan_from_text_hands_the_first_step(tmp_path: Path) -> No
     )
     rt.set_mode(main="plan")
     _write_plan(rt, tmp_path)
+    rt._plan_awaiting_answer = True
     assert rt.approve_plan_from_text("進めてください") is True
     assert rt.session.plan_steps and rt.session.plan_step_index == 0
     summary = await rt.run_turn("進めてください")
@@ -605,6 +606,7 @@ async def test_decomposition_is_skipped_while_stepping(tmp_path: Path) -> None:
     rt.decomposition = _Decomposition()  # type: ignore[assignment]
     rt.set_mode(main="plan")
     _write_plan(rt, tmp_path)
+    rt._plan_awaiting_answer = True
     assert rt.approve_plan_from_text("進めてください") is True
     await rt.run_turn("進めてください")
     assert rt.decomposition.calls == 0  # type: ignore[union-attr]
