@@ -788,12 +788,17 @@ class ConversationRuntime:
         return lines
 
     def _note_plan_exit_state(
-        self, state: _PlanExitState, calls: list[ToolUseBlock], results: list[ToolResultBlock]
+        self,
+        state: _PlanExitState,
+        calls: list[ToolUseBlock],
+        results: list[ToolResultBlock],
+        plan_writes: set[str],
     ) -> None:
         """この反復のツールを**呼び出し順に**観測して :class:`_PlanExitState` を更新する。"""
         ok = {r.tool_use_id: not r.is_error for r in results}
+        ran = {r.tool_use_id: r.tool_name for r in results}
         for call in calls:
-            if call.name == "exit_plan_mode":
+            if ran.get(call.id, call.name) == "exit_plan_mode":
                 state.wrote_plan = False
                 step_done = any(
                     r.tool_use_id == call.id and r.output.startswith(PLAN_EXIT_STEP_DONE_PREFIX)
@@ -801,9 +806,7 @@ class ConversationRuntime:
                 )
                 if ok.get(call.id, False) and not self._plan_mode_active() and not step_done:
                     state.approved = True
-            elif self._targets_plan_file(
-                call.name, SimpleNamespace(path=call.input.get("path"))
-            ) and ok.get(call.id, False):
+            elif call.id in plan_writes and ok.get(call.id, False):
                 state.wrote_plan = True
         if any(r.is_error and r.output.startswith(PLAN_MODE_DENY_PREFIX) for r in results):
             state.write_denied = True
@@ -1620,15 +1623,23 @@ class ConversationRuntime:
             step_index_before = self.session.plan_step_index
             exit_noop_before = counters.plan_exit_not_active
             step_done_before = counters.plan_exit_step_done
+            plan_writes: set[str] = set()
             try:
                 results, tool_usage = await self._run_tools(
-                    tool_calls, prompter, render, notify, iteration, recovery_ctx, counters
+                    tool_calls,
+                    prompter,
+                    render,
+                    notify,
+                    iteration,
+                    recovery_ctx,
+                    counters,
+                    plan_writes=plan_writes,
                 )
             except SessionAbortError as abort:
                 notify(TurnAborted(iteration, abort))
                 raise
             delegated_usage = _add(delegated_usage, tool_usage)
-            self._note_plan_exit_state(plan_exit, tool_calls, results)
+            self._note_plan_exit_state(plan_exit, tool_calls, results, plan_writes)
             exit_noop = counters.plan_exit_not_active - exit_noop_before == len(tool_calls)
             exit_noop_streak = exit_noop_streak + 1 if exit_noop else 0
             counters.write_chunks.extend(
@@ -2599,6 +2610,8 @@ class ConversationRuntime:
         iteration: int,
         recovery_ctx: RecoveryLedger | None = None,
         counters: _TurnCounters | None = None,
+        *,
+        plan_writes: set[str] | None = None,
     ) -> tuple[list[ToolResultBlock], TokenUsage]:
         """ツール群を実行し ``(結果ブロック列, ツール内部で消費した usage 合計)`` を返す。"""
         delegated = TokenUsage()
@@ -3023,8 +3036,11 @@ class ConversationRuntime:
                     counters.plan_exit_step_done += 1
             if not res.is_error:
                 # 書いたかは動かした名前とフックの後の入力で見る
-                if self._plan_mode_active() and self._targets_plan_file(call.name, effective_input):
-                    self._plan_made_in_turn = True
+                if self._targets_plan_file(call.name, effective_input):
+                    if plan_writes is not None:
+                        plan_writes.add(call.id)
+                    if self._plan_mode_active():
+                        self._plan_made_in_turn = True
                 if new_output is not None and new_output.exists():
                     self._session_outputs.add(new_output)
                 if deleting:

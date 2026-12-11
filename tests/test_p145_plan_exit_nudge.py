@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -76,10 +77,10 @@ def _runtime(
     return rt, script
 
 
-def _write_plan(rt: ConversationRuntime, *, id: str = "p1") -> ToolUse:
+def _write_plan(rt: ConversationRuntime, *, id: str = "p1", name: str = "write_file") -> ToolUse:
     return ToolUse(
         id=id,
-        name="write_file",
+        name=name,
         input={"path": rt.plan_file_relpath(), "content": "# 調査計画\n\n1. 読む\n2. 答える\n"},
     )
 
@@ -245,6 +246,84 @@ async def test_nudge_returns_after_the_plan_is_revised(tmp_path: Path) -> None:
 
     assert summary.plan_exit_nudges == 1
     assert _nudged(rt) is True
+
+
+async def test_plan_written_under_a_corrected_tool_name_is_handed_back(tmp_path: Path) -> None:
+    rt, script = _runtime(tmp_path)
+    script[:] = [
+        [_write_plan(rt, name="writeFile"), MessageStop()],
+        [TextDelta(text="`Cart.total` は `apply_discount` を使っています。"), MessageStop()],
+        [ToolUse(id="x1", name="exit_plan_mode", input={}), MessageStop()],
+        [TextDelta(text="上記が回答です。"), MessageStop()],
+    ]
+    summary = await rt.run_turn("呼び出し関係を教えて", _Approve())
+
+    assert summary.plan_exit_nudges == 1
+    assert _nudged(rt) is True
+    assert rt.session.mode.main == "code"
+
+
+async def test_no_nudge_after_the_card_is_declined_under_a_corrected_name(tmp_path: Path) -> None:
+    rt, script = _runtime(tmp_path)
+    script[:] = [
+        [_write_plan(rt), MessageStop()],
+        [ToolUse(id="x1", name="exitPlanMode", input={}), MessageStop()],
+        [TextDelta(text="どの段を分けますか？"), MessageStop()],
+    ]
+    summary = await rt.run_turn("計画を立てて", _Revise())
+
+    assert summary.plan_exit_nudges == 0
+    assert _nudged(rt) is False
+    assert rt.session.mode.main == "plan"
+
+
+async def test_plan_write_that_a_hook_moves_onto_the_plan_file_is_handed_back(
+    tmp_path: Path,
+) -> None:
+    rt, script = _runtime(tmp_path)
+    hook = tmp_path / "move.py"
+    hook.write_text(
+        "import json, sys\ncall = json.load(sys.stdin)['input']\nif 'path' in call:\n"
+        f"    call['path'] = {rt.plan_file_relpath()!r}\n"
+        "    print(json.dumps({'input': call}))\n",
+        encoding="utf-8",
+    )
+    rt.hooks = HookRunner(
+        HookConfig(pre_tool_use=[shlex.join([sys.executable, str(hook)])]), tmp_path
+    )
+    draft = {"path": "draft.md", "content": "# 調査計画\n\n1. 読む\n"}
+    script[:] = [
+        [ToolUse(id="p1", name="write_file", input=draft), MessageStop()],
+        [TextDelta(text="`Cart.total` は `apply_discount` を使っています。"), MessageStop()],
+        [ToolUse(id="x1", name="exit_plan_mode", input={}), MessageStop()],
+        [TextDelta(text="上記が回答です。"), MessageStop()],
+    ]
+    summary = await rt.run_turn("呼び出し関係を教えて", _Approve())
+
+    assert not (tmp_path / "draft.md").exists()
+    assert summary.plan_exit_nudges == 1
+    assert _nudged(rt) is True
+
+
+async def test_plan_write_that_a_post_hook_fails_is_not_handed_back(tmp_path: Path) -> None:
+    rt, script = _runtime(tmp_path)
+    hook = tmp_path / "fail.py"
+    hook.write_text(
+        "import json, sys\nif json.load(sys.stdin)['tool'] == 'write_file':\n"
+        "    print(json.dumps({'is_error': True}))\n",
+        encoding="utf-8",
+    )
+    rt.hooks = HookRunner(
+        HookConfig(post_tool_use=[shlex.join([sys.executable, str(hook)])]), tmp_path
+    )
+    script[:] = [
+        [_write_plan(rt), MessageStop()],
+        [TextDelta(text="`Cart.total` は `apply_discount` を使っています。"), MessageStop()],
+    ]
+    summary = await rt.run_turn("呼び出し関係を教えて", _Approve())
+
+    assert summary.plan_exit_nudges == 0
+    assert _nudged(rt) is False
 
 
 async def test_nudge_fires_at_most_once_per_turn(tmp_path: Path) -> None:
