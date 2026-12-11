@@ -480,9 +480,7 @@ class ConversationRuntime:
         self._expanded: set[str] = set(session.expanded_tools)
         self._last_request: ApiRequest | None = None
         self._missing_plan_nudges = 0
-        # 打った承認が承認できるのは、前のターンで出したか書いた計画が答えを待つ間だけ
         self._plan_awaiting_answer = False
-        # このターンの計画モードで計画を書いたかカードに出したか（主のモードが変われば消す）
         self._plan_made_in_turn = False
         self._mkdir_hinted: set[Path] = set()
         self._session_outputs = output_guard.SessionOutputs()
