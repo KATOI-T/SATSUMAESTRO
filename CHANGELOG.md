@@ -16,6 +16,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   since. Typing "Go ahead" right after declining the plan still approves it. When no plan waits,
   the request goes to the model in plan mode like any other request.
   ([#105](https://github.com/KATOI-T/SATSUMAESTRO/issues/105))
+- In plan mode, the reminder that asks the model to call `exit_plan_mode` after it wrote the plan
+  file now counts each call by the tool that ran and the input after the `pre_tool_use` hooks. A
+  plan written under a name that SATSUMAESTRO corrects, such as `writeFile`, or moved onto the plan
+  file by a hook, now gets the reminder, so the turn no longer ends without showing the plan. After
+  you decline the approval card shown through `exitPlanMode`, the model is no longer asked to call
+  `exit_plan_mode` again.
+  ([#130](https://github.com/KATOI-T/SATSUMAESTRO/issues/130))
 
 ## [0.5.5.2] - 2026-12-10
 
