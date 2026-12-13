@@ -33,6 +33,14 @@ from satsumaestro.security.self_invocation_guard import (
         "watch -n1 stro repl",
         "watch -x satsumaestro --version",
         "ssh host \"su me -c 'stro repl'\"",
+        "ssh localhost -p 22 stro repl",
+        "ssh host -tt -l me stro repl",
+        "ssh -o 'RemoteCommand=stro repl' localhost",
+        "ssh '-oremotecommand stro repl' localhost",
+        "ssh localhost -o 'RemoteCommand stro repl'",
+        "runuser me -c 'stro repl'",
+        "script log.txt -c 'stro repl'",
+        "script log.txt env -S 'stro repl'",
     ],
 )
 def test_a_start_carried_by_another_program_is_refused(command: str) -> None:
@@ -54,6 +62,12 @@ def test_a_start_carried_by_another_program_is_refused(command: str) -> None:
         "tmux new -d -s work 'make test'",
         "screen -ls",
         "watch -n1 date",
+        "ssh host -p 22 make test",
+        "ssh -o RemoteCommand=none host",
+        "ssh -o 'RemoteCommand=make test' host",
+        "runuser me -c 'make test'",
+        "script log.txt -c 'make test'",
+        "ssh host echo -o 'RemoteCommand=stro repl'",
     ],
 )
 def test_other_carried_commands_pass(command: str) -> None:
@@ -63,6 +77,8 @@ def test_other_carried_commands_pass(command: str) -> None:
 def test_values_of_options_are_not_read_as_commands() -> None:
     """``ssh -l stro`` のように、オプションの値に名前があっても起動ではない。"""
     assert check_bash("ssh -l stro host ls") is None
+    assert check_bash("ssh host -l stro ls") is None
+    assert check_bash("ssh host ls -l stro") is None
     assert check_bash("tmux -L stro ls") is None
     assert check_bash("watch -n 2 date") is None
 

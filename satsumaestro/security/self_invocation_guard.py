@@ -43,6 +43,7 @@ _MARKER_NAME = re.compile(rf"(?<![$\w])(?<!\${{)(?<!\${{[!#]){AGENT_PID_VAR}(?!\
 _MARKER_PART = re.compile(r"satsuma|agent", re.IGNORECASE)
 _QUOTING = re.compile(r"[\"'\\]")
 _MAX_CARRIED = 8
+_REMOTE_COMMAND = re.compile(r"\s*remotecommand(?:\s*=\s*|\s+)(.*)", re.IGNORECASE | re.DOTALL)
 
 
 class _Carrier(NamedTuple):
@@ -52,16 +53,23 @@ class _Carrier(NamedTuple):
     long_scripts: frozenset[str]
     rest: Literal["shell", "argv", "each", "none"]
     skip_first: bool = False
+    # Options after the first operand: GNU getopt reads them anywhere, OpenSSH up to the command
+    after: Literal["stop", "anywhere", "again"] = "stop"
+    # Option letters whose value is a setting that may name a remote command (ssh -o)
+    settings: str = ""
 
 
 _CARRIERS = {
-    "ssh": _Carrier("BbcDEeFIiJLlmOoPpQRSWw", frozenset(), "", frozenset(), "shell", True),
+    "ssh": _Carrier(
+        "BbcDEeFIiJLlmOoPpQRSWw", frozenset(), "", frozenset(), "shell", True, "again", "o"
+    ),
     "su": _Carrier(
         "gGsw",
         frozenset({"--group", "--supp-group", "--shell", "--whitelist-environment"}),
         "c",
         frozenset({"--command", "--session-command"}),
         "none",
+        after="anywhere",
     ),
     "runuser": _Carrier(
         "gGswu",
@@ -69,6 +77,7 @@ _CARRIERS = {
         "c",
         frozenset({"--command", "--session-command"}),
         "argv",
+        after="anywhere",
     ),
     "script": _Carrier(
         "BEFIOTot",
@@ -77,6 +86,7 @@ _CARRIERS = {
         frozenset({"--command"}),
         "argv",
         True,
+        "anywhere",
     ),
     "screen": _Carrier("ceEhpSsT", frozenset(), "", frozenset(), "each"),
     "tmux": _Carrier("LSfT", frozenset(), "c", frozenset(), "each"),
@@ -151,18 +161,32 @@ def _carried(name: str, args: list[str]) -> list[str]:
     carrier = _CARRIERS.get(name)
     if carrier is None:
         return []
-    scripts, rest = _carrier_options(carrier, args)
+    # BSD getopt stops at the first operand, so a GNU carrier is read both ways
+    found: list[str] = []
+    for anywhere in (False, True) if carrier.after == "anywhere" else (False,):
+        scripts, rest = _carrier_options(carrier, args, anywhere=anywhere)
+        if carrier.after == "again" and rest:
+            more, later = _carrier_options(carrier, rest[1:])
+            scripts, rest = scripts + more, [rest[0], *later]
+        found += _operand_scripts(carrier, scripts, rest)
+    return list(dict.fromkeys(found))
+
+
+def _operand_scripts(carrier: _Carrier, scripts: list[str], rest: list[str]) -> list[str]:
+    """オプションの値の文 ``scripts`` に、オプションの後ろの語 ``rest`` が動かす文を足す。"""
     if carrier.skip_first:
         rest = rest[1:]
     if not rest or carrier.rest == "none":
         return scripts
     if carrier.rest == "each":
-        scripts += rest
+        scripts = scripts + rest
     joined = " ".join(rest) if carrier.rest == "shell" else shlex.join(rest)
     return [*scripts, joined]
 
 
-def _carrier_options(carrier: _Carrier, args: list[str]) -> tuple[list[str], list[str]]:
+def _carrier_options(
+    carrier: _Carrier, args: list[str], *, anywhere: bool = False
+) -> tuple[list[str], list[str]]:
     """運び手のオプションのうち文として動く値と、オプションの後ろの語。"""
     scripts: list[str] = []
     rest: list[str] = []
@@ -188,13 +212,21 @@ def _carrier_options(carrier: _Carrier, args: list[str]) -> tuple[list[str], lis
                         value, i = args[i], i + 1
                     if letter in carrier.scripts:
                         scripts.append(value)
+                    elif letter in carrier.settings:
+                        scripts += _remote_command(value)
                     break
-        elif carrier.rest == "none":
+        elif anywhere:
             rest.append(word)
         else:
             rest += args[i - 1 :]
             break
     return scripts, rest
+
+
+def _remote_command(setting: str) -> list[str]:
+    """ssh の ``-o`` の設定が向こうで動かす文（RemoteCommand）なら、その文。"""
+    found = _REMOTE_COMMAND.fullmatch(setting)
+    return [] if found is None else [found.group(1)]
 
 
 def _self_invocation(name: str, args: list[str]) -> tuple[str, bool] | None:
