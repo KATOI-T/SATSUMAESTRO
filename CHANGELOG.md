@@ -29,6 +29,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   SATSUMAESTRO named there runs. Commands that write the name `SATSUMA_AGENT_PID` other than to
   read its value are refused, and so is a start of SATSUMAESTRO in the commands given to `ssh`,
   `su`, `runuser`, `script`, `tmux`, `screen` and `watch`.
+  ([#136](https://github.com/KATOI-T/SATSUMAESTRO/issues/136))
 
 ## [0.5.5.2] - 2026-12-10
 
