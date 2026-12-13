@@ -16,16 +16,25 @@
 
 ---
 
-SATSUMAESTRO writes code securely by repeating one loop to read code, design changes, edit files and
-run commands: stream the model's reply, call tools, check permissions, run them and return the
-results. It is built mainly for local LLMs, and it also works with
+SATSUMAESTRO is a coding harness that runs as a CLI. It reads code, edits files and runs commands
+to finish the change you ask for, and it checks permissions before every tool it runs. It works
+with local LLMs (Ollama, LM Studio, llama.cpp) and
 [supported cloud LLMs](docs/providers.md#providers).
+
+- **Designed for local LLMs.** The instructions you give the harness and the results it generates
+  can stay on your machine, without being sent anywhere else.
+- **Solves tasks with fewer tokens.** On all 225 Aider Polyglot tasks with the same model
+  (gpt-oss:120b), it passed about as many as OpenCode (212 against 219) with about half the tokens
+  per passed task (104K against 221K).
+- **You decide what it may do.** The rules go in one Markdown file, `.satsuma/policy.md`. By default,
+  file writes inside the workspace run without asking, while bash commands that are not read-only and
+  file deletions ask first.
 
 Recommended models are listed under
 [Choosing a model](docs/models.md#choosing-a-model).
 
 <p align="center">
-  <img alt="SATSUMAESTRO in a terminal with gpt-oss:120b: asked to run python test_stats.py and fix what fails, it runs the test after asking permission, reads stats.py, edits median to sort its input, and reruns the test, which passes." src="docs/images/repl.svg" />
+  <img alt="SATSUMAESTRO in a terminal with gpt-oss:120b: asked to fix median in stats.py, which returns the middle value without sorting, and to check with python test_stats.py, it reads stats.py and test_stats.py, edits median to sort its input, and runs the test after asking permission, which passes." src="docs/images/repl.gif" />
 </p>
 
 ## Comparison with other tools

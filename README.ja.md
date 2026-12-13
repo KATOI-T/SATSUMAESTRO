@@ -16,12 +16,16 @@
 
 ---
 
-SATSUMAESTROは、コードを読み、設計をして、ファイルを書き換え、コマンドを実行する、という作業を「モデルの応答を流す → ツールを呼ぶ → 権限を確かめる → 実行する → 結果を返す」と繰り返すことで、セキュリティを担保しながらコード生成を行うツールです。主にローカルLLMでの動作を想定して作られていますが、[対象のクラウドLLM](docs/providers.ja.md#プロバイダ)でも動作します。
+SATSUMAESTROは、CLIで動作するコーディングハーネスです。コードを読み、ファイルを書き換え、コマンドを実行して、頼まれた変更を仕上げます。ツールを動かす前には、毎回権限を確かめます。ローカルLLM（Ollama・LM Studio・llama.cpp）と[対象のクラウドLLM](docs/providers.ja.md#プロバイダ)で動きます。
+
+- **ローカルLLMを前提に設計しました。** ハーネスに渡す指示や生成結果を外部に漏らすことなく、ローカルで完結できます。
+- **少ないトークンで解きます。** 同じモデル（gpt-oss:120b）でAider Polyglotの全225題を解かせると、合格はOpenCodeとほぼ同じ212題（OpenCodeは219題）で、合格1題あたりのトークンは約半分（10.4万対22.1万）でした。
+- **任せる範囲は、自分で決めます。** 規則はMarkdownのファイル1つ（`.satsuma/policy.md`）に書きます。既定では、作業場所の中の書き込みは確認なしで進み、読み取りだけでないbashのコマンドとファイルの削除は確認します。
 
 ※推奨モデルは[こちら](docs/models.ja.md#モデルの選び方)から参照できます
 
 <p align="center">
-  <img alt="ターミナルのSATSUMAESTRO（gpt-oss:120b）。python test_stats.pyを実行して失敗を直すよう頼むと、許可を得てテストを実行し、stats.pyを読み、medianが入力をソートするよう編集し、テストを実行し直して通過を確かめる。" src="docs/images/repl.ja.svg" />
+  <img alt="ターミナルのSATSUMAESTRO（gpt-oss:120b）。stats.pyのmedianが並べ替えずに真ん中の値を返すのを直し、python test_stats.pyで確かめるよう頼むと、stats.pyを読み、medianが入力を並べ替えるよう編集し、test_stats.pyを読み、許可を得てテストを実行して通過を確かめる。" src="docs/images/repl.ja.gif" />
 </p>
 
 ## ほかのツールとの比較
