@@ -76,6 +76,21 @@ def tree_running(proc: asyncio.subprocess.Process, host: Host | None = None) -> 
     return job is not None and bool(_win().running(job))
 
 
+def process_alive(pid: int, host: Host | None = None) -> bool:
+    """番号 ``pid`` のプロセスが生きているか（Windows では os.kill を使わない）。"""
+    if pid <= 0:
+        return False
+    if (host or current_host()).is_windows:
+        return bool(_win().alive(pid))
+    try:
+        os.kill(pid, 0)
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
 def _win() -> Any:
     # Windows の実装は別のファイル。POSIX の分岐からは読まない
     return importlib.import_module("satsumaestro.osdep._win_process")

@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import fnmatch
+from collections.abc import Mapping
 from pathlib import Path
 
+from satsumaestro.osdep.process import process_alive
 from satsumaestro.security.deletion_guard import _located_commands, command_name
+from satsumaestro.security.sandbox import AGENT_PID_VAR
 
 PROHIBITED_SELF_INVOCATION_PREFIX = "self-invocation prohibited:"
 
@@ -32,6 +35,18 @@ _RUNNER_VALUE_OPTIONS = frozenset(
 _PYTHON_NAMES = frozenset(
     {"python", "python3", "python3.12", "python3.13", "python3.14", "python3.15", "py"}
 )
+
+
+def nested_start(env: Mapping[str, str]) -> str | None:
+    """bash から起こされ、起こした SATSUMAESTRO が生きていれば、止める理由を返す。"""
+    value = env.get(AGENT_PID_VAR, "")
+    if not (value.isascii() and value.isdigit()) or not process_alive(int(value)):
+        return None
+    return (
+        f"{PROHIBITED_SELF_INVOCATION_PREFIX} this command was started from the bash tool of "
+        f"SATSUMAESTRO (process {value}), so it cannot start another copy of it\n"
+        f"{PROHIBITED_SELF_INVOCATION_GUIDANCE}"
+    )
 
 
 def check_bash(command: str) -> str | None:
