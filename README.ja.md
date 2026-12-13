@@ -25,7 +25,7 @@ SATSUMAESTROは、コードを読み、設計をして、ファイルを書き�
 ※推奨モデルは[こちら](docs/models.ja.md#モデルの選び方)から参照できます
 
 <p align="center">
-  <img alt="ターミナルのSATSUMAESTRO（gpt-oss:120b）。python test_stats.pyを実行して失敗を直すよう頼むと、許可を得てテストを実行し、stats.pyを読み、medianが入力をソートするよう編集し、テストを実行し直して通過を確かめる。" src="docs/images/repl.ja.svg" />
+  <img alt="ターミナルのSATSUMAESTRO（gpt-oss:120b）。stats.pyのmedianが並べ替えずに真ん中の値を返すのを直し、python test_stats.pyで確かめるよう頼むと、stats.pyを読み、medianが入力を並べ替えるよう編集し、test_stats.pyを読み、許可を得てテストを実行して通過を確かめる。" src="docs/images/repl.ja.gif" />
 </p>
 
 ## ほかのツールとの比較

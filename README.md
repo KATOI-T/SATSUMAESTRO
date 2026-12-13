@@ -33,7 +33,7 @@ Recommended models are listed under
 [Choosing a model](docs/models.md#choosing-a-model).
 
 <p align="center">
-  <img alt="SATSUMAESTRO in a terminal with gpt-oss:120b: asked to run python test_stats.py and fix what fails, it runs the test after asking permission, reads stats.py, edits median to sort its input, and reruns the test, which passes." src="docs/images/repl.svg" />
+  <img alt="SATSUMAESTRO in a terminal with gpt-oss:120b: asked to fix median in stats.py, which returns the middle value without sorting, and to check with python test_stats.py, it reads stats.py and test_stats.py, edits median to sort its input, and runs the test after asking permission, which passes." src="docs/images/repl.gif" />
 </p>
 
 ## Comparison with other tools
