@@ -23,11 +23,12 @@ with local LLMs (Ollama, LM Studio, llama.cpp) and
 
 - **Designed for local LLMs.** The instructions you give the harness and the results it generates
   can stay on your machine, without being sent anywhere else.
+- **Solves tasks with fewer tokens.** On all 225 Aider Polyglot tasks with the same model
+  (gpt-oss:120b), it passed about as many as OpenCode (212 against 219) with about half the tokens
+  per passed task (104K against 221K).
 - **You decide what it may do.** The rules go in one Markdown file, `.satsuma/policy.md`. By default,
   file writes inside the workspace run without asking, while bash commands that are not read-only and
   file deletions ask first.
-- **Plan before change.** In plan mode (Shift+Tab), the model only reads and writes a plan, and asks
-  for your approval before it changes anything.
 
 Recommended models are listed under
 [Choosing a model](docs/models.md#choosing-a-model).
