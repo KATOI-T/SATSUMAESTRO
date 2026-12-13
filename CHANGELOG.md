@@ -24,6 +24,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `exit_plan_mode` again.
   ([#130](https://github.com/KATOI-T/SATSUMAESTRO/issues/130))
 
+### Security
+
+- For development only, `uv.lock` moves filelock from 4.2.8 to 4.5.3, which fixes the advisories
+  Dependabot reported. filelock comes in through pre-commit and virtualenv, so the package and the
+  Homebrew formula do not change.
+
 ## [0.5.5.2] - 2026-12-10
 
 ### Fixed
