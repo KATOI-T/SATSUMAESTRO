@@ -67,6 +67,8 @@ def test_process_alive() -> None:
     assert not process_alive(_dead_pid())
     assert not process_alive(0)
     assert not process_alive(-1)
+    assert not process_alive(2**31)
+    assert not process_alive(10**20)
 
 
 @pytest.mark.posix_only
@@ -80,7 +82,8 @@ def test_nested_start_needs_a_live_pid() -> None:
     assert reason is not None
     assert reason.startswith(PROHIBITED_SELF_INVOCATION_PREFIX)
     assert f"process {os.getpid()}" in reason
-    for value in (str(_dead_pid()), "", "abc", "0", "-1", "１２", "²", f" {os.getpid()}"):
+    huge = (str(2**31), "9" * 20)
+    for value in (str(_dead_pid()), "", "abc", "0", "-1", "１２", "²", f" {os.getpid()}", *huge):
         assert nested_start({AGENT_PID_VAR: value}) is None, value
     assert nested_start({}) is None
 
@@ -92,7 +95,7 @@ def test_cli_stops_under_a_live_pid() -> None:
     assert __version__ not in done.stdout
 
 
-@pytest.mark.parametrize("value", [None, "dead"])
+@pytest.mark.parametrize("value", [None, "dead", "9" * 20])
 def test_cli_starts_without_a_live_pid(value: str | None) -> None:
     done = _cli(str(_dead_pid()) if value == "dead" else value)
     assert done.returncode == 0, done.stderr
@@ -126,6 +129,7 @@ async def test_indirect_start_from_the_bash_tool_stops(form: str, tmp_path: Path
 def test_process_alive_on_windows() -> None:
     assert process_alive(os.getpid())
     assert not process_alive(_dead_pid())
+    assert not process_alive(2**32 + os.getpid())
 
 
 @pytest.mark.parametrize(
