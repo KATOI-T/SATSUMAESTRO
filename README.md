@@ -16,9 +16,9 @@
 
 ---
 
-SATSUMAESTRO is a coding agent that runs in your terminal. It reads code, edits files and runs
-commands to finish the change you ask for, and it checks permissions before every tool it runs. It
-works with local LLMs (Ollama, LM Studio, llama.cpp) and
+SATSUMAESTRO is a coding harness that runs as a CLI. It reads code, edits files and runs commands
+to finish the change you ask for, and it checks permissions before every tool it runs. It works
+with local LLMs (Ollama, LM Studio, llama.cpp) and
 [supported cloud LLMs](docs/providers.md#providers).
 
 - **Built for local LLMs.** On all 225 Aider Polyglot tasks with gpt-oss:120b, it passed 212 (OpenCode
