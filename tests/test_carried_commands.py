@@ -1,0 +1,72 @@
+from __future__ import annotations
+
+import pytest
+
+from satsumaestro.security.command_words import CommandTooComplex
+from satsumaestro.security.self_invocation_guard import (
+    PROHIBITED_SELF_INVOCATION_PREFIX,
+    check_bash,
+)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "ssh localhost stro repl",
+        "ssh -p 22 -i key host 'cd w && satsumaestro prompt hi'",
+        "ssh -p22 -tt host stro repl",
+        "sudo -u me ssh host stro repl",
+        "su me -c 'stro repl'",
+        'su - me -c "stro repl"',
+        "su -lc 'stro repl' me",
+        "su --command='stro repl' me",
+        "runuser -u me -- stro repl",
+        "runuser -u me -- sh -c 'stro repl'",
+        "script -q /dev/null stro repl",
+        "script -c 'stro repl' log.txt",
+        "tmux new-session -d 'stro repl'",
+        "tmux new -d stro repl",
+        "tmux -c 'stro repl'",
+        "tmux send-keys -t w 'stro repl' Enter",
+        "screen -dmS s stro repl",
+        "screen -S s -X stuff 'stro repl\\n'",
+        "watch -n1 stro repl",
+        "watch -x satsumaestro --version",
+        "ssh host \"su me -c 'stro repl'\"",
+    ],
+)
+def test_a_start_carried_by_another_program_is_refused(command: str) -> None:
+    reason = check_bash(command)
+    assert reason is not None
+    assert reason.startswith(PROHIBITED_SELF_INVOCATION_PREFIX)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "ssh host ls",
+        "ssh -i ~/.ssh/id_ed25519 host uptime",
+        "ssh -o ProxyJump=bastion host 'make test'",
+        "su me -c 'make test'",
+        "runuser -u me -- ls",
+        "script -q /dev/null ls",
+        "tmux ls",
+        "tmux new -d -s work 'make test'",
+        "screen -ls",
+        "watch -n1 date",
+    ],
+)
+def test_other_carried_commands_pass(command: str) -> None:
+    assert check_bash(command) is None
+
+
+def test_values_of_options_are_not_read_as_commands() -> None:
+    """``ssh -l stro`` のように、オプションの値に名前があっても起動ではない。"""
+    assert check_bash("ssh -l stro host ls") is None
+    assert check_bash("tmux -L stro ls") is None
+    assert check_bash("watch -n 2 date") is None
+
+
+def test_carriers_nested_too_deeply_cannot_be_read() -> None:
+    with pytest.raises(CommandTooComplex):
+        check_bash("ssh h " * 9 + "ls")

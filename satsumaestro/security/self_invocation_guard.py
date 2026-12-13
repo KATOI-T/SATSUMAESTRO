@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import fnmatch
+import re
+import shlex
 from collections.abc import Mapping
 from pathlib import Path
+from typing import Literal, NamedTuple
 
 from satsumaestro.osdep.process import process_alive
+from satsumaestro.security import command_words
 from satsumaestro.security.deletion_guard import _located_commands, command_name
 from satsumaestro.security.sandbox import AGENT_PID_VAR
 
@@ -35,6 +39,49 @@ _RUNNER_VALUE_OPTIONS = frozenset(
 _PYTHON_NAMES = frozenset(
     {"python", "python3", "python3.12", "python3.13", "python3.14", "python3.15", "py"}
 )
+_MARKER_NAME = re.compile(rf"(?<![$\w])(?<!\${{)(?<!\${{[!#]){AGENT_PID_VAR}(?!\w)", re.IGNORECASE)
+_MARKER_PART = re.compile(r"satsuma|agent", re.IGNORECASE)
+_QUOTING = re.compile(r"[\"'\\]")
+_MAX_CARRIED = 8
+
+
+class _Carrier(NamedTuple):
+    values: str
+    long_values: frozenset[str]
+    scripts: str
+    long_scripts: frozenset[str]
+    rest: Literal["shell", "argv", "each", "none"]
+    skip_first: bool = False
+
+
+_CARRIERS = {
+    "ssh": _Carrier("BbcDEeFIiJLlmOoPpQRSWw", frozenset(), "", frozenset(), "shell", True),
+    "su": _Carrier(
+        "gGsw",
+        frozenset({"--group", "--supp-group", "--shell", "--whitelist-environment"}),
+        "c",
+        frozenset({"--command", "--session-command"}),
+        "none",
+    ),
+    "runuser": _Carrier(
+        "gGswu",
+        frozenset({"--group", "--supp-group", "--shell", "--whitelist-environment", "--user"}),
+        "c",
+        frozenset({"--command", "--session-command"}),
+        "argv",
+    ),
+    "script": _Carrier(
+        "BEFIOTot",
+        frozenset({"--echo", "--log-in", "--log-io", "--log-out", "--log-timing"}),
+        "c",
+        frozenset({"--command"}),
+        "argv",
+        True,
+    ),
+    "screen": _Carrier("ceEhpSsT", frozenset(), "", frozenset(), "each"),
+    "tmux": _Carrier("LSfT", frozenset(), "c", frozenset(), "each"),
+    "watch": _Carrier("nq", frozenset({"--interval", "--equexit"}), "", frozenset(), "shell"),
+}
 
 
 def nested_start(env: Mapping[str, str]) -> str | None:
@@ -49,12 +96,23 @@ def nested_start(env: Mapping[str, str]) -> str | None:
     )
 
 
-def check_bash(command: str) -> str | None:
-    """bash コマンドが自身の起動なら理由（1 行目の文言）を返す。"""
+def check_bash(command: str, depth: int = 0) -> str | None:
+    """bash コマンドが自身の起動か、起動を止める印に触れるなら理由（1 行目の文言）を返す。"""
+    if _names_marker(command):
+        return (
+            f"{PROHIBITED_SELF_INVOCATION_PREFIX} this command names {AGENT_PID_VAR}, which "
+            "SATSUMAESTRO sets so that the commands it runs cannot start it again"
+        )
     # 作業場所は名前の判定に使わないので、cd をたどる起点は何でもよい
     for _privileged, name, args, _base in _located_commands(command, Path("/")):
         found = _self_invocation(name, args)
         if found is None:
+            for script in _carried(name, args):
+                if depth >= _MAX_CARRIED:
+                    raise command_words.CommandTooComplex("commands are carried too deeply")
+                reason = check_bash(script, depth + 1)
+                if reason is not None:
+                    return reason
             continue
         shown, expanded = found
         if expanded:
@@ -64,6 +122,79 @@ def check_bash(command: str) -> str | None:
             )
         return f"{PROHIBITED_SELF_INVOCATION_PREFIX} {shown} cannot be started from inside itself"
     return None
+
+
+def _names_marker(script: str, depth: int = 0) -> bool:
+    """文が印の変数を名前で書いているか（``$`` で読むだけの形は除く）。"""
+    plain = _QUOTING.sub("", script)
+    if _MARKER_NAME.search(plain):
+        return True
+    if depth >= _MAX_CARRIED or not _may_hide_marker(script, plain):
+        return False
+    tokens = command_words.tokenize(script, complete_lines=True)
+    if tokens is None:
+        return False
+    return any(
+        text != script and _names_marker(text, depth + 1)
+        for found in command_words.commands(tokens)
+        for text in (*found.words, *found.inputs)
+    )
+
+
+def _may_hide_marker(script: str, plain: str) -> bool:
+    """``$'…'`` かブレースを解くと、印の名前が現れ得るか。"""
+    return "$'" in script or ("{" in plain and _MARKER_PART.search(plain) is not None)
+
+
+def _carried(name: str, args: list[str]) -> list[str]:
+    """環境を継がない先（別の利用者・別の機械・常駐するサーバ）で動かす文。"""
+    carrier = _CARRIERS.get(name)
+    if carrier is None:
+        return []
+    scripts, rest = _carrier_options(carrier, args)
+    if carrier.skip_first:
+        rest = rest[1:]
+    if not rest or carrier.rest == "none":
+        return scripts
+    if carrier.rest == "each":
+        scripts += rest
+    joined = " ".join(rest) if carrier.rest == "shell" else shlex.join(rest)
+    return [*scripts, joined]
+
+
+def _carrier_options(carrier: _Carrier, args: list[str]) -> tuple[list[str], list[str]]:
+    """運び手のオプションのうち文として動く値と、オプションの後ろの語。"""
+    scripts: list[str] = []
+    rest: list[str] = []
+    i = 0
+    while i < len(args):
+        word = args[i]
+        i += 1
+        if word == "--":
+            rest += args[i:]
+            break
+        if word.startswith("--"):
+            option, eq, value = word.partition("=")
+            takes = option in carrier.long_values or option in carrier.long_scripts
+            if takes and not eq and i < len(args):
+                value, i = args[i], i + 1
+            if option in carrier.long_scripts:
+                scripts.append(value)
+        elif word.startswith("-") and len(word) > 1:
+            for at, letter in enumerate(word[1:], 2):
+                if letter in carrier.values or letter in carrier.scripts:
+                    value = word[at:]
+                    if not value and i < len(args):
+                        value, i = args[i], i + 1
+                    if letter in carrier.scripts:
+                        scripts.append(value)
+                    break
+        elif carrier.rest == "none":
+            rest.append(word)
+        else:
+            rest += args[i - 1 :]
+            break
+    return scripts, rest
 
 
 def _self_invocation(name: str, args: list[str]) -> tuple[str, bool] | None:

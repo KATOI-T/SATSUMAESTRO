@@ -126,3 +126,41 @@ async def test_indirect_start_from_the_bash_tool_stops(form: str, tmp_path: Path
 def test_process_alive_on_windows() -> None:
     assert process_alive(os.getpid())
     assert not process_alive(_dead_pid())
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "unset SATSUMA_AGENT_PID; make repl",
+        "unset satsuma_agent_pid",
+        "env -u SATSUMA_AGENT_PID make repl",
+        "env --unset=SATSUMA_AGENT_PID make repl",
+        "SATSUMA_AGENT_PID= make repl",
+        "export -n SATSUMA_AGENT_PID",
+        "bash -c 'unset \"SATSUMA_AGENT_\"PID; make'",
+        "bash <<< 'unset SATSUMA_AGENT_PID'",
+        "unset $'SATSUMA_AGENT_\\x50ID'",
+        "unset SATSUMA_AGENT_{PID,X}",
+        "unset {SATSUMA_AGENT_PID,x}",
+        "unset SATSUMA_{AGENT,X}_PID",
+    ],
+)
+def test_commands_that_name_the_mark_are_refused(command: str) -> None:
+    reason = check_bash(command)
+    assert reason is not None
+    assert reason.startswith(PROHIBITED_SELF_INVOCATION_PREFIX)
+    assert AGENT_PID_VAR in reason
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo $SATSUMA_AGENT_PID",
+        "printf '%s' \"${SATSUMA_AGENT_PID}\"",
+        "echo ${#SATSUMA_AGENT_PID} ${!SATSUMA_AGENT_PID}",
+        "env | grep SATSUMA_AGENT",
+        "grep -rn AGENT_PID_VAR satsumaestro",
+    ],
+)
+def test_reading_the_mark_is_not_refused(command: str) -> None:
+    assert check_bash(command) is None
