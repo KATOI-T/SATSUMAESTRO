@@ -42,6 +42,16 @@ example `- read_file when path glob: .env`) or choose `a` on the card.
 mode and even when `## Allow` names the path, and `a` cannot remember them (refused in `prompt`).
 The same holds for bash commands that write these files.
 
+**Starting SATSUMAESTRO from its bash**: the bash tool cannot start another copy of SATSUMAESTRO
+(`satsumaestro`, `satsuma`, `stro` or `python -m satsumaestro`), in every permission mode, and you
+cannot allow it. Commands that the bash tool runs get `SATSUMA_AGENT_PID`, the process number of
+SATSUMAESTRO. While that SATSUMAESTRO runs, a copy started under it through a pipe, a script,
+`make` or another program stops at start with exit code 2. Commands that write the name
+`SATSUMA_AGENT_PID` other than to read its value, such as `unset SATSUMA_AGENT_PID`, are refused,
+and so is a start of SATSUMAESTRO in the commands given to `ssh`, `su`, `runuser`, `script`,
+`tmux`, `screen` and `watch`. Hooks, LSP servers and MCP servers do not get the name. A copy
+started after the environment is cleared, such as with `env -i` or `sudo`, is not stopped.
+
 **After web or MCP content**: with `"permission": {"confirm_after_external": true}`, once
 `web_fetch`, `web_search` or an MCP tool has returned content in a turn, file writes, bash commands,
 MCP tools, sub-agents and further web requests ask for the rest of that turn, even when a rule, the

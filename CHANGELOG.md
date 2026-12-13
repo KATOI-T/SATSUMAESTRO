@@ -23,6 +23,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   you decline the approval card shown through `exitPlanMode`, the model is no longer asked to call
   `exit_plan_mode` again.
   ([#130](https://github.com/KATOI-T/SATSUMAESTRO/issues/130))
+- The bash tool can no longer start another copy of SATSUMAESTRO through a pipe, a script file,
+  `watch`, `su -c`, `ssh` or another program such as `python -c`. Commands that the bash tool runs
+  now get `SATSUMA_AGENT_PID`, and SATSUMAESTRO stops at start with exit code 2 while the
+  SATSUMAESTRO named there runs. Commands that write the name `SATSUMA_AGENT_PID` other than to
+  read its value are refused, and so is a start of SATSUMAESTRO in the commands given to `ssh`,
+  `su`, `runuser`, `script`, `tmux`, `screen` and `watch`.
 
 ## [0.5.5.2] - 2026-12-10
 
