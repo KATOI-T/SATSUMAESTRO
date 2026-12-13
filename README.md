@@ -21,8 +21,8 @@ to finish the change you ask for, and it checks permissions before every tool it
 with local LLMs (Ollama, LM Studio, llama.cpp) and
 [supported cloud LLMs](docs/providers.md#providers).
 
-- **Built for local LLMs.** On all 225 Aider Polyglot tasks with gpt-oss:120b, it passed 212 (OpenCode
-  219) with about half the tokens per passed task (104K against 221K).
+- **Designed for local LLMs.** The instructions you give the harness and the results it generates
+  can stay on your machine, without being sent anywhere else.
 - **You decide what it may do.** The rules go in one Markdown file, `.satsuma/policy.md`. By default,
   file writes inside the workspace run without asking, while bash commands that are not read-only and
   file deletions ask first.
