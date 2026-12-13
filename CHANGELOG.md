@@ -23,6 +23,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   you decline the approval card shown through `exitPlanMode`, the model is no longer asked to call
   `exit_plan_mode` again.
   ([#130](https://github.com/KATOI-T/SATSUMAESTRO/issues/130))
+- The guard that keeps `.satsuma/` from being changed now checks each line of a bash command. A
+  write on a later line, such as `cp a .satsuma/policy.md` after a line with `echo hi`, was taken
+  as part of a read-only first line and not refused, and a write to `.env` on a later line was not
+  held for confirmation. A command that names `.satsuma/` and has a newline inside quotes or a
+  line ending in `\` is now refused as well.
+  ([#84](https://github.com/KATOI-T/SATSUMAESTRO/issues/84))
 
 ## [0.5.5.2] - 2026-12-10
 
