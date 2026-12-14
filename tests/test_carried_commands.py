@@ -40,6 +40,13 @@ from satsumaestro.security.self_invocation_guard import (
         "ssh localhost -o 'RemoteCommand stro repl'",
         "ssh -o 'RemoteCommand==stro repl' localhost",
         "ssh -o 'RemoteCommand = = stro repl' localhost",
+        "ssh -o '\"RemoteCommand\" stro repl' localhost",
+        "ssh -o '\"RemoteCommand\"stro repl' localhost",
+        "ssh -o 'Remote\"Command\"=stro repl' localhost",
+        "ssh -o '\"\"RemoteCommand stro repl' localhost",
+        "ssh -o '\"\" RemoteCommand=stro repl' localhost",
+        "ssh -o '=RemoteCommand=stro repl' localhost",
+        "ssh -o ' = RemoteCommand stro repl' localhost",
         "ssh -- localhost -p 'x;stro repl'",
         "ssh -p 22 -- localhost -p 'x;stro repl'",
         "runuser me -c 'stro repl'",
@@ -88,6 +95,9 @@ def test_a_start_carried_by_another_program_is_refused(command: str) -> None:
         "ssh host -p 22 make test",
         "ssh -o RemoteCommand=none host",
         "ssh -o 'RemoteCommand=make test' host",
+        "ssh -o '\"RemoteCommand\" make test' host",
+        "ssh -o '\"Remote\"Command=stro repl' host",
+        "ssh -o 'RemoteCommand=\"stro repl\"' host",
         "runuser me -c 'make test'",
         "su root -- -c 'make test'",
         "su - postgres",
@@ -127,7 +137,17 @@ def test_carriers_nested_too_deeply_cannot_be_read() -> None:
         check_bash("ssh h " * 9 + "ls")
 
 
-@pytest.mark.parametrize("value", ["none", "NONE", "' none '", "==none"])
-def test_remote_command_none_carries_nothing(value: str) -> None:
+@pytest.mark.parametrize(
+    "setting",
+    [
+        "RemoteCommand=none",
+        "RemoteCommand=NONE",
+        "RemoteCommand=' none '",
+        "RemoteCommand===none",
+        "'\"RemoteCommand\" none'",
+        "'=RemoteCommand none'",
+    ],
+)
+def test_remote_command_none_carries_nothing(setting: str) -> None:
     """入れ子の上限の段で、何も動かさない設定を文として読まない（runuser は引用を保つ）。"""
-    assert check_bash("runuser -u u -- " * 8 + f"ssh -o RemoteCommand={value} h") is None
+    assert check_bash("runuser -u u -- " * 8 + f"ssh -o {setting} h") is None

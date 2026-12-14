@@ -46,8 +46,8 @@ _MAX_CARRIED = 8
 # Options that take a value (directory, environment, name, session, target) in every tmux
 # command that runs a shell command
 _TMUX_VALUES = frozenset("censt")
-# OpenSSH skips every space and = between the keyword and the value
-_REMOTE_COMMAND = re.compile(r"\s*remotecommand[\s=]+(.*)", re.IGNORECASE | re.DOTALL)
+# The characters OpenSSH takes as space in a setting
+_SSH_SPACE = " \t\r\n"
 
 
 class _Carrier(NamedTuple):
@@ -310,10 +310,31 @@ def _tmux_operands(words: list[str]) -> list[str]:
 
 def _remote_command(setting: str) -> list[str]:
     """ssh の ``-o`` の設定が向こうで動かす文（RemoteCommand。none は文でない）なら、その文。"""
-    found = _REMOTE_COMMAND.fullmatch(setting)
-    if found is None or found.group(1).strip().lower() == "none":
+    keyword, rest = _ssh_word(setting.rstrip(_SSH_SPACE + "\f"))
+    if keyword == "":
+        keyword, rest = _ssh_word(rest)
+    if keyword is None or keyword.lower() != "remotecommand":
         return []
-    return [found.group(1)]
+    # OpenSSH skips every space and = before the value and keeps the quotes of the value
+    value = rest.lstrip(_SSH_SPACE + "=")
+    return [value] if value and value.lower() != "none" else []
+
+
+def _ssh_word(line: str) -> tuple[str | None, str]:
+    """OpenSSH が設定の行から切り出す最初の語と残り（引用符を閉じていなければ語は None）。"""
+    at = next((k for k, c in enumerate(line) if c in _SSH_SPACE + '"='), None)
+    if at is None:
+        return line, ""
+    if line[at] == '"':
+        # A quoted part joins the text before it and ends the word, as in Remote"Command"
+        end = line.find('"', at + 1)
+        if end < 0:
+            return None, ""
+        return line[:at] + line[at + 1 : end], line[end + 1 :].lstrip(_SSH_SPACE)
+    rest = line[at + 1 :].lstrip(_SSH_SPACE)
+    if line[at] != "=" and rest.startswith("="):
+        rest = rest[1:].lstrip(_SSH_SPACE)
+    return line[:at], rest
 
 
 def _self_invocation(name: str, args: list[str]) -> tuple[str, bool] | None:
