@@ -48,6 +48,15 @@ _MAX_CARRIED = 8
 _TMUX_VALUES = frozenset("censt")
 # The characters OpenSSH takes as space in a setting
 _SSH_SPACE = " \t\r\n"
+# Settings whose value is a command: the first runs on the other machine, the rest on this
+# one, where they may start a carrier
+_SSH_COMMANDS = frozenset({"remotecommand", "proxycommand", "localcommand", "knownhostscommand"})
+# Settings whose text OpenSSH puts in place of a % token without checking it
+_SSH_UNCHECKED = frozenset({"hostname", "hostkeyalias"})
+_SSH_TOKEN = re.compile(r"%([%A-Za-z])")
+_SSH_PLAIN = re.compile(r"[A-Za-z0-9_.:%-]*")
+# Stands for the text of a token: a variable, so a command that it names cannot be told
+_SSH_FILLED = "${ssh}"
 
 
 class _Carrier(NamedTuple):
@@ -60,7 +69,7 @@ class _Carrier(NamedTuple):
     skip_first: bool = False
     # Options after the first operand: GNU getopt reads them anywhere, OpenSSH up to the command
     after: Literal["stop", "anywhere", "again"] = "stop"
-    # Option letters whose value is a setting that may name a remote command (ssh -o)
+    # Option letters whose value is a setting that may name a command to run (ssh -o)
     settings: str = ""
     # Options that make the words after the options a command to run, as runuser -u does
     command_options: frozenset[str] = frozenset()
@@ -198,12 +207,12 @@ def _carried(name: str, args: list[str]) -> list[str]:
     # BSD getopt stops at the first operand, so a GNU carrier is read both ways
     found: list[str] = []
     for anywhere in (False, True) if carrier.after == "anywhere" else (False,):
-        scripts, rest, seen = _carrier_options(carrier, args, anywhere=anywhere)
+        scripts, settings, rest, seen = _carrier_options(carrier, args, anywhere=anywhere)
         # OpenSSH reads no option after the destination once -- has ended them before it
         if carrier.after == "again" and rest and "--" not in seen:
-            more, later, _seen = _carrier_options(carrier, rest[1:])
-            scripts, rest = scripts + more, [rest[0], *later]
-        found += _operand_scripts(carrier, scripts, rest, seen)
+            more, set_later, later, _seen = _carrier_options(carrier, rest[1:])
+            scripts, settings, rest = scripts + more, settings + set_later, [rest[0], *later]
+        found += _operand_scripts(carrier, scripts + _ssh_scripts(settings), rest, seen)
     return list(dict.fromkeys(found))
 
 
@@ -230,13 +239,14 @@ def _operand_scripts(
 
 def _carrier_options(
     carrier: _Carrier, args: list[str], *, anywhere: bool = False
-) -> tuple[list[str], list[str], set[str]]:
-    """運び手のオプションの値で動く文・オプションの後ろの語・使ったオプション（``--`` も）。"""
+) -> tuple[list[str], list[str], list[str], set[str]]:
+    """運び手のオプションの値の文・ssh の設定・オプションの後の語・使ったオプション（-- も）。"""
     # A GNU carrier read the BSD way uses the BSD letters, when they differ (script)
     bsd = not anywhere and carrier.bsd_values is not None
     values = (carrier.bsd_values or "") if bsd else carrier.values
     optional = "" if bsd else carrier.optional
     scripts: list[str] = []
+    settings: list[str] = []
     rest: list[str] = []
     seen: set[str] = set()
     i = 0
@@ -268,14 +278,14 @@ def _carrier_options(
                     if letter in carrier.scripts:
                         scripts.append(value)
                     elif letter in carrier.settings:
-                        scripts += _remote_command(value)
+                        settings.append(value)
                     break
         elif anywhere:
             rest.append(word)
         else:
             rest += args[i - 1 :]
             break
-    return scripts, rest, seen
+    return scripts, settings, rest, seen
 
 
 def _long_option(carrier: _Carrier, option: str) -> str:
@@ -308,16 +318,29 @@ def _tmux_operands(words: list[str]) -> list[str]:
     return found
 
 
-def _remote_command(setting: str) -> list[str]:
-    """ssh の ``-o`` の設定が向こうで動かす文（RemoteCommand。none は文でない）なら、その文。"""
+def _ssh_scripts(settings: list[str]) -> list[str]:
+    """ssh の ``-o`` の設定が動かす文（``%h`` などのトークンは中身の分からない変数として読む）。"""
+    read = [_ssh_setting(setting) for setting in settings]
+    # A ; or a quote in these two would split the command that a token puts them in
+    loose = any(key in _SSH_UNCHECKED and not _SSH_PLAIN.fullmatch(rest) for key, rest in read)
+    scripts: list[str] = []
+    for key, rest in read:
+        # OpenSSH skips every space and = before a command and keeps the quotes of the command
+        value = rest.lstrip(_SSH_SPACE + "=")
+        if key not in _SSH_COMMANDS or not value or value.lower() == "none":
+            continue
+        token = any(found[1] != "%" for found in _SSH_TOKEN.finditer(value))
+        filled = _SSH_TOKEN.sub(lambda found: "%" if found[1] == "%" else _SSH_FILLED, value)
+        scripts.append(_SSH_FILLED if token and loose else filled)
+    return scripts
+
+
+def _ssh_setting(setting: str) -> tuple[str, str]:
+    """ssh の ``-o`` の設定を、OpenSSH と同じ切り方でキーワード（小文字）と残りに分ける。"""
     keyword, rest = _ssh_word(setting.rstrip(_SSH_SPACE + "\f"))
     if keyword == "":
         keyword, rest = _ssh_word(rest)
-    if keyword is None or keyword.lower() != "remotecommand":
-        return []
-    # OpenSSH skips every space and = before the value and keeps the quotes of the value
-    value = rest.lstrip(_SSH_SPACE + "=")
-    return [value] if value and value.lower() != "none" else []
+    return (keyword or "").lower(), rest
 
 
 def _ssh_word(line: str) -> tuple[str | None, str]:

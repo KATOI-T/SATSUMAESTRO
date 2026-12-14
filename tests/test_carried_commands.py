@@ -47,6 +47,11 @@ from satsumaestro.security.self_invocation_guard import (
         "ssh -o '\"\" RemoteCommand=stro repl' localhost",
         "ssh -o '=RemoteCommand=stro repl' localhost",
         "ssh -o ' = RemoteCommand stro repl' localhost",
+        "ssh -o 'ProxyCommand=ssh b stro repl' a",
+        "ssh -o 'proxycommand ssh b \"stro repl\"' a",
+        "ssh -o 'LocalCommand=ssh b stro repl' -o PermitLocalCommand=yes a",
+        "ssh -o 'KnownHostsCommand=ssh b stro repl' a",
+        "ssh -o 'ProxyCommand=ssh -W %h:%p -o \"RemoteCommand=stro repl\" b' a",
         "ssh -- localhost -p 'x;stro repl'",
         "ssh -p 22 -- localhost -p 'x;stro repl'",
         "runuser me -c 'stro repl'",
@@ -98,6 +103,12 @@ def test_a_start_carried_by_another_program_is_refused(command: str) -> None:
         "ssh -o '\"RemoteCommand\" make test' host",
         "ssh -o '\"Remote\"Command=stro repl' host",
         "ssh -o 'RemoteCommand=\"stro repl\"' host",
+        "ssh -o 'ProxyCommand=nc %h %p' host",
+        "ssh -o 'ProxyCommand=ssh -W %h:%p bastion' host 'make test'",
+        "ssh -o ProxyCommand=none host",
+        "ssh -o 'RemoteCommand=echo %h %r' host",
+        "ssh -o 'RemoteCommand=tmux attach -t %n' host",
+        "ssh -o 'RemoteCommand=%%r repl' -l stro host",
         "runuser me -c 'make test'",
         "su root -- -c 'make test'",
         "su - postgres",
@@ -120,6 +131,56 @@ def test_a_start_carried_by_another_program_is_refused(command: str) -> None:
     ],
 )
 def test_other_carried_commands_pass(command: str) -> None:
+    assert check_bash(command) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "ssh -o 'RemoteCommand=%r repl' -l stro localhost",
+        "ssh -o HostName=localhost -o 'RemoteCommand=%n repl' stro",
+        "ssh -o HostKeyAlias=stro -o 'RemoteCommand=%k repl' localhost",
+        "ssh -o 'ProxyCommand=%r repl' -l stro localhost",
+        "ssh -o 'RemoteCommand=sh -c \"%r repl\"' -l stro localhost",
+        "ssh -o 'RemoteCommand=%rtro repl' -l s localhost",
+    ],
+)
+def test_a_command_name_that_ssh_fills_in_is_refused(command: str) -> None:
+    """ssh が ``%r`` などに利用者やホストの名前を入れて作るコマンド名は、決められない。"""
+    reason = check_bash(command)
+    assert reason is not None
+    assert "cannot tell which command this starts" in reason
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "ssh -o 'HostKeyAlias=x;stro' -o 'RemoteCommand=echo %k' localhost",
+        "ssh -o 'RemoteCommand=echo %h' -o 'HostName=\"x;stro repl\"' localhost",
+        "ssh -o 'RemoteCommand=echo %k' localhost -o 'HostKeyAlias=x;stro'",
+        "ssh -o 'HostName=x;ssh b stro repl;' -o 'ProxyCommand=nc %h %p' a",
+        "ssh -o 'hostname x\";stro;\"' -o 'RemoteCommand=echo \"%h\"' localhost",
+        "ssh -o HostName==x -o 'RemoteCommand=echo %h' localhost",
+    ],
+)
+def test_a_token_that_brings_in_unchecked_text_is_refused(command: str) -> None:
+    """ssh が確かめずにトークンへ入れる HostName・HostKeyAlias に記号があれば、文は決められない。"""
+    reason = check_bash(command)
+    assert reason is not None
+    assert "cannot tell which command this starts" in reason
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "ssh -o HostName=10.0.0.5 -o 'ProxyCommand=nc -x p:1080 %h %p' alias",
+        "ssh -o HostName=%h.example.com -o 'RemoteCommand=echo %h' web",
+        "ssh -o 'HostKeyAlias=x;stro' -o 'RemoteCommand=echo 100%%' localhost",
+        "ssh -o 'HostKeyAlias=x;stro' localhost make test",
+    ],
+)
+def test_a_plain_name_or_no_token_brings_in_nothing(command: str) -> None:
+    """トークンが無いか、HostName と HostKeyAlias が名前だけなら、設定の文をそのまま読む。"""
     assert check_bash(command) is None
 
 
