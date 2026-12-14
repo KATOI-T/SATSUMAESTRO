@@ -83,6 +83,7 @@ def test_a_start_carried_by_another_program_is_refused(command: str) -> None:
     reason = check_bash(command)
     assert reason is not None
     assert reason.startswith(PROHIBITED_SELF_INVOCATION_PREFIX)
+    assert "cannot be started from inside itself" in reason
 
 
 @pytest.mark.parametrize(
@@ -229,7 +230,9 @@ def test_a_start_in_a_tmux_command_given_to_tmux_is_refused(command: str) -> Non
     ],
 )
 def test_every_tmux_command_that_takes_a_command_is_read(name: str) -> None:
-    assert check_bash(f"tmux {name} x 'run-shell \"stro repl\"'") is not None
+    reason = check_bash(f"tmux {name} x 'run-shell \"stro repl\"'")
+    assert reason is not None
+    assert "cannot be started from inside itself" in reason
     assert check_bash(f"tmux {name} x 'kill-pane ; rename-window satsuma'") is None
 
 
@@ -259,7 +262,9 @@ def test_every_tmux_command_that_takes_a_command_is_read(name: str) -> None:
     ],
 )
 def test_every_tmux_command_that_runs_or_types_text_is_read_inside_a_command(name: str) -> None:
-    assert check_bash(f"tmux if-shell true '{name} x \"stro repl\"'") is not None
+    reason = check_bash(f"tmux if-shell true '{name} x \"stro repl\"'")
+    assert reason is not None
+    assert "cannot be started from inside itself" in reason
 
 
 @pytest.mark.parametrize(
@@ -569,14 +574,21 @@ def test_other_programs_named_with_a_pattern_pass(command: str) -> None:
         "screen -S s -X at '#' eval \"stuff 'stro repl\\n'\"",
         "screen -S s -X bind k eval \"stuff 'stro repl\\n'\"",
         "screen -S s -X eval 'exec stro repl'",
-        "screen -S s -X eval 'stuff \"$cmd\\n\"'",
         "screen -dmS s -t title stro repl",
         "screen -t title stro repl",
     ],
 )
 def test_a_start_in_a_screen_command_given_to_screen_is_refused(command: str) -> None:
     """screen の ``eval`` は、後ろの語の 1 つずつを screen のコマンドの行として読む。"""
-    assert check_bash(command) is not None
+    reason = check_bash(command)
+    assert reason is not None
+    assert "cannot be started from inside itself" in reason
+
+
+def test_text_to_expand_in_a_screen_command_cannot_be_told() -> None:
+    reason = check_bash("screen -S s -X eval 'stuff \"$cmd\\n\"'")
+    assert reason is not None
+    assert "cannot tell which command this starts" in reason
 
 
 @pytest.mark.parametrize(

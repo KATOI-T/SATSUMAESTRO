@@ -4,11 +4,13 @@ import os
 import shlex
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
 
 from satsumaestro.__about__ import __version__
+from satsumaestro.cli import app as cli
 from satsumaestro.config.models import RuntimeConfig
 from satsumaestro.orchestration.worker_supervisor import worker_environment
 from satsumaestro.osdep.process import process_alive
@@ -56,10 +58,46 @@ def test_bash_children_carry_the_pid_of_satsumaestro(env_mode: str) -> None:
     assert env[AGENT_PID_VAR] == str(os.getpid())
 
 
-def test_other_children_do_not_carry_it() -> None:
-    """フック・LSP・MCP は利用者が設定した物で、worker は SATSUMAESTRO 自身が起こす。"""
-    assert AGENT_PID_VAR not in child_environment(base={"PATH": os.environ["PATH"]})
-    assert AGENT_PID_VAR not in worker_environment()
+def _started(monkeypatch: pytest.MonkeyPatch, value: str) -> list[dict[str, str]]:
+    """印が ``value`` の環境で ``main`` を呼び、コマンドが動く時点の環境を返す。"""
+    seen: list[dict[str, str]] = []
+
+    def run(args: list[str]) -> None:
+        seen.extend([dict(os.environ), child_environment(), worker_environment()])
+
+    monkeypatch.setenv(AGENT_PID_VAR, value)
+    monkeypatch.setattr(cli.startup, "prepare_streams", lambda: None)
+    monkeypatch.setattr(cli, "app", run)
+    monkeypatch.setattr(sys, "argv", ["satsumaestro", "--version"])
+    cli.main()
+    return seen
+
+
+@pytest.mark.parametrize("value", ["dead", "", "abc", "0"])
+def test_a_mark_that_names_no_live_process_is_dropped_at_start(
+    value: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """終わった SATSUMAESTRO の印を、フック・LSP・worker へ渡さない（番号は使い回される）。"""
+    seen = _started(monkeypatch, str(_dead_pid()) if value == "dead" else value)
+    assert len(seen) == 3
+    for env in seen:
+        assert AGENT_PID_VAR not in env
+
+
+def test_a_start_under_a_live_mark_runs_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[dict[str, str]] = []
+    with pytest.raises(SystemExit) as stopped:
+        seen = _started(monkeypatch, str(os.getpid()))
+    assert stopped.value.code == 2
+    assert seen == []
+
+
+def test_every_command_starts_through_the_check() -> None:
+    """入口の 3 つのコマンドは、どれも印を確かめる ``main`` から入る。"""
+    project = tomllib.loads(Path(cli.__file__).parents[2].joinpath("pyproject.toml").read_text())
+    scripts = project["project"]["scripts"]
+    assert set(scripts) == {"satsumaestro", "satsuma", "stro"}
+    assert set(scripts.values()) == {"satsumaestro.cli.app:main"}
 
 
 def test_process_alive() -> None:
@@ -75,6 +113,15 @@ def test_process_alive() -> None:
 def test_a_process_of_another_user_is_alive() -> None:
     """シグナルを送れない（別の利用者の）プロセスも、ある物として数える。"""
     assert process_alive(1)
+
+
+@pytest.mark.posix_only
+def test_a_process_that_cannot_be_signalled_is_alive(monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(pid: int, signal: int) -> None:
+        raise PermissionError(1, "Operation not permitted")
+
+    monkeypatch.setattr(os, "kill", refuse)
+    assert process_alive(_dead_pid())
 
 
 def test_nested_start_needs_a_live_pid() -> None:
@@ -155,6 +202,27 @@ def test_process_alive_on_windows() -> None:
         "unset SATSUMA_AGENT_{PID,X}",
         "unset {SATSUMA_AGENT_PID,x}",
         "unset SATSUMA_{AGENT,X}_PID",
+        "env -uSATSUMA_AGENT_PID make repl",
+        "env -iuSATSUMA_AGENT_PID PATH=/usr/bin make repl",
+        'env -u"SATSUMA_AGENT_PID" make repl',
+        "unset $1SATSUMA_AGENT_PID; make repl",
+        'unset "$@"SATSUMA_AGENT_PID',
+        "unset ${x}SATSUMA_AGENT_PID",
+        "unset SATSUMA_AGENT${x}_PID; make repl",
+        "unset SATSUMA_AGENT$1_PID",
+        "unset SATSUMA_AGENT$@_PID",
+        "unset SATSUMA_AGENT$*_PID",
+        "unset SATSUMA_AGENT$!_PID",
+        "unset SATSUMA_AGENT$-_PID",
+        "export SATSUMA_AGENT${x}_PID=0",
+        "unset SATSUMA_AGENT${x:+y}_PID",
+        "unset SATSUMA_AGENT${x:-${y}}_PID",
+        "unset ${x:-SATSUMA_AGENT_PID}",
+        "unset ${!SATSUMA_AGENT_PID@}; make repl",
+        "unset ${!SATSUMA_AGENT_PID*}",
+        'unset $"SATSUMA_AGENT_PID"',
+        "unset SATSUMA_AGENT\\\n_PID",
+        "ssh host 'cd w && make' ; env -uSATSUMA_AGENT_PID sh start.sh",
     ],
 )
 def test_commands_that_name_the_mark_are_refused(command: str) -> None:
@@ -172,7 +240,30 @@ def test_commands_that_name_the_mark_are_refused(command: str) -> None:
         "echo ${#SATSUMA_AGENT_PID} ${!SATSUMA_AGENT_PID}",
         "env | grep SATSUMA_AGENT",
         "grep -rn AGENT_PID_VAR satsumaestro",
+        "kill -0 $SATSUMA_AGENT_PID",
+        'ps -p "$SATSUMA_AGENT_PID" -o pid=,command=',
+        '[ -n "${SATSUMA_AGENT_PID:-}" ] && echo "inside, under ${SATSUMA_AGENT_PID}"',
+        'echo "started by $SATSUMA_AGENT_PID at $(date)"',
     ],
 )
 def test_reading_the_mark_is_not_refused(command: str) -> None:
+    assert check_bash(command) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "unset MY_SATSUMA_AGENT_PID",
+        "unset SATSUMA_AGENT_PID_OLD",
+        "unset XSATSUMA_AGENT_PID",
+        "unset SATSUMA_AGENT$?_PID SATSUMA_AGENT$#_PID SATSUMA_AGENT$$_PID",
+        "env -uMY_SATSUMA_AGENT_PID make test",
+        "echo $MY_SATSUMA_AGENT_PID ${MY_SATSUMA_AGENT_PID}",
+        "unset SATSUMA_AGENT$x_PID",
+        'echo "$HOME" "$1" "${x:-y}" SATSUMA AGENT PID',
+        "export SATSUMA_LOG_FILE=off AGENT=$1 PID=${2:-0}",
+    ],
+)
+def test_other_names_are_not_the_mark(command: str) -> None:
+    """長い別の名前、別の変数を読む形（``$x_PID``）、空にならない展開を挟む形は、印の名前ではない。"""
     assert check_bash(command) is None

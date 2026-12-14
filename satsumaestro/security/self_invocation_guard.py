@@ -39,7 +39,16 @@ _RUNNER_VALUE_OPTIONS = frozenset(
 _PYTHON_NAMES = frozenset(
     {"python", "python3", "python3.12", "python3.13", "python3.14", "python3.15", "py"}
 )
-_MARKER_NAME = re.compile(rf"(?<![$\w])(?<!\${{)(?<!\${{[!#]){AGENT_PID_VAR}(?!\w)", re.IGNORECASE)
+# The name where it is not read: not after $, ${, ${! or ${#, though after the letters of an
+# option (env -uNAME), and in ${!NAME@} or ${!NAME*}, which give the name and not its value
+_MARKER_NAME = re.compile(
+    rf"(?:(?<![$\w])(?<!\${{)(?<!\${{[!#])|(?<![$\w-])-[A-Za-z0-9]+){AGENT_PID_VAR}(?!\w)"
+    rf"|\${{!{AGENT_PID_VAR}[@*]}}",
+    re.IGNORECASE,
+)
+# An expansion that may give nothing: $name, $1, $@, $*, $!, $- and ${...} of a line or less
+_EXPANSION = re.compile(r"\$(?:[A-Za-z_]\w*|[0-9@*!-]|\{[^{}]{0,200}\})")
+_MAX_EXPANSIONS = 4
 _MARKER_PART = re.compile(r"satsuma|agent", re.IGNORECASE)
 _QUOTING = re.compile(r"[\"'\\]")
 _MAX_CARRIED = 8
@@ -246,8 +255,9 @@ def _refusal(command: str, depth: int, stdin: tuple[str, ...], read: set[_Handed
 
 def _names_marker(script: str, depth: int = 0) -> bool:
     """文が印の変数を名前で書いているか（``$`` で読むだけの形は除く）。"""
-    plain = _QUOTING.sub("", script)
-    if _MARKER_NAME.search(plain):
+    # A backslash at the end of a line joins the lines, and $"..." is a string in quotes
+    plain = _QUOTING.sub("", script.replace("\\\n", "").replace('$"', '"'))
+    if _MARKER_NAME.search(plain) or _MARKER_NAME.search(_without_expansions(plain)):
         return True
     if depth >= _MAX_CARRIED or not _may_hide_marker(script, plain):
         return False
@@ -259,6 +269,15 @@ def _names_marker(script: str, depth: int = 0) -> bool:
         for found in command_words.commands(tokens)
         for text in (*found.words, *found.inputs)
     )
+
+
+def _without_expansions(plain: str) -> str:
+    """``$`` の展開を取り除いた文（展開は空になり得るので、前後の字がつながる）。"""
+    for _ in range(_MAX_EXPANSIONS):
+        plain, found = _EXPANSION.subn("", plain)
+        if not found:
+            break
+    return plain
 
 
 def _may_hide_marker(script: str, plain: str) -> bool:

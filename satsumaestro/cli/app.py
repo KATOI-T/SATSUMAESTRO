@@ -144,6 +144,7 @@ from satsumaestro.security.auto_allow import SecretMatcher
 from satsumaestro.security.enforcer import PermissionMode
 from satsumaestro.security.policy import default_policy
 from satsumaestro.security.policy_markdown import ParsedPolicy, load_policies
+from satsumaestro.security.sandbox import AGENT_PID_VAR
 from satsumaestro.security.self_invocation_guard import nested_start
 from satsumaestro.security.trust import TrustStore, trust_root
 from satsumaestro.session.models import WriteChunk, resolve_initial_mode
@@ -2860,6 +2861,8 @@ def main() -> None:
     if nested is not None:
         sys.stderr.write(f"{nested}\n")
         raise SystemExit(2)
+    # A mark that names no live process would reach workers and hooks, and its number is reused
+    os.environ.pop(AGENT_PID_VAR, None)
     app(args=default_to_repl(sys.argv[1:], interactive=_on_terminal()))
 
 
