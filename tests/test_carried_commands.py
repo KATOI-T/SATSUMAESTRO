@@ -472,3 +472,127 @@ def test_an_input_that_many_shells_share_is_read_once(monkeypatch: pytest.Monkey
     monkeypatch.setattr(self_invocation_guard, "_names_marker", counted)
     assert check_bash("ssh a '" + "ssh b bash; " * 40 + "bash' <<<'make test'") is None
     assert read.count("make test") == 1
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "su - me -s /usr/local/bin/stro",
+        "su -s /usr/local/bin/stro me",
+        "su - me -s/usr/local/bin/stro",
+        "su -ls /usr/local/bin/stro me",
+        "su --shell=/usr/local/bin/stro - me",
+        "su --sh /usr/local/bin/stro - me",
+        "su - me -s /usr/local/bin/stro -c repl",
+        "su - me -s /usr/bin/env -- stro repl",
+        "su - me -s /usr/bin/nice -- -n 5 stro repl",
+        "runuser -l me -s /usr/local/bin/stro",
+        "runuser -l me --shell=/usr/local/bin/stro",
+        "ssh host su - me -s /usr/local/bin/stro",
+        "su - me -s /bin/zsh <<<'stro repl'",
+        "su -s /bin/tcsh me <<<'stro repl'",
+        "su -s /bin/tcsh me -- -c 'stro repl'",
+        "su -s /bin/tcsh -c 'stro repl' me",
+    ],
+)
+def test_a_start_as_the_shell_that_su_is_given_is_refused(command: str) -> None:
+    """``su -s`` の値は、利用者のシェルの代わりに動かすプログラム（後ろの語はその引数）。"""
+    reason = check_bash(command)
+    assert reason is not None
+    assert "cannot be started from inside itself" in reason
+
+
+def test_a_shell_for_su_that_the_shell_expands_is_refused() -> None:
+    reason = check_bash('su - me -s "$TOOL"')
+    assert reason is not None
+    assert "cannot tell which command this starts" in reason
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "su - me -s /bin/bash -c 'make test'",
+        "su -s /bin/sh www-data -c 'php artisan migrate'",
+        "su - me -s /usr/sbin/nologin",
+        "su -s /bin/bash www-data -c 'cat > list.txt' <<<'stro repl'",
+        "su - me -s /usr/bin/python3 <<<'print(1)'",
+        "runuser -u me -- ls -s stro",
+    ],
+)
+def test_other_shells_for_su_pass(command: str) -> None:
+    assert check_bash(command) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "/usr/bin/ss? host stro repl",
+        "/usr/bin/s[s]h host stro repl",
+        "s[s]h host stro repl",
+        "/usr/bin/s[u] - me -c 'stro repl'",
+        "/usr/sbin/runuse? -l me -c 'stro repl'",
+        "tmu? new -d 'stro repl'",
+        "scr* -dmS s stro repl",
+        "wat?h -n1 stro repl",
+        "/usr/bin/ss* host <<<'stro repl'",
+        "/usr/bin/s[su]* - me -c 'stro repl'",
+        "/usr/bin/s[su]* host stro repl",
+    ],
+)
+def test_a_start_carried_by_a_program_named_with_a_pattern_is_refused(command: str) -> None:
+    """シェルは、グロブで書いた名前を、当たるファイルの名前に替えてから動かす。"""
+    reason = check_bash(command)
+    assert reason is not None
+    assert "cannot be started from inside itself" in reason
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "/usr/bin/ss? host ls",
+        "./build-*.sh --fast",
+        "./scr*.sh host stro",
+        "ls s[s]h stro",
+        "[ -f ssh ] && echo stro",
+    ],
+)
+def test_other_programs_named_with_a_pattern_pass(command: str) -> None:
+    assert check_bash(command) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "screen -S s -X eval \"stuff 'stro repl\\n'\"",
+        "screen -S s -X eval 'title build' \"stuff 'stro repl\\n'\"",
+        'screen -S s -X eval \'eval "stuff \\"stro repl\\\\n\\""\'',
+        "screen -S s -X at '#' eval \"stuff 'stro repl\\n'\"",
+        "screen -S s -X bind k eval \"stuff 'stro repl\\n'\"",
+        "screen -S s -X eval 'exec stro repl'",
+        "screen -S s -X eval 'stuff \"$cmd\\n\"'",
+        "screen -dmS s -t title stro repl",
+        "screen -t title stro repl",
+    ],
+)
+def test_a_start_in_a_screen_command_given_to_screen_is_refused(command: str) -> None:
+    """screen の ``eval`` は、後ろの語の 1 つずつを screen のコマンドの行として読む。"""
+    assert check_bash(command) is not None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "screen -t stro -dmS s bash",
+        "screen -t satsuma bash",
+        "screen -dmS s -t stro make test",
+        "screen -S s -X eval 'hardstatus on' 'defscrollback 5000'",
+        "screen -dmS s bash -c 'pip install satsumaestro'",
+        "screen -S s -X stuff 'eval true; pip install satsumaestro\\n'",
+        "screen -S s -X evalx 'title satsuma'",
+        "screen -S s -X EVAL 'title satsuma'",
+        "screen -S s eval 'title satsuma'",
+    ],
+)
+def test_other_words_given_to_screen_pass(command: str) -> None:
+    """``-t`` の値は窓の題。コマンドの行として読むのは、``-X`` の ``eval`` の後ろの語だけ。"""
+    assert check_bash(command) is None

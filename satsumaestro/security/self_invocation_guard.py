@@ -114,8 +114,10 @@ class _Carrier(NamedTuple):
     skip_first: bool = False
     # Options after the first operand: GNU getopt reads them anywhere, OpenSSH up to the command
     after: Literal["stop", "anywhere", "again"] = "stop"
-    # Option letters whose value is a setting that may name a command to run (ssh -o)
+    # Option letters whose value is a setting that may name a command to run (ssh -o),
+    # or the program to start in place of the shell of the user (su -s)
     settings: str = ""
+    long_settings: frozenset[str] = frozenset()
     # Options that make the words after the options a command to run, as runuser -u does
     command_options: frozenset[str] = frozenset()
     # Option letters whose value, if any, is glued to them (GNU d:: and t::)
@@ -127,11 +129,21 @@ class _Carrier(NamedTuple):
 # util-linux su and runuser read the same options, and su refuses -u
 _SU_VALUES = frozenset({"--group", "--supp-group", "--shell", "--user", "--whitelist-environment"})
 _SU_SCRIPTS = frozenset({"--command", "--session-command"})
+_SU_SHELLS = frozenset({"--shell"})
 _CARRIERS = {
     "ssh": _Carrier(
         "BbcDEeFIiJLlmOoPpQRSWw", frozenset(), "", frozenset(), "shell", True, "again", "o"
     ),
-    "su": _Carrier("gGsuw", _SU_VALUES, "c", _SU_SCRIPTS, "login", after="anywhere"),
+    "su": _Carrier(
+        "gGsuw",
+        _SU_VALUES,
+        "c",
+        _SU_SCRIPTS,
+        "login",
+        after="anywhere",
+        settings="s",
+        long_settings=_SU_SHELLS,
+    ),
     "runuser": _Carrier(
         "gGsuw",
         _SU_VALUES,
@@ -139,6 +151,8 @@ _CARRIERS = {
         _SU_SCRIPTS,
         "login",
         after="anywhere",
+        settings="s",
+        long_settings=_SU_SHELLS,
         command_options=frozenset({"-u", "--user"}),
     ),
     "script": _Carrier(
@@ -162,7 +176,7 @@ _CARRIERS = {
         optional="t",
         bsd_values="tT",
     ),
-    "screen": _Carrier("ceEhpRrSsTx", frozenset(), "", frozenset(), "each"),
+    "screen": _Carrier("ceEhpRrSstTx", frozenset(), "", frozenset(), "each"),
     "tmux": _Carrier("LSfT", frozenset(), "c", frozenset(), "tmux"),
     "watch": _Carrier(
         "nq",
@@ -256,11 +270,24 @@ def _carried(
     name: str, args: list[str], inputs: list[str], stdin: tuple[str, ...]
 ) -> list[_Handed]:
     """環境を継がない先で動かす文と、その文が標準入力に受ける文の組（``inputs`` は自分の入力）。"""
-    carrier = _CARRIERS.get(name)
-    if carrier is None:
+    carriers = _carriers(name)
+    if not carriers:
         # A shell with no script of its own runs the input that the carrier above it was given
         return [(text, ()) for text in stdin] if stdin and reads_input(name, args) else []
     fed = (*inputs, *stdin)
+    found = [handed for carrier in carriers for handed in _carried_by(carrier, args, fed)]
+    return list(dict.fromkeys(found))
+
+
+def _carriers(name: str) -> list[_Carrier]:
+    """名前 ``name`` で動き得る運び手（グロブで書いた名前は、当たる運び手のすべて）。"""
+    if _expands(name):
+        return [carrier for known, carrier in _CARRIERS.items() if fnmatch.fnmatchcase(known, name)]
+    return [_CARRIERS[name]] if name in _CARRIERS else []
+
+
+def _carried_by(carrier: _Carrier, args: list[str], fed: tuple[str, ...]) -> list[_Handed]:
+    """運び手 ``carrier`` が引数 ``args`` で動かす文と、その文が標準入力に受ける文の組。"""
     # BSD getopt stops at the first operand, so a GNU carrier is read both ways
     found: list[_Handed] = []
     for anywhere in (False, True) if carrier.after == "anywhere" else (False,):
@@ -269,20 +296,23 @@ def _carried(
         if carrier.after == "again" and rest and "--" not in seen:
             more, set_later, later, _seen = _carrier_options(carrier, rest[1:])
             scripts, settings, rest = scripts + more, settings + set_later, [rest[0], *later]
+        shells, settings = (settings, []) if carrier.rest == "login" else ([], settings)
         remote = scripts + _ssh_scripts(settings, _SSH_REMOTE)
-        runs = _operand_scripts(carrier, remote, rest, seen)
+        runs = _operand_scripts(carrier, remote, rest, seen, shells)
         found += [(script, fed) for script in runs]
         found += [(script, ()) for script in _ssh_scripts(settings, _SSH_COMMANDS - _SSH_REMOTE)]
-        # With no command to run, the shell that the carrier starts runs its input as a script
-        if not runs or carrier.rest == "tmux":
+        # With no command to run, the shell that the carrier starts runs its input as a script,
+        # and a program that -s names in its place is taken to be a shell too
+        told = _operand_scripts(carrier, remote, rest, seen, []) if shells else runs
+        if not told or carrier.rest == "tmux":
             found += [(text, ()) for text in fed]
         if carrier.rest == "tmux":
             found += [(script, ()) for text in fed for script in _tmux_input(text)]
-    return list(dict.fromkeys(found))
+    return found
 
 
 def _operand_scripts(
-    carrier: _Carrier, scripts: list[str], rest: list[str], seen: set[str]
+    carrier: _Carrier, scripts: list[str], rest: list[str], seen: set[str], shells: list[str]
 ) -> list[str]:
     """オプションの値の文 ``scripts`` に、オプションの後ろの語 ``rest`` が動かす文を足す。"""
     if carrier.skip_first:
@@ -290,13 +320,21 @@ def _operand_scripts(
     if carrier.rest == "login" and not seen & carrier.command_options:
         if rest[:1] == ["-"]:
             rest = rest[1:]
-        # The shell of the user gets the words after the user, so su u -- -c CMD runs CMD
-        return [*scripts, shlex.join(["sh", *rest[1:]])] if rest[1:] else scripts
+        # The shell of the user gets the words after the user, so su u -- -c CMD runs CMD,
+        # and a program that -s names in its place gets -c and its command before them
+        given = [word for script in scripts for word in ("-c", script)]
+        named = [shlex.join([shell, *given, *rest[1:]]) for shell in shells]
+        return [*scripts, *([shlex.join(["sh", *rest[1:]])] if rest[1:] else []), *named]
     if carrier.rest == "tmux":
         scripts = scripts + _tmux_scripts(rest)
         rest = [word for _name, operands in _tmux_commands(rest) for word in operands]
     if not rest:
         return scripts
+    if carrier.rest == "each" and "-X" in seen and "eval" in rest:
+        # The eval command of screen reads each word after it as a line of screen commands
+        lines = rest[rest.index("eval") + 1 :]
+        listed = [words for line in lines for words in _word_lists(line)]
+        scripts = scripts + [shlex.join(["screen", "-X", *words]) for words in listed]
     if carrier.rest in ("each", "tmux"):
         scripts = scripts + rest
     if carrier.rest in ("shell", "tmux"):
@@ -336,6 +374,8 @@ def _carrier_options(
                 value, i = args[i], i + 1
             if option in carrier.long_scripts:
                 scripts.append(value)
+            elif option in carrier.long_settings:
+                settings.append(value)
         elif word.startswith("-") and len(word) > 1:
             for at, letter in enumerate(word[1:], 2):
                 seen.add(f"-{letter}")
@@ -419,7 +459,7 @@ def _tmux_input(text: str) -> list[str]:
 def _tmux_text(text: str) -> list[str]:
     """tmux のコマンド列として読んだ文の中の、書式の ``#(…)`` の文と、何かを動かすコマンド。"""
     scripts: list[str] = []
-    for inner in _tmux_list(text):
+    for inner in _word_lists(text):
         scripts += [script for word in inner for script in _tmux_formats(word)]
         if _tmux_names(inner[0], _TMUX_RUNNERS):
             # A ; inside a word is not the end of the command, so it goes on as \;
@@ -433,8 +473,8 @@ def _tmux_names(word: str, names: tuple[str, ...]) -> bool:
     return _expands(word) or any(name.startswith(word) for name in names)
 
 
-def _tmux_list(text: str) -> list[list[str]]:
-    """tmux のコマンド列として読んだ文の、コマンドごとの語（引用が閉じていなければ無し）。"""
+def _word_lists(text: str) -> list[list[str]]:
+    """tmux か screen のコマンド列として読んだ文の、コマンドごとの語（閉じない引用は無し）。"""
     tokens = command_words.tokenize(text)
     found: list[list[str]] = [[]]
     for token in tokens or []:
