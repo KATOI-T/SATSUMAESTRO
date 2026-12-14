@@ -50,7 +50,8 @@ SATSUMAESTRO. While that SATSUMAESTRO runs, a copy started under it through a pi
 `SATSUMA_AGENT_PID` other than to read its value, such as `unset SATSUMA_AGENT_PID`, are refused,
 and so is a start of SATSUMAESTRO in the commands given to `ssh`, `su`, `runuser`, `script`,
 `tmux`, `screen` and `watch`. Hooks, LSP servers and MCP servers do not get the name. A copy
-started after the environment is cleared, such as with `env -i` or `sudo`, is not stopped.
+started after the environment is cleared, such as with `env -i` or `sudo`, is not stopped, and
+a command that an ssh configuration file sets with `RemoteCommand` is not read.
 
 **After web or MCP content**: with `"permission": {"confirm_after_external": true}`, once
 `web_fetch`, `web_search` or an MCP tool has returned content in a turn, file writes, bash commands,

@@ -17,7 +17,7 @@
 
 **SATSUMAESTRO自身の設定**: `.satsuma.json`と`.env`への書き込みは、どの権限モードでも、`## Allow`にパスを名指ししていても、必ず確認になります。`a`では覚えられません（非対話では拒否）。これらのファイルに書くbashも同じです。
 
-**bashからのSATSUMAESTROの起動**: bashのツールからSATSUMAESTROをもう1つ起動すること（`satsumaestro`・`satsuma`・`stro`・`python -m satsumaestro`）は、どの権限モードでも断り、利用者も許可できません。bashのツールが動かすコマンドには、SATSUMAESTROのプロセスの番号を`SATSUMA_AGENT_PID`で渡します。そのSATSUMAESTROが動いている間に、パイプ・スクリプト・`make`・ほかのプログラムを通して起動されたSATSUMAESTROは、起動の時に終了コード2で止まります。値を読む形（`$SATSUMA_AGENT_PID`）のほかで`SATSUMA_AGENT_PID`の名前を書いたコマンド（`unset SATSUMA_AGENT_PID`など）と、`ssh`・`su`・`runuser`・`script`・`tmux`・`screen`・`watch`に渡したコマンドの中のSATSUMAESTROの起動も断ります。フック・LSPサーバ・MCPサーバにはこの名前を渡しません。`env -i`や`sudo`などで環境を消してから起動したSATSUMAESTROは止まりません。
+**bashからのSATSUMAESTROの起動**: bashのツールからSATSUMAESTROをもう1つ起動すること（`satsumaestro`・`satsuma`・`stro`・`python -m satsumaestro`）は、どの権限モードでも断り、利用者も許可できません。bashのツールが動かすコマンドには、SATSUMAESTROのプロセスの番号を`SATSUMA_AGENT_PID`で渡します。そのSATSUMAESTROが動いている間に、パイプ・スクリプト・`make`・ほかのプログラムを通して起動されたSATSUMAESTROは、起動の時に終了コード2で止まります。値を読む形（`$SATSUMA_AGENT_PID`）のほかで`SATSUMA_AGENT_PID`の名前を書いたコマンド（`unset SATSUMA_AGENT_PID`など）と、`ssh`・`su`・`runuser`・`script`・`tmux`・`screen`・`watch`に渡したコマンドの中のSATSUMAESTROの起動も断ります。フック・LSPサーバ・MCPサーバにはこの名前を渡しません。`env -i`や`sudo`などで環境を消してから起動したSATSUMAESTROは止まらず、sshの設定ファイルの`RemoteCommand`に書いたコマンドは読みません。
 
 **webやMCPの内容の後**: `"permission": {"confirm_after_external": true}`にすると、ターンの中で`web_fetch`・`web_search`・MCPのツールが内容を返した後は、そのターンの残りで、ファイルの書き込み・bash・MCPのツール・サブエージェント・さらなるwebへの問い合わせが確認になります。ルール・モード・前の`a`で許可していても確認です（非対話では拒否）。読むだけと確かめられるbashと、`tools.web_fetch.allowed_hosts`にあるホストへの`web_fetch`は、確認なしのままです。サブエージェントがそのターンに読んだ内容も数えます。サブエージェントは確認を出せないので、外の内容の後に動き出したサブエージェントでは、これらは拒否になります。次の発言で元に戻ります。既定はオフです。
 
