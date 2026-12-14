@@ -46,7 +46,8 @@ _MAX_CARRIED = 8
 # Options that take a value (directory, environment, name, session, target) in every tmux
 # command that runs a shell command
 _TMUX_VALUES = frozenset("censt")
-_REMOTE_COMMAND = re.compile(r"\s*remotecommand(?:\s*=\s*|\s+)(.*)", re.IGNORECASE | re.DOTALL)
+# OpenSSH skips every space and = between the keyword and the value
+_REMOTE_COMMAND = re.compile(r"\s*remotecommand[\s=]+(.*)", re.IGNORECASE | re.DOTALL)
 
 
 class _Carrier(NamedTuple):
@@ -174,9 +175,10 @@ def _carried(name: str, args: list[str]) -> list[str]:
     # BSD getopt stops at the first operand, so a GNU carrier is read both ways
     found: list[str] = []
     for anywhere in (False, True) if carrier.after == "anywhere" else (False,):
-        scripts, rest = _carrier_options(carrier, args, anywhere=anywhere)
-        if carrier.after == "again" and rest:
-            more, later = _carrier_options(carrier, rest[1:])
+        scripts, rest, ended = _carrier_options(carrier, args, anywhere=anywhere)
+        # OpenSSH reads no option after the destination once -- has ended them before it
+        if carrier.after == "again" and rest and not ended:
+            more, later, _ended = _carrier_options(carrier, rest[1:])
             scripts, rest = scripts + more, [rest[0], *later]
         found += _operand_scripts(carrier, scripts, rest)
     return list(dict.fromkeys(found))
@@ -198,8 +200,8 @@ def _operand_scripts(carrier: _Carrier, scripts: list[str], rest: list[str]) -> 
 
 def _carrier_options(
     carrier: _Carrier, args: list[str], *, anywhere: bool = False
-) -> tuple[list[str], list[str]]:
-    """運び手のオプションのうち文として動く値と、オプションの後ろの語。"""
+) -> tuple[list[str], list[str], bool]:
+    """運び手のオプションのうち文として動く値と、オプションの後ろの語と、``--`` で終えたか。"""
     scripts: list[str] = []
     rest: list[str] = []
     i = 0
@@ -208,7 +210,7 @@ def _carrier_options(
         i += 1
         if word == "--":
             rest += args[i:]
-            break
+            return scripts, rest, True
         if word.startswith("--"):
             option, eq, value = word.partition("=")
             takes = option in carrier.long_values or option in carrier.long_scripts
@@ -232,7 +234,7 @@ def _carrier_options(
         else:
             rest += args[i - 1 :]
             break
-    return scripts, rest
+    return scripts, rest, False
 
 
 def _tmux_operands(words: list[str]) -> list[str]:
@@ -256,9 +258,11 @@ def _tmux_operands(words: list[str]) -> list[str]:
 
 
 def _remote_command(setting: str) -> list[str]:
-    """ssh の ``-o`` の設定が向こうで動かす文（RemoteCommand）なら、その文。"""
+    """ssh の ``-o`` の設定が向こうで動かす文（RemoteCommand。none は文でない）なら、その文。"""
     found = _REMOTE_COMMAND.fullmatch(setting)
-    return [] if found is None else [found.group(1)]
+    if found is None or found.group(1).strip().lower() == "none":
+        return []
+    return [found.group(1)]
 
 
 def _self_invocation(name: str, args: list[str]) -> tuple[str, bool] | None:

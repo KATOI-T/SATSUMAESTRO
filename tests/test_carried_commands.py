@@ -38,6 +38,10 @@ from satsumaestro.security.self_invocation_guard import (
         "ssh -o 'RemoteCommand=stro repl' localhost",
         "ssh '-oremotecommand stro repl' localhost",
         "ssh localhost -o 'RemoteCommand stro repl'",
+        "ssh -o 'RemoteCommand==stro repl' localhost",
+        "ssh -o 'RemoteCommand = = stro repl' localhost",
+        "ssh -- localhost -p 'x;stro repl'",
+        "ssh -p 22 -- localhost -p 'x;stro repl'",
         "runuser me -c 'stro repl'",
         "script log.txt -c 'stro repl'",
         "script log.txt env -S 'stro repl'",
@@ -72,6 +76,8 @@ def test_a_start_carried_by_another_program_is_refused(command: str) -> None:
         "runuser me -c 'make test'",
         "script log.txt -c 'make test'",
         "ssh host echo -o 'RemoteCommand=stro repl'",
+        "ssh -- localhost -o 'RemoteCommand=stro repl'",
+        "ssh -- localhost -l stro ls",
         "tmux new-session -d -s satsumaestro 'make test'",
         "tmux attach -t satsumaestro",
         "tmux new -ds stro make test",
@@ -97,3 +103,9 @@ def test_values_of_options_are_not_read_as_commands() -> None:
 def test_carriers_nested_too_deeply_cannot_be_read() -> None:
     with pytest.raises(CommandTooComplex):
         check_bash("ssh h " * 9 + "ls")
+
+
+@pytest.mark.parametrize("value", ["none", "NONE", "' none '", "==none"])
+def test_remote_command_none_carries_nothing(value: str) -> None:
+    """入れ子の上限の段で、何も動かさない設定を文として読まない（runuser は引用を保つ）。"""
+    assert check_bash("runuser -u u -- " * 8 + f"ssh -o RemoteCommand={value} h") is None
