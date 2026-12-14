@@ -14,6 +14,7 @@ from satsumaestro.cli import app as cli
 from satsumaestro.config.models import RuntimeConfig
 from satsumaestro.orchestration.worker_supervisor import worker_environment
 from satsumaestro.osdep.process import process_alive
+from satsumaestro.security.command_words import CommandTooComplex
 from satsumaestro.security.jail import WorkspaceJail
 from satsumaestro.security.sandbox import (
     AGENT_PID_VAR,
@@ -267,3 +268,57 @@ def test_reading_the_mark_is_not_refused(command: str) -> None:
 def test_other_names_are_not_the_mark(command: str) -> None:
     """長い別の名前、別の変数を読む形（``$x_PID``）、空にならない展開を挟む形は、印の名前ではない。"""
     assert check_bash(command) is None
+
+
+_ROWS = ",".join(f'{{"agent":"a{n}","id":{n}}}' for n in range(12))
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git commit -m 'run the agent over {1..2000} cases'",
+        "cat > notes.txt <<'EOF'\nthe agent reads {1..2000}\nEOF",
+        "echo 'satsuma {1..2000}'",
+        "grep -rn 'agent{1..2000}' docs",
+        f"curl -s -d '[{_ROWS}]' http://localhost:8080/agents",
+        f"cat > agents.json <<'EOF'\n[{_ROWS}]\nEOF",
+        'python3 -c \'print("agent", "{1..2000}")\'',
+    ],
+)
+def test_text_in_a_word_is_not_refused_for_its_size(command: str) -> None:
+    """語の中の文は台本とは限らないので、展開が上限を超えても断らない。"""
+    assert check_bash(command) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "parallel 'unset SATSUMA_AGENT_{PID,X}; make; echo {1..2000}'",
+        "tee run.sh <<'EOF'\nunset SATSUMA_AGENT_{PID,X}\necho {1..2000}\nEOF",
+        "bash -c 'unset SATSUMA_AGENT_{PID,X}; echo {1..2000}'",
+        "parallel 'unset $'\\''SATSUMA_AGENT_\\x50ID'\\''; echo {1..2000}'",
+        "parallel 'echo {1..2000}; unset SATSUMA_AGENT_PID'",
+        "unset SATSUMA_AGENT_{PID,X}; echo {1..2000}",
+        "cat > list.txt <<'EOF'\nunset SATSUMA_AGENT_{PID,X}\n{1..2000}\nEOF",
+        "parallel 'unset\tSATSUMA_AGENT_{PID,X}\t{1..2000}'",
+    ],
+)
+def test_the_mark_is_found_beside_text_too_large_to_read(command: str) -> None:
+    """読み切れない文でも、空白で区切った部分ごとに印の名前を探す。"""
+    reason = check_bash(command)
+    assert reason is not None
+    assert AGENT_PID_VAR in reason
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo agent {1..2000}",
+        "sh -c 'echo agent {1..2000}'",
+        "ssh host 'echo agent {1..2000}'",
+    ],
+)
+def test_a_script_too_large_to_read_is_still_refused(command: str) -> None:
+    """シェルが動かす文は、展開が上限を超えれば読めない入力のまま。"""
+    with pytest.raises(CommandTooComplex):
+        check_bash(command)

@@ -261,14 +261,22 @@ def _names_marker(script: str, depth: int = 0) -> bool:
         return True
     if depth >= _MAX_CARRIED or not _may_hide_marker(script, plain):
         return False
+    try:
+        texts = _handed_texts(script)
+    except command_words.CommandTooComplex:
+        # A text may be no script at all, so its size alone is no reason to refuse: read each
+        # piece between spaces by itself, and leave a piece that is too large as it is
+        texts = script.split()
+    return any(text != script and _names_marker(text, depth + 1) for text in texts)
+
+
+def _handed_texts(script: str) -> list[str]:
+    """文の語と入力（どちらも、渡した先で文として読まれ得る）。"""
     tokens = command_words.tokenize(script, complete_lines=True)
     if tokens is None:
-        return False
-    return any(
-        text != script and _names_marker(text, depth + 1)
-        for found in command_words.commands(tokens)
-        for text in (*found.words, *found.inputs)
-    )
+        return []
+    found = command_words.commands(tokens)
+    return [text for command in found for text in (*command.words, *command.inputs)]
 
 
 def _without_expansions(plain: str) -> str:
