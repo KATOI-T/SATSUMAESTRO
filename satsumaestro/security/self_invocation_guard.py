@@ -43,6 +43,9 @@ _MARKER_NAME = re.compile(rf"(?<![$\w])(?<!\${{)(?<!\${{[!#]){AGENT_PID_VAR}(?!\
 _MARKER_PART = re.compile(r"satsuma|agent", re.IGNORECASE)
 _QUOTING = re.compile(r"[\"'\\]")
 _MAX_CARRIED = 8
+# Options that take a value (directory, environment, name, session, target) in every tmux
+# command that runs a shell command
+_TMUX_VALUES = frozenset("censt")
 _REMOTE_COMMAND = re.compile(r"\s*remotecommand(?:\s*=\s*|\s+)(.*)", re.IGNORECASE | re.DOTALL)
 
 
@@ -51,7 +54,7 @@ class _Carrier(NamedTuple):
     long_values: frozenset[str]
     scripts: str
     long_scripts: frozenset[str]
-    rest: Literal["shell", "argv", "each", "none"]
+    rest: Literal["shell", "argv", "each", "tmux", "none"]
     skip_first: bool = False
     # Options after the first operand: GNU getopt reads them anywhere, OpenSSH up to the command
     after: Literal["stop", "anywhere", "again"] = "stop"
@@ -88,8 +91,8 @@ _CARRIERS = {
         True,
         "anywhere",
     ),
-    "screen": _Carrier("ceEhpSsT", frozenset(), "", frozenset(), "each"),
-    "tmux": _Carrier("LSfT", frozenset(), "c", frozenset(), "each"),
+    "screen": _Carrier("ceEhpRrSsTx", frozenset(), "", frozenset(), "each"),
+    "tmux": _Carrier("LSfT", frozenset(), "c", frozenset(), "tmux"),
     "watch": _Carrier("nq", frozenset({"--interval", "--equexit"}), "", frozenset(), "shell"),
 }
 
@@ -176,9 +179,11 @@ def _operand_scripts(carrier: _Carrier, scripts: list[str], rest: list[str]) -> 
     """オプションの値の文 ``scripts`` に、オプションの後ろの語 ``rest`` が動かす文を足す。"""
     if carrier.skip_first:
         rest = rest[1:]
+    if carrier.rest == "tmux":
+        rest = _tmux_operands(rest)
     if not rest or carrier.rest == "none":
         return scripts
-    if carrier.rest == "each":
+    if carrier.rest in ("each", "tmux"):
         scripts = scripts + rest
     joined = " ".join(rest) if carrier.rest == "shell" else shlex.join(rest)
     return [*scripts, joined]
@@ -221,6 +226,26 @@ def _carrier_options(
             rest += args[i - 1 :]
             break
     return scripts, rest
+
+
+def _tmux_operands(words: list[str]) -> list[str]:
+    """tmux のコマンド列から、コマンドの名前とオプションを除いた語（動かす文とその引数）。"""
+    found: list[str] = []
+    state = "name"
+    for word in words:
+        if word == ";":
+            state = "name"
+        elif state in ("name", "value"):
+            state = "options"
+        elif state == "options" and word.startswith("-") and len(word) > 1:
+            letters = word[1:]
+            at = next((k for k, c in enumerate(letters) if c in _TMUX_VALUES), None)
+            if at == len(letters) - 1:
+                state = "value"
+        else:
+            state = "operands"
+            found.append(word)
+    return found
 
 
 def _remote_command(setting: str) -> list[str]:

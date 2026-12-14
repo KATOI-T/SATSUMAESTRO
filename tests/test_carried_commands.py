@@ -41,6 +41,10 @@ from satsumaestro.security.self_invocation_guard import (
         "runuser me -c 'stro repl'",
         "script log.txt -c 'stro repl'",
         "script log.txt env -S 'stro repl'",
+        "tmux new -s work -d stro repl",
+        "tmux new-session -d -- stro repl",
+        "tmux new -d -s a 'make' \\; new-window -n b 'stro repl'",
+        "screen -R work stro repl",
     ],
 )
 def test_a_start_carried_by_another_program_is_refused(command: str) -> None:
@@ -68,6 +72,13 @@ def test_a_start_carried_by_another_program_is_refused(command: str) -> None:
         "runuser me -c 'make test'",
         "script log.txt -c 'make test'",
         "ssh host echo -o 'RemoteCommand=stro repl'",
+        "tmux new-session -d -s satsumaestro 'make test'",
+        "tmux attach -t satsumaestro",
+        "tmux new -ds stro make test",
+        "tmux new -d -n stro -c ~/w 'make test'",
+        "tmux new -d 'make test' \\; attach -t satsumaestro",
+        "screen -r satsumaestro",
+        "screen -x satsumaestro",
     ],
 )
 def test_other_carried_commands_pass(command: str) -> None:
