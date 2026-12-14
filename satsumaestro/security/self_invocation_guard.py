@@ -64,41 +64,60 @@ class _Carrier(NamedTuple):
     settings: str = ""
     # Options that make the words after the options a command to run, as runuser -u does
     command_options: frozenset[str] = frozenset()
+    # Option letters whose value, if any, is glued to them (GNU d:: and t::)
+    optional: str = ""
+    # Option letters that take a value where a BSD program reads the options, when they differ
+    bsd_values: str | None = None
 
 
+# util-linux su and runuser read the same options, and su refuses -u
+_SU_VALUES = frozenset({"--group", "--supp-group", "--shell", "--user", "--whitelist-environment"})
+_SU_SCRIPTS = frozenset({"--command", "--session-command"})
 _CARRIERS = {
     "ssh": _Carrier(
         "BbcDEeFIiJLlmOoPpQRSWw", frozenset(), "", frozenset(), "shell", True, "again", "o"
     ),
-    "su": _Carrier(
-        "gGsw",
-        frozenset({"--group", "--supp-group", "--shell", "--whitelist-environment"}),
-        "c",
-        frozenset({"--command", "--session-command"}),
-        "login",
-        after="anywhere",
-    ),
+    "su": _Carrier("gGsuw", _SU_VALUES, "c", _SU_SCRIPTS, "login", after="anywhere"),
     "runuser": _Carrier(
-        "gGswu",
-        frozenset({"--group", "--supp-group", "--shell", "--whitelist-environment", "--user"}),
+        "gGsuw",
+        _SU_VALUES,
         "c",
-        frozenset({"--command", "--session-command"}),
+        _SU_SCRIPTS,
         "login",
         after="anywhere",
         command_options=frozenset({"-u", "--user"}),
     ),
     "script": _Carrier(
-        "BEFIOTot",
-        frozenset({"--echo", "--log-in", "--log-io", "--log-out", "--log-timing"}),
+        "BEIOTmo",
+        frozenset(
+            {
+                "--echo",
+                "--log-in",
+                "--log-io",
+                "--log-out",
+                "--log-timing",
+                "--logging-format",
+                "--output-limit",
+            }
+        ),
         "c",
         frozenset({"--command"}),
         "argv",
         True,
         "anywhere",
+        optional="t",
+        bsd_values="tT",
     ),
     "screen": _Carrier("ceEhpRrSsTx", frozenset(), "", frozenset(), "each"),
     "tmux": _Carrier("LSfT", frozenset(), "c", frozenset(), "tmux"),
-    "watch": _Carrier("nq", frozenset({"--interval", "--equexit"}), "", frozenset(), "shell"),
+    "watch": _Carrier(
+        "nq",
+        frozenset({"--interval", "--equexit"}),
+        "",
+        frozenset(),
+        "shell",
+        optional="d",
+    ),
 }
 
 
@@ -213,6 +232,10 @@ def _carrier_options(
     carrier: _Carrier, args: list[str], *, anywhere: bool = False
 ) -> tuple[list[str], list[str], set[str]]:
     """運び手のオプションの値で動く文・オプションの後ろの語・使ったオプション（``--`` も）。"""
+    # A GNU carrier read the BSD way uses the BSD letters, when they differ (script)
+    bsd = not anywhere and carrier.bsd_values is not None
+    values = (carrier.bsd_values or "") if bsd else carrier.values
+    optional = "" if bsd else carrier.optional
     scripts: list[str] = []
     rest: list[str] = []
     seen: set[str] = set()
@@ -226,6 +249,7 @@ def _carrier_options(
             break
         if word.startswith("--"):
             option, eq, value = word.partition("=")
+            option = _long_option(carrier, option)
             seen.add(option)
             takes = option in carrier.long_values or option in carrier.long_scripts
             if takes and not eq and i < len(args):
@@ -235,7 +259,9 @@ def _carrier_options(
         elif word.startswith("-") and len(word) > 1:
             for at, letter in enumerate(word[1:], 2):
                 seen.add(f"-{letter}")
-                if letter in carrier.values or letter in carrier.scripts:
+                if letter in optional:
+                    break
+                if letter in values or letter in carrier.scripts:
                     value = word[at:]
                     if not value and i < len(args):
                         value, i = args[i], i + 1
@@ -250,6 +276,16 @@ def _carrier_options(
             rest += args[i - 1 :]
             break
     return scripts, rest, seen
+
+
+def _long_option(carrier: _Carrier, option: str) -> str:
+    """値を取る長いオプションを、getopt_long と同じく縮めた形からも正式な名前で読む。"""
+    # A prefix that another option shares makes getopt_long stop the program instead
+    names = carrier.long_values | carrier.long_scripts
+    if option in names:
+        return option
+    found = [name for name in names if name.startswith(option)]
+    return found[0] if len(found) == 1 else option
 
 
 def _tmux_operands(words: list[str]) -> list[str]:
