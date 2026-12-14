@@ -100,11 +100,18 @@ _CARRIERS = {
 def nested_start(env: Mapping[str, str]) -> str | None:
     """bash から起こされ、起こした SATSUMAESTRO が生きていれば、止める理由を返す。"""
     value = env.get(AGENT_PID_VAR, "")
-    if not (value.isascii() and value.isdigit()) or not process_alive(int(value)):
+    if not (value.isascii() and value.isdigit()):
+        return None
+    # No process ID has more than ten digits, and int() refuses strings past 4,300 digits
+    digits = value.lstrip("0")
+    if len(digits) > 10:
+        return None
+    pid = int(digits or "0")
+    if not process_alive(pid):
         return None
     return (
         f"{PROHIBITED_SELF_INVOCATION_PREFIX} this command was started from the bash tool of "
-        f"SATSUMAESTRO (process {value}), so it cannot start another copy of it\n"
+        f"SATSUMAESTRO (process {pid}), so it cannot start another copy of it\n"
         f"{PROHIBITED_SELF_INVOCATION_GUIDANCE}"
     )
 

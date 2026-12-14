@@ -82,10 +82,16 @@ def test_nested_start_needs_a_live_pid() -> None:
     assert reason is not None
     assert reason.startswith(PROHIBITED_SELF_INVOCATION_PREFIX)
     assert f"process {os.getpid()}" in reason
-    huge = (str(2**31), "9" * 20)
-    for value in (str(_dead_pid()), "", "abc", "0", "-1", "１２", "²", f" {os.getpid()}", *huge):
+    odd = ("000", str(2**31), "9" * 20, "9" * 4301, "0" * 5000 + "1" * 11)
+    for value in (str(_dead_pid()), "", "abc", "0", "-1", "１２", "²", f" {os.getpid()}", *odd):
         assert nested_start({AGENT_PID_VAR: value}) is None, value
     assert nested_start({}) is None
+
+
+def test_nested_start_reads_leading_zeros() -> None:
+    reason = nested_start({AGENT_PID_VAR: "0" * 5000 + str(os.getpid())})
+    assert reason is not None
+    assert f"process {os.getpid()})" in reason
 
 
 def test_cli_stops_under_a_live_pid() -> None:
@@ -95,7 +101,9 @@ def test_cli_stops_under_a_live_pid() -> None:
     assert __version__ not in done.stdout
 
 
-@pytest.mark.parametrize("value", [None, "dead", "9" * 20])
+@pytest.mark.parametrize(
+    "value", [None, "dead", "9" * 20, "9" * 4301], ids=["unset", "dead", "20-digits", "4301-digits"]
+)
 def test_cli_starts_without_a_live_pid(value: str | None) -> None:
     done = _cli(str(_dead_pid()) if value == "dead" else value)
     assert done.returncode == 0, done.stderr
