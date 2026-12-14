@@ -45,13 +45,16 @@ The same holds for bash commands that write these files.
 **Starting SATSUMAESTRO from its bash**: the bash tool cannot start another copy of SATSUMAESTRO
 (`satsumaestro`, `satsuma`, `stro` or `python -m satsumaestro`), in every permission mode, and you
 cannot allow it. Commands that the bash tool runs get `SATSUMA_AGENT_PID`, the process number of
-SATSUMAESTRO. While that SATSUMAESTRO runs, a copy started under it through a pipe, a script,
-`make` or another program stops at start with exit code 2. Commands that write the name
+SATSUMAESTRO. While a process with that number runs, a copy started under it through a pipe, a
+script, `make` or another program stops at start with exit code 2. Commands that write the name
 `SATSUMA_AGENT_PID` other than to read its value, such as `unset SATSUMA_AGENT_PID`, are refused,
-and so is a start of SATSUMAESTRO in the commands given to `ssh`, `su`, `runuser`, `script`,
-`tmux`, `screen` and `watch`. Hooks, LSP servers and MCP servers do not get the name. A copy
-started after the environment is cleared, such as with `env -i` or `sudo`, is not stopped, and
-a command that an ssh configuration file sets with `RemoteCommand` is not read.
+and so is a start of SATSUMAESTRO in the commands and the here-documents given to `ssh`, `su`,
+`runuser`, `script`, `tmux`, `screen` and `watch`. Hooks, LSP servers and MCP servers do not get
+the name. A copy started after the environment is cleared, such as with `env -i` or `sudo`, is not
+stopped, and a command that `ssh`, `tmux` or `screen` takes from a file, such as `RemoteCommand`
+in an ssh configuration file, is not read. If SATSUMAESTRO stops this way in a terminal of your
+own, such as a tmux session that the bash tool started, start it from another terminal or run
+`unset SATSUMA_AGENT_PID` there first.
 
 **After web or MCP content**: with `"permission": {"confirm_after_external": true}`, once
 `web_fetch`, `web_search` or an MCP tool has returned content in a turn, file writes, bash commands,
