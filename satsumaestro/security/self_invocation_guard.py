@@ -11,7 +11,7 @@ from typing import Literal, NamedTuple
 
 from satsumaestro.osdep.process import process_alive
 from satsumaestro.security import command_words
-from satsumaestro.security.deletion_guard import _located_commands, command_name
+from satsumaestro.security.deletion_guard import _located_commands, command_name, reads_input
 from satsumaestro.security.sandbox import AGENT_PID_VAR
 
 PROHIBITED_SELF_INVOCATION_PREFIX = "self-invocation prohibited:"
@@ -92,12 +92,16 @@ _SSH_SPACE = " \t\r\n"
 # Settings whose value is a command: the first runs on the other machine, the rest on this
 # one, where they may start a carrier
 _SSH_COMMANDS = frozenset({"remotecommand", "proxycommand", "localcommand", "knownhostscommand"})
+# The one command setting whose command gets what ssh reads from its standard input
+_SSH_REMOTE = frozenset({"remotecommand"})
 # Settings whose text OpenSSH puts in place of a % token without checking it
 _SSH_UNCHECKED = frozenset({"hostname", "hostkeyalias"})
 _SSH_TOKEN = re.compile(r"%([%A-Za-z])")
 _SSH_PLAIN = re.compile(r"[A-Za-z0-9_.:%-]*")
 # Stands for the text of a token: a variable, so a command that it names cannot be told
 _SSH_FILLED = "${ssh}"
+# A script that is run somewhere else, and the texts that it gets on its standard input
+_Handed = tuple[str, tuple[str, ...]]
 
 
 class _Carrier(NamedTuple):
@@ -190,21 +194,29 @@ def nested_start(env: Mapping[str, str]) -> str | None:
     )
 
 
-def check_bash(command: str, depth: int = 0) -> str | None:
+def check_bash(command: str) -> str | None:
     """bash コマンドが自身の起動か、起動を止める印に触れるなら理由（1 行目の文言）を返す。"""
+    return _refusal(command, 0, (), set())
+
+
+def _refusal(command: str, depth: int, stdin: tuple[str, ...], read: set[_Handed]) -> str | None:
+    """標準入力に ``stdin`` を受ける文 ``command`` を断る理由（``read`` は読み終えた組）。"""
     if _names_marker(command):
         return (
             f"{PROHIBITED_SELF_INVOCATION_PREFIX} this command names {AGENT_PID_VAR}, which "
             "SATSUMAESTRO sets so that the commands it runs cannot start it again"
         )
     # 作業場所は名前の判定に使わないので、cd をたどる起点は何でもよい
-    for _privileged, name, args, _base in _located_commands(command, Path("/")):
+    for _privileged, name, args, _base, inputs in _located_commands(command, Path("/")):
         found = _self_invocation(name, args)
         if found is None:
-            for script in _carried(name, args):
+            for handed in _carried(name, args, inputs, stdin):
+                if handed in read:
+                    continue
                 if depth >= _MAX_CARRIED:
                     raise command_words.CommandTooComplex("commands are carried too deeply")
-                reason = check_bash(script, depth + 1)
+                read.add(handed)
+                reason = _refusal(handed[0], depth + 1, handed[1], read)
                 if reason is not None:
                     return reason
             continue
@@ -240,20 +252,32 @@ def _may_hide_marker(script: str, plain: str) -> bool:
     return "$'" in script or ("{" in plain and _MARKER_PART.search(plain) is not None)
 
 
-def _carried(name: str, args: list[str]) -> list[str]:
-    """環境を継がない先（別の利用者・別の機械・常駐するサーバ）で動かす文。"""
+def _carried(
+    name: str, args: list[str], inputs: list[str], stdin: tuple[str, ...]
+) -> list[_Handed]:
+    """環境を継がない先で動かす文と、その文が標準入力に受ける文の組（``inputs`` は自分の入力）。"""
     carrier = _CARRIERS.get(name)
     if carrier is None:
-        return []
+        # A shell with no script of its own runs the input that the carrier above it was given
+        return [(text, ()) for text in stdin] if stdin and reads_input(name, args) else []
+    fed = (*inputs, *stdin)
     # BSD getopt stops at the first operand, so a GNU carrier is read both ways
-    found: list[str] = []
+    found: list[_Handed] = []
     for anywhere in (False, True) if carrier.after == "anywhere" else (False,):
         scripts, settings, rest, seen = _carrier_options(carrier, args, anywhere=anywhere)
         # OpenSSH reads no option after the destination once -- has ended them before it
         if carrier.after == "again" and rest and "--" not in seen:
             more, set_later, later, _seen = _carrier_options(carrier, rest[1:])
             scripts, settings, rest = scripts + more, settings + set_later, [rest[0], *later]
-        found += _operand_scripts(carrier, scripts + _ssh_scripts(settings), rest, seen)
+        remote = scripts + _ssh_scripts(settings, _SSH_REMOTE)
+        runs = _operand_scripts(carrier, remote, rest, seen)
+        found += [(script, fed) for script in runs]
+        found += [(script, ()) for script in _ssh_scripts(settings, _SSH_COMMANDS - _SSH_REMOTE)]
+        # With no command to run, the shell that the carrier starts runs its input as a script
+        if not runs or carrier.rest == "tmux":
+            found += [(text, ()) for text in fed]
+        if carrier.rest == "tmux":
+            found += [(script, ()) for text in fed for script in _tmux_input(text)]
     return list(dict.fromkeys(found))
 
 
@@ -380,15 +404,27 @@ def _tmux_scripts(words: list[str]) -> list[str]:
     """tmux の語のうち、書式の ``#(…)`` の文と、コマンドを取るコマンドの引数の中のコマンド列。"""
     scripts = [script for word in words for script in _tmux_formats(word)]
     for name, operands in _tmux_commands(words):
-        if not _tmux_names(name, _TMUX_TAKERS):
-            continue
-        for operand in operands:
-            for inner in _tmux_list(operand):
-                scripts += [script for word in inner for script in _tmux_formats(word)]
-                if _tmux_names(inner[0], _TMUX_RUNNERS):
-                    # A ; inside a word is not the end of the command, so it goes on as \;
-                    kept = [w.removesuffix(";") + "\\;" * w.endswith(";") for w in inner]
-                    scripts.append(shlex.join(["tmux", *kept]))
+        if _tmux_names(name, _TMUX_TAKERS):
+            scripts += [script for operand in operands for script in _tmux_text(operand)]
+    return scripts
+
+
+def _tmux_input(text: str) -> list[str]:
+    """tmux が標準入力から読むコマンド列の中の、書式の文と、何かを動かすコマンド。"""
+    # Control mode reads a line at a time and source-file - reads the whole text
+    parts = dict.fromkeys([text, *text.split("\n")])
+    return [script for part in parts for script in _tmux_text(part)]
+
+
+def _tmux_text(text: str) -> list[str]:
+    """tmux のコマンド列として読んだ文の中の、書式の ``#(…)`` の文と、何かを動かすコマンド。"""
+    scripts: list[str] = []
+    for inner in _tmux_list(text):
+        scripts += [script for word in inner for script in _tmux_formats(word)]
+        if _tmux_names(inner[0], _TMUX_RUNNERS):
+            # A ; inside a word is not the end of the command, so it goes on as \;
+            kept = [w.removesuffix(";") + "\\;" * w.endswith(";") for w in inner]
+            scripts.append(shlex.join(["tmux", *kept]))
     return scripts
 
 
@@ -427,8 +463,8 @@ def _tmux_formats(word: str) -> list[str]:
     return found
 
 
-def _ssh_scripts(settings: list[str]) -> list[str]:
-    """ssh の ``-o`` の設定が動かす文（``%h`` などのトークンは中身の分からない変数として読む）。"""
+def _ssh_scripts(settings: list[str], wanted: frozenset[str]) -> list[str]:
+    """ssh の ``-o`` の ``wanted`` の設定が動かす文（トークンは中身の分からない変数として読む）。"""
     read = [_ssh_setting(setting) for setting in settings]
     # A ; or a quote in these two would split the command that a token puts them in
     loose = any(key in _SSH_UNCHECKED and not _SSH_PLAIN.fullmatch(rest) for key, rest in read)
@@ -436,7 +472,7 @@ def _ssh_scripts(settings: list[str]) -> list[str]:
     for key, rest in read:
         # OpenSSH skips every space and = before a command and keeps the quotes of the command
         value = rest.lstrip(_SSH_SPACE + "=")
-        if key not in _SSH_COMMANDS or not value or value.lower() == "none":
+        if key not in wanted or not value or value.lower() == "none":
             continue
         token = any(found[1] != "%" for found in _SSH_TOKEN.finditer(value))
         filled = _SSH_TOKEN.sub(lambda found: "%" if found[1] == "%" else _SSH_FILLED, value)

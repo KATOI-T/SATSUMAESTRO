@@ -181,7 +181,7 @@ def _find_writes_state(command: str, workspace: Path) -> Path | None:
         # 削除は削除の守りが同じ式で見る
         return not _runs_deleter(words) and not _read_only(shlex.join(words), workspace)
 
-    for _, name, args, base in _located_commands(command, workspace):
+    for _, name, args, base, _inputs in _located_commands(command, workspace):
         if name == "find":
             hit = _find_reaches_state(args, base, workspace, writes)
             if hit is not None:

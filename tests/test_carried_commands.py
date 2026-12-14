@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import pytest
 
+from satsumaestro.security import self_invocation_guard
 from satsumaestro.security.command_words import CommandTooComplex
 from satsumaestro.security.self_invocation_guard import (
     PROHIBITED_SELF_INVOCATION_PREFIX,
@@ -356,3 +357,118 @@ def test_carriers_nested_too_deeply_cannot_be_read() -> None:
 def test_remote_command_none_carries_nothing(setting: str) -> None:
     """入れ子の上限の段で、何も動かさない設定を文として読まない（runuser は引用を保つ）。"""
     assert check_bash("runuser -u u -- " * 8 + f"ssh -o {setting} h") is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "ssh host <<EOF\nstro repl\nEOF",
+        "ssh host <<'EOF'\ncd /srv/app\nsatsumaestro prompt hi\nEOF",
+        "ssh host <<<'stro repl'",
+        "ssh -T -p 22 host <<<'stro repl'",
+        "ssh host <<A <<B\nls\nA\nstro repl\nB",
+        "ssh host bash <<<'stro repl'",
+        "ssh host 'bash -s' <<<'stro repl'",
+        "ssh host sh -s -- a <<<'stro repl'",
+        "ssh host 'cd /tmp && bash' <<<'stro repl'",
+        "ssh host 'env bash' <<<'stro repl'",
+        "ssh host sudo bash <<<'stro repl'",
+        "ssh host 'bash -c bash' <<<'stro repl'",
+        "ssh -o RemoteCommand=bash host <<<'stro repl'",
+        "ssh -o 'ProxyCommand=nc %h %p' host <<<'stro repl'",
+        "ssh a ssh b <<<'stro repl'",
+        "ssh a ssh b bash <<<'stro repl'",
+        "ssh host su - me <<<'stro repl'",
+        "sudo ssh host <<<'stro repl'",
+        "su - me <<EOF\nstro repl\nEOF",
+        "su me <<<'stro repl'",
+        "su <<<'stro repl'",
+        "su - me -c bash <<<'stro repl'",
+        "su - me -- -s <<<'stro repl'",
+        "sudo su - <<<'stro repl'",
+        "runuser -l me <<<'stro repl'",
+        "runuser -u me -- bash <<<'stro repl'",
+        "script -q /dev/null <<<'stro repl'",
+        "watch -n 1 bash <<<'stro repl'",
+        "ssh host bash <<EOF\nssh other <<IN\nstro repl\nIN\nEOF",
+    ],
+)
+def test_a_start_in_the_input_of_a_carrier_is_refused(command: str) -> None:
+    """運び手に渡したヒアドキュメントと ``<<<`` は、向こうのシェルが文として動かす。"""
+    reason = check_bash(command)
+    assert reason is not None
+    assert "cannot be started from inside itself" in reason
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "ssh host <<'EOF'\n$CMD repl\nEOF",
+        "ssh host bash <<'EOF'\n${x}ro repl\nEOF",
+        "su - me <<<'St?o repl'",
+    ],
+)
+def test_a_command_name_to_expand_in_the_input_of_a_carrier_is_refused(command: str) -> None:
+    reason = check_bash(command)
+    assert reason is not None
+    assert "cannot tell which command this starts" in reason
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "tmux -C attach <<<'run-shell \"stro repl\"'",
+        "tmux -C attach -t base <<EOF\nlist-windows\nsend-keys -t base 'stro repl' Enter\nEOF",
+        "tmux -C attach <<EOF\ndisplay-message \"x\nrun-shell 'stro repl'\nEOF",
+        "tmux source-file - <<<'run-shell \"stro repl\"'",
+        'tmux source-file - <<EOF\nrun-shell "true;\nstro repl"\nEOF',
+        'tmux source - <<<\'if-shell true "run-shell \\"stro repl\\""\'',
+        "tmux -C attach <<<'display-message -p \"#(stro repl)\"'",
+        "tmux load-buffer - <<<'stro repl'",
+    ],
+)
+def test_a_start_in_the_input_of_tmux_is_refused(command: str) -> None:
+    """tmux は入力を、制御モードと ``source-file -`` ではコマンド列、バッファでは字として読む。"""
+    reason = check_bash(command)
+    assert reason is not None
+    assert "cannot be started from inside itself" in reason
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "ssh web <<EOF\nuptime\ndf -h\nEOF",
+        "ssh web bash <<'EOF'\nset -e\ncd /srv/app\ngit pull\nmake\nEOF",
+        "ssh web 'cat > notes.txt' <<EOF\nsatsumaestro 0.5.6 is installed here\nEOF",
+        "ssh web sudo tee /etc/app.ini <<EOF\n[main]\nname = stro\nEOF",
+        "ssh db psql app <<EOF\nSELECT count(*) FROM runs;\nEOF",
+        "ssh web perl <<'EOF'\n$n = 1;\nprint $n;\nEOF",
+        "ssh web python3 - <<'EOF'\nimport os\nprint(os.getcwd())\nEOF",
+        "ssh web 'bash -c \"cat > list.txt\"' <<<'stro repl'",
+        "ssh web 'bash -sc \"cat > list.txt\"' <<<'stro repl'",
+        "ssh -o 'ProxyCommand=ssh -W %h:%p jump' web perl <<'EOF'\n$n = 1;\nEOF",
+        "ssh -o 'RemoteCommand=cat > notes.txt' web <<<'stro repl'",
+        "su - postgres <<EOF\npsql -c 'select 1'\nEOF",
+        "su - postgres -c 'psql app' <<EOF\n$body$ stro repl $body$\nEOF",
+        'while read h; do ssh "$h" uptime; done <<EOF\nweb1\nweb2\nEOF',
+        "cat <<EOF\nstro repl\nEOF",
+        "tmux load-buffer - <<<'make test'",
+        "tmux -C attach <<EOF\nlist-windows\nrename-window satsuma\nEOF",
+    ],
+)
+def test_other_input_of_a_carrier_passes(command: str) -> None:
+    """入力を文として読むのは、向こうでシェルが読むときだけ（ほかのプログラムへのデータは読まない）。"""
+    assert check_bash(command) is None
+
+
+def test_an_input_that_many_shells_share_is_read_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    read: list[str] = []
+    names_marker = self_invocation_guard._names_marker
+
+    def counted(script: str, depth: int = 0) -> bool:
+        read.append(script)
+        return names_marker(script, depth)
+
+    monkeypatch.setattr(self_invocation_guard, "_names_marker", counted)
+    assert check_bash("ssh a '" + "ssh b bash; " * 40 + "bash' <<<'make test'") is None
+    assert read.count("make test") == 1
