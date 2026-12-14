@@ -55,12 +55,15 @@ class _Carrier(NamedTuple):
     long_values: frozenset[str]
     scripts: str
     long_scripts: frozenset[str]
-    rest: Literal["shell", "argv", "each", "tmux", "none"]
+    # login: an optional -, the user and then arguments for the login shell of the user (su)
+    rest: Literal["shell", "argv", "each", "tmux", "login"]
     skip_first: bool = False
     # Options after the first operand: GNU getopt reads them anywhere, OpenSSH up to the command
     after: Literal["stop", "anywhere", "again"] = "stop"
     # Option letters whose value is a setting that may name a remote command (ssh -o)
     settings: str = ""
+    # Options that make the words after the options a command to run, as runuser -u does
+    command_options: frozenset[str] = frozenset()
 
 
 _CARRIERS = {
@@ -72,7 +75,7 @@ _CARRIERS = {
         frozenset({"--group", "--supp-group", "--shell", "--whitelist-environment"}),
         "c",
         frozenset({"--command", "--session-command"}),
-        "none",
+        "login",
         after="anywhere",
     ),
     "runuser": _Carrier(
@@ -80,8 +83,9 @@ _CARRIERS = {
         frozenset({"--group", "--supp-group", "--shell", "--whitelist-environment", "--user"}),
         "c",
         frozenset({"--command", "--session-command"}),
-        "argv",
+        "login",
         after="anywhere",
+        command_options=frozenset({"-u", "--user"}),
     ),
     "script": _Carrier(
         "BEFIOTot",
@@ -175,22 +179,29 @@ def _carried(name: str, args: list[str]) -> list[str]:
     # BSD getopt stops at the first operand, so a GNU carrier is read both ways
     found: list[str] = []
     for anywhere in (False, True) if carrier.after == "anywhere" else (False,):
-        scripts, rest, ended = _carrier_options(carrier, args, anywhere=anywhere)
+        scripts, rest, seen = _carrier_options(carrier, args, anywhere=anywhere)
         # OpenSSH reads no option after the destination once -- has ended them before it
-        if carrier.after == "again" and rest and not ended:
-            more, later, _ended = _carrier_options(carrier, rest[1:])
+        if carrier.after == "again" and rest and "--" not in seen:
+            more, later, _seen = _carrier_options(carrier, rest[1:])
             scripts, rest = scripts + more, [rest[0], *later]
-        found += _operand_scripts(carrier, scripts, rest)
+        found += _operand_scripts(carrier, scripts, rest, seen)
     return list(dict.fromkeys(found))
 
 
-def _operand_scripts(carrier: _Carrier, scripts: list[str], rest: list[str]) -> list[str]:
+def _operand_scripts(
+    carrier: _Carrier, scripts: list[str], rest: list[str], seen: set[str]
+) -> list[str]:
     """オプションの値の文 ``scripts`` に、オプションの後ろの語 ``rest`` が動かす文を足す。"""
     if carrier.skip_first:
         rest = rest[1:]
+    if carrier.rest == "login" and not seen & carrier.command_options:
+        if rest[:1] == ["-"]:
+            rest = rest[1:]
+        # The shell of the user gets the words after the user, so su u -- -c CMD runs CMD
+        return [*scripts, shlex.join(["sh", *rest[1:]])] if rest[1:] else scripts
     if carrier.rest == "tmux":
         rest = _tmux_operands(rest)
-    if not rest or carrier.rest == "none":
+    if not rest:
         return scripts
     if carrier.rest in ("each", "tmux"):
         scripts = scripts + rest
@@ -200,19 +211,22 @@ def _operand_scripts(carrier: _Carrier, scripts: list[str], rest: list[str]) -> 
 
 def _carrier_options(
     carrier: _Carrier, args: list[str], *, anywhere: bool = False
-) -> tuple[list[str], list[str], bool]:
-    """運び手のオプションのうち文として動く値と、オプションの後ろの語と、``--`` で終えたか。"""
+) -> tuple[list[str], list[str], set[str]]:
+    """運び手のオプションの値で動く文・オプションの後ろの語・使ったオプション（``--`` も）。"""
     scripts: list[str] = []
     rest: list[str] = []
+    seen: set[str] = set()
     i = 0
     while i < len(args):
         word = args[i]
         i += 1
         if word == "--":
             rest += args[i:]
-            return scripts, rest, True
+            seen.add(word)
+            break
         if word.startswith("--"):
             option, eq, value = word.partition("=")
+            seen.add(option)
             takes = option in carrier.long_values or option in carrier.long_scripts
             if takes and not eq and i < len(args):
                 value, i = args[i], i + 1
@@ -220,6 +234,7 @@ def _carrier_options(
                 scripts.append(value)
         elif word.startswith("-") and len(word) > 1:
             for at, letter in enumerate(word[1:], 2):
+                seen.add(f"-{letter}")
                 if letter in carrier.values or letter in carrier.scripts:
                     value = word[at:]
                     if not value and i < len(args):
@@ -234,7 +249,7 @@ def _carrier_options(
         else:
             rest += args[i - 1 :]
             break
-    return scripts, rest, False
+    return scripts, rest, seen
 
 
 def _tmux_operands(words: list[str]) -> list[str]:
