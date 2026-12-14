@@ -184,6 +184,150 @@ def test_a_plain_name_or_no_token_brings_in_nothing(command: str) -> None:
     assert check_bash(command) is None
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "tmux if-shell true 'run-shell \"stro repl\"'",
+        "tmux run-shell -C 'run-shell \"stro repl\"'",
+        "tmux if-shell true 'new-session -d \"stro repl\"'",
+        "tmux i true 'run \"stro repl\"'",
+        'tmux if-shell true \'run-shell "true" ; run-shell "stro repl"\'',
+        'tmux if-shell true \'if-shell true "run-shell \\"stro repl\\""\'',
+        "tmux set-hook -g after-new-window 'run-shell \"stro repl\"'",
+        "tmux bind-key F5 'run-shell \"stro repl\"'",
+        "tmux confirm-before -y 'run-shell \"stro repl\"'",
+        "tmux kill-pane -t x\\; if true 'run \"stro repl\"'",
+        'tmux bind-key F5 \'send-keys "a;" "stro repl" Enter\'',
+        "tmux $CMD true 'run-shell \"stro repl\"'",
+        "tmux if-shell true 'kill-pane ; run-shell \"stro repl\"'",
+    ],
+)
+def test_a_start_in_a_tmux_command_given_to_tmux_is_refused(command: str) -> None:
+    """tmux のコマンドを引数に取るコマンド（if-shell など）の、引数の中のコマンド列も読む。"""
+    reason = check_bash(command)
+    assert reason is not None
+    assert "cannot be started from inside itself" in reason
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "bind-key",
+        "choose-buffer",
+        "choose-client",
+        "choose-tree",
+        "command-prompt",
+        "confirm-before",
+        "display-menu",
+        "display-panes",
+        "displayp",
+        "if-shell",
+        "menu",
+        "run-shell",
+        "set-hook",
+    ],
+)
+def test_every_tmux_command_that_takes_a_command_is_read(name: str) -> None:
+    assert check_bash(f"tmux {name} x 'run-shell \"stro repl\"'") is not None
+    assert check_bash(f"tmux {name} x 'kill-pane ; rename-window satsuma'") is None
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "detach-client",
+        "display-popup",
+        "new-session",
+        "new-window",
+        "neww",
+        "pipe-pane",
+        "pipep",
+        "popup",
+        "respawn-pane",
+        "respawn-window",
+        "respawnp",
+        "respawnw",
+        "send-keys",
+        "set-buffer",
+        "set-option",
+        "set-window-option",
+        "setb",
+        "setw",
+        "split-window",
+        "splitw",
+    ],
+)
+def test_every_tmux_command_that_runs_or_types_text_is_read_inside_a_command(name: str) -> None:
+    assert check_bash(f"tmux if-shell true '{name} x \"stro repl\"'") is not None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "tmux new -d python3 -m satsumaestro.cli",
+        "tmux send-keys 'python3 -m' satsumaestro.cli Enter",
+        "tmux new -d env 'A=1 2' python3 -m satsumaestro.cli",
+    ],
+)
+def test_words_given_to_tmux_are_read_together(command: str) -> None:
+    """tmux の引数は、空白でつないだ 1 行としても、1 語ずつのプログラムと引数としても読む。"""
+    reason = check_bash(command)
+    assert reason is not None
+    assert "cannot be started from inside itself" in reason
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "tmux display-message -p '#(stro repl)'",
+        "tmux set -g @x '#(stro repl)'",
+        "tmux list-sessions -F '#(stro repl)'",
+        "tmux if-shell -F '#{?x,#(stro repl),}' 'display ok'",
+        'tmux if-shell true \'display-message -p "#""(stro repl)"\'',
+        "tmux display-message -p '#(sh -c \"exec stro repl\")'",
+        "tmux display-message -p '#(stro #(date))'",
+        "tmux display-message -p '#(echo #(stro repl))'",
+        "tmux display-message -p '#(echo \"(x)\"; stro repl)'",
+    ],
+)
+def test_a_start_in_a_tmux_format_is_refused(command: str) -> None:
+    """tmux の書式の ``#(…)`` は、サーバがシェルのコマンドとして動かす。"""
+    reason = check_bash(command)
+    assert reason is not None
+    assert "cannot be started from inside itself" in reason
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "tmux if-shell 'test -n \"$TMUX\"' 'display-message ok'",
+        "tmux run-shell 'echo $HOME'",
+        "tmux run-shell 'cd ~/satsuma && make test'",
+        "tmux new -d 'pip install satsumaestro'",
+        "tmux send-keys 'set -- $ARGS' Enter",
+        "tmux new -d 'cd $DIR && make'",
+        "tmux send-keys 'cd /usr/local/bin/stro' Enter",
+        "tmux display-message -p '#{pane_id} #(date)'",
+        "tmux display-message -p '#(stro repl'",
+        "tmux display-message 'done :) ok'",
+        "tmux display-message -p '#(date) (stro repl)'",
+        "tmux display-message -p '#(echo \"(x\"; stro repl)'",
+        "tmux bind-key F5 'send-keys \"a;\" Enter'",
+        "tmux if-shell true 'rename-window satsuma'",
+        "tmux kill-pane -t stro\\; list-panes",
+    ],
+)
+def test_other_text_given_to_tmux_passes(command: str) -> None:
+    """コマンド列として読むのは、コマンドを取るコマンドの引数の、何かを動かすコマンドだけ。"""
+    assert check_bash(command) is None
+
+
+def test_too_many_tmux_formats_cannot_be_read() -> None:
+    assert check_bash("tmux display-message -p '" + "#(date) " * 16 + "'") is None
+    with pytest.raises(CommandTooComplex):
+        check_bash("tmux display-message -p '" + "#(date) " * 17 + "'")
+
+
 def test_values_of_options_are_not_read_as_commands() -> None:
     """``ssh -l stro`` のように、オプションの値に名前があっても起動ではない。"""
     assert check_bash("ssh -l stro host ls") is None

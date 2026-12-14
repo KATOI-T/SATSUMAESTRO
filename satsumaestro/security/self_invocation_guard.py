@@ -43,9 +43,50 @@ _MARKER_NAME = re.compile(rf"(?<![$\w])(?<!\${{)(?<!\${{[!#]){AGENT_PID_VAR}(?!\
 _MARKER_PART = re.compile(r"satsuma|agent", re.IGNORECASE)
 _QUOTING = re.compile(r"[\"'\\]")
 _MAX_CARRIED = 8
+_MAX_FORMATS = 16
 # Options that take a value (directory, environment, name, session, target) in every tmux
 # command that runs a shell command
 _TMUX_VALUES = frozenset("censt")
+# tmux commands with an argument that is a tmux command, and the aliases no name starts with
+_TMUX_TAKERS = (
+    "bind-key",
+    "choose-buffer",
+    "choose-client",
+    "choose-tree",
+    "command-prompt",
+    "confirm-before",
+    "display-menu",
+    "display-panes",
+    "if-shell",
+    "run-shell",
+    "set-hook",
+    "displayp",
+    "menu",
+)
+# Those, and the tmux commands given a shell command, keys to type, a paste or an option
+_TMUX_RUNNERS = (
+    *_TMUX_TAKERS,
+    "detach-client",
+    "display-popup",
+    "new-session",
+    "new-window",
+    "pipe-pane",
+    "respawn-pane",
+    "respawn-window",
+    "send-keys",
+    "set-buffer",
+    "set-option",
+    "set-window-option",
+    "split-window",
+    "neww",
+    "pipep",
+    "popup",
+    "respawnp",
+    "respawnw",
+    "setb",
+    "setw",
+    "splitw",
+)
 # The characters OpenSSH takes as space in a setting
 _SSH_SPACE = " \t\r\n"
 # Settings whose value is a command: the first runs on the other machine, the rest on this
@@ -228,13 +269,18 @@ def _operand_scripts(
         # The shell of the user gets the words after the user, so su u -- -c CMD runs CMD
         return [*scripts, shlex.join(["sh", *rest[1:]])] if rest[1:] else scripts
     if carrier.rest == "tmux":
-        rest = _tmux_operands(rest)
+        scripts = scripts + _tmux_scripts(rest)
+        rest = [word for _name, operands in _tmux_commands(rest) for word in operands]
     if not rest:
         return scripts
     if carrier.rest in ("each", "tmux"):
         scripts = scripts + rest
-    joined = " ".join(rest) if carrier.rest == "shell" else shlex.join(rest)
-    return [*scripts, joined]
+    if carrier.rest in ("shell", "tmux"):
+        scripts = [*scripts, " ".join(rest)]
+    # A first word with a space is a line for a shell and not the name of a program to start
+    if carrier.rest == "shell" or (carrier.rest == "tmux" and any(map(str.isspace, rest[0]))):
+        return scripts
+    return [*scripts, shlex.join(rest)]
 
 
 def _carrier_options(
@@ -298,14 +344,24 @@ def _long_option(carrier: _Carrier, option: str) -> str:
     return found[0] if len(found) == 1 else option
 
 
-def _tmux_operands(words: list[str]) -> list[str]:
-    """tmux のコマンド列から、コマンドの名前とオプションを除いた語（動かす文とその引数）。"""
-    found: list[str] = []
+def _tmux_commands(words: list[str]) -> list[tuple[str, list[str]]]:
+    """tmux のコマンド列の、コマンドごとの名前と、オプションを除いた語（動かす文とその引数）。"""
+    found: list[tuple[str, list[str]]] = []
     state = "name"
     for word in words:
-        if word == ";":
+        # tmux ends a command at a word that ends in ; and takes \; at the end as a plain ;
+        ends = word.endswith(";") and not word.endswith("\\;")
+        if ends:
+            word = word[:-1]
+        elif word.endswith("\\;"):
+            word = word[:-2] + ";"
+        if ends and not word:
             state = "name"
-        elif state in ("name", "value"):
+            continue
+        if state == "name":
+            found.append((word, []))
+            state = "options"
+        elif state == "value":
             state = "options"
         elif state == "options" and word.startswith("-") and len(word) > 1:
             letters = word[1:]
@@ -314,7 +370,60 @@ def _tmux_operands(words: list[str]) -> list[str]:
                 state = "value"
         else:
             state = "operands"
-            found.append(word)
+            found[-1][1].append(word)
+        if ends:
+            state = "name"
+    return found
+
+
+def _tmux_scripts(words: list[str]) -> list[str]:
+    """tmux の語のうち、書式の ``#(…)`` の文と、コマンドを取るコマンドの引数の中のコマンド列。"""
+    scripts = [script for word in words for script in _tmux_formats(word)]
+    for name, operands in _tmux_commands(words):
+        if not _tmux_names(name, _TMUX_TAKERS):
+            continue
+        for operand in operands:
+            for inner in _tmux_list(operand):
+                scripts += [script for word in inner for script in _tmux_formats(word)]
+                if _tmux_names(inner[0], _TMUX_RUNNERS):
+                    # A ; inside a word is not the end of the command, so it goes on as \;
+                    kept = [w.removesuffix(";") + "\\;" * w.endswith(";") for w in inner]
+                    scripts.append(shlex.join(["tmux", *kept]))
+    return scripts
+
+
+def _tmux_names(word: str, names: tuple[str, ...]) -> bool:
+    """tmux が ``word`` を ``names`` のコマンドとして読み得るか（名前は頭の何字かでも通る）。"""
+    return _expands(word) or any(name.startswith(word) for name in names)
+
+
+def _tmux_list(text: str) -> list[list[str]]:
+    """tmux のコマンド列として読んだ文の、コマンドごとの語（引用が閉じていなければ無し）。"""
+    tokens = command_words.tokenize(text)
+    found: list[list[str]] = [[]]
+    for token in tokens or []:
+        if token.kind == "word":
+            found[-1].append(token.text)
+        elif token.kind == "op":
+            found.append([])
+    return [words for words in found if words]
+
+
+def _tmux_formats(word: str) -> list[str]:
+    """tmux の書式の ``#(…)`` の中の、サーバがシェルで動かす文（かっこが対で閉じるものだけ）。"""
+    found: list[str] = []
+    opened: list[int] = []
+    for at, char in enumerate(word):
+        if char == "(":
+            # tmux counts every ( up to the ) that closes the format; -1 is a ( of another kind
+            opened.append(at + 1 if word[at - 1 : at] == "#" else -1)
+        elif char == ")" and opened:
+            start = opened.pop()
+            if start < 0:
+                continue
+            if len(found) == _MAX_FORMATS:
+                raise command_words.CommandTooComplex("too many tmux formats run a command")
+            found.append(word[start:at])
     return found
 
 
