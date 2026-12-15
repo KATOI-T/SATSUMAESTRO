@@ -26,6 +26,8 @@ _DEFAULT_PATHEXT = ".COM;.EXE;.BAT;.CMD"
 # .BAT・.CMD は CreateProcess が cmd.exe 経由で動かし、引数の引用が安全でない
 _DIRECT_EXTS = (".com", ".exe")
 _TASKKILL_TIMEOUT_S = 10.0
+# The largest process ID a pid_t holds. os.kill raises above it and Windows cuts the value down
+_PID_MAX = 2**31 - 1
 # 子 → その子を入れた Job。pid は子が終わると使い回されるので、子の Process の物で引く
 _jobs: weakref.WeakKeyDictionary[asyncio.subprocess.Process, Job] = weakref.WeakKeyDictionary()
 
@@ -74,6 +76,21 @@ def tree_running(proc: asyncio.subprocess.Process, host: Host | None = None) -> 
         return False
     job = _jobs.get(proc)
     return job is not None and bool(_win().running(job))
+
+
+def process_alive(pid: int, host: Host | None = None) -> bool:
+    """番号 ``pid`` のプロセスが生きているか（Windows では os.kill を使わない）。"""
+    if not 0 < pid <= _PID_MAX:
+        return False
+    if (host or current_host()).is_windows:
+        return bool(_win().alive(pid))
+    try:
+        os.kill(pid, 0)
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
 
 
 def _win() -> Any:
