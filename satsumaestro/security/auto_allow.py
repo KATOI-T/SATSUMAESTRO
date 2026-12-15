@@ -277,6 +277,11 @@ def _jq_rule(args: list[str], cwd: Path) -> str | None:
     return None
 
 
+def _arch_rule(args: list[str], cwd: Path) -> str | None:
+    """macOS の arch は引数に書いたコマンドを動かすので、引数の無い形だけを通す。"""
+    return "arguments can name a command for it to run" if args else None
+
+
 _RG_VALUE_OPTS = frozenset(
     {
         "-e",
@@ -353,6 +358,7 @@ _RULES: dict[str, CommandRule] = {
                 "-fprintf",
                 "-fprint0",
                 "-fls",
+                "-files0-from",
             }
         )
     ),
@@ -373,17 +379,28 @@ _RULES: dict[str, CommandRule] = {
         forbidden_short=frozenset({"L", "u", "."}),
         extra=_rg_rule,
     ),
+    # Options that read the names of the files to open from a file are refused:
+    # those names are never checked against the workspace and the secret patterns
     "sort": CommandRule(
-        forbidden_prefixes=("--output", "--temporary-directory", "--compress-program"),
+        forbidden_prefixes=(
+            "--output",
+            "--temporary-directory",
+            "--compress-program",
+            "--files0-from",
+        ),
         forbidden_short=frozenset({"o", "T"}),
     ),
+    "wc": CommandRule(forbidden_prefixes=("--files0-from",)),
+    "du": CommandRule(forbidden_prefixes=("--files0-from",)),
     "uniq": CommandRule(value_opts=frozenset({"-f", "-s", "-w"}), max_positionals=1),
     "xxd": CommandRule(
         value_opts=frozenset({"-c", "-l", "-s", "-g", "-o", "-cols", "-len", "-seek"}),
         max_positionals=1,
     ),
     "tree": CommandRule(forbidden_short=frozenset({"o"})),
-    "file": CommandRule(forbidden_prefixes=("--compile",), forbidden_short=frozenset({"C"})),
+    "file": CommandRule(
+        forbidden_prefixes=("--compile", "--files-from"), forbidden_short=frozenset({"C", "f"})
+    ),
     "date": CommandRule(
         forbidden_prefixes=("--set", "--file"),
         forbidden_short=frozenset({"s", "f"}),
@@ -393,9 +410,17 @@ _RULES: dict[str, CommandRule] = {
         forbidden_prefixes=("--file",), forbidden_short=frozenset({"F"}), max_positionals=0
     ),
     "jq": CommandRule(extra=_jq_rule),
+    "arch": CommandRule(extra=_arch_rule),
 }
 _RULES["egrep"] = _RULES["grep"]
 _RULES["fgrep"] = _RULES["grep"]
+# A check file names the files to read, as --files0-from does
+_RULES.update(
+    dict.fromkeys(
+        ("md5sum", "sha1sum", "sha256sum", "shasum"),
+        CommandRule(forbidden_prefixes=("--check",), forbidden_short=frozenset({"c"})),
+    )
+)
 
 _GIT_UNCONDITIONAL = frozenset(
     {

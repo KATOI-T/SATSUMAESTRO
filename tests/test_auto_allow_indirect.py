@@ -1,0 +1,158 @@
+"""自動許可: 別のコマンドを動かす語と、開くファイルの名前をファイルから読むオプション。"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from satsumaestro.config.models import HookConfig, RuntimeConfig
+from satsumaestro.engine.events import MessageStop, ToolUse
+from satsumaestro.engine.runtime import ConversationRuntime
+from satsumaestro.hooks.runner import HookRunner
+from satsumaestro.prompt.builder import SystemPromptBuilder
+from satsumaestro.security import state_write_guard
+from satsumaestro.security.auto_allow import (
+    _DEFAULT_SECRET_PATTERNS,
+    SecretMatcher,
+    evaluate_auto_allow,
+)
+from satsumaestro.security.enforcer import PermissionMode
+from satsumaestro.security.jail import WorkspaceJail
+from satsumaestro.security.policy import PermissionOutcome, default_policy
+from satsumaestro.session.models import ToolResultBlock
+from satsumaestro.session.store import JSONLSessionStore, new_session
+from satsumaestro.tools import default_registry
+from satsumaestro.util.errors import MaxIterationsError
+from tests.fixtures.mock_provider import MockProvider
+
+
+@pytest.fixture
+def ws(tmp_path: Path) -> Path:
+    root = tmp_path / "ws"
+    (root / "sub").mkdir(parents=True)
+    (root / "f").write_text("b\na\n", encoding="utf-8")
+    (root / ".env").write_text("KEY=1\n", encoding="utf-8")
+    (root / "list0").write_bytes(b".env\0")
+    (root / "sums").write_text("0  .env\n", encoding="utf-8")
+    return root
+
+
+def _verdict(command: str, ws: Path) -> str:
+    matcher = SecretMatcher(_DEFAULT_SECRET_PATTERNS)
+    return evaluate_auto_allow(command, jail=WorkspaceJail(ws), secrets=matcher).kind
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "arch -arm64 touch x",
+        "arch -x86_64 rm -rf sub",
+        "arch -arch arm64 sh -c 'touch x'",
+        "arch -c ls",
+        "arch -e A=1 ls",
+        "arch -arm64 cat .env",
+        "arch -h",
+        "ls && arch -arm64 touch x",
+    ],
+)
+def test_arch_with_arguments_is_not_read_only(ws: Path, command: str) -> None:
+    assert _verdict(command, ws) == "reject"
+
+
+def test_arch_alone_is_still_read_only(ws: Path) -> None:
+    assert _verdict("arch", ws) == "allow"
+    assert _verdict("uname -m && arch", ws) == "allow"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "sort --files0-from=list0",
+        "sort --files0-from list0",
+        "sort --files0 list0",
+        "sort -r --files0-from=list0",
+        "wc --files0-from=list0",
+        "du --files0-from=list0",
+        "find -files0-from list0",
+        "find . -files0-from list0 -name x",
+        "file -f list0",
+        "file -bf list0",
+        "file --files-from list0",
+        "file --files-from=list0",
+        "shasum -c sums",
+        "shasum -a 256 --check sums",
+        "sha256sum --check=sums",
+        "sha1sum -c sums",
+        "md5sum -c sums",
+    ],
+)
+def test_names_read_from_a_file_are_not_read_only(ws: Path, command: str) -> None:
+    assert _verdict(command, ws) == "reject"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "sort f",
+        "sort -t, -k2 f",
+        "sort --field-separator=, f",
+        "wc -l f",
+        "du -sh sub",
+        "find . -name f",
+        "file f",
+        "file -b f",
+        "shasum -a 256 f",
+        "sha256sum f",
+        "md5sum f",
+    ],
+)
+def test_the_usual_forms_stay_read_only(ws: Path, command: str) -> None:
+    assert _verdict(command, ws) == "allow"
+
+
+def test_the_state_guard_reads_arch_with_arguments_as_a_possible_write(ws: Path) -> None:
+    assert state_write_guard.check_bash("arch -arm64 cp f .satsuma/policy.md", ws) is not None
+    assert state_write_guard.check_bash("arch && cat .satsuma/policy.md", ws) is None
+
+
+class _Capture:
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    def decide(
+        self, call: ToolUse, required: PermissionMode, warning: str | None = None
+    ) -> PermissionOutcome:
+        self.calls.append(str(call.input.get("command")))
+        return PermissionOutcome(decision="deny", reason="captured")
+
+
+@pytest.mark.parametrize("mode", [PermissionMode.READ_ONLY, PermissionMode.WORKSPACE_WRITE])
+@pytest.mark.parametrize(
+    ("command", "made"),
+    [("arch -arm64 touch made.txt", "made.txt"), ("sort --files0-from=list0", "")],
+)
+async def test_the_runtime_asks_before_running(
+    ws: Path, mode: PermissionMode, command: str, made: str
+) -> None:
+    provider = MockProvider(
+        [ToolUse(id="b1", name="bash", input={"command": command}), MessageStop()]
+    )
+    rt = ConversationRuntime(
+        session=new_session(ws, "mock-model"),
+        provider=provider,  # type: ignore[arg-type]
+        tools=default_registry(),
+        policy=default_policy(mode),
+        prompt_builder=SystemPromptBuilder(),
+        store=JSONLSessionStore(),
+        hooks=HookRunner(HookConfig(), ws),
+        config=RuntimeConfig(max_iterations=1),
+    )
+    prompter = _Capture()
+    with pytest.raises(MaxIterationsError):
+        await rt.run_turn("go", prompter=prompter)  # type: ignore[arg-type]
+    block = rt.session.messages[2].blocks[0]
+    assert isinstance(block, ToolResultBlock)
+    assert prompter.calls == [command]
+    assert "KEY=1" not in block.output
+    assert not made or not (ws / made).exists()
