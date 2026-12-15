@@ -44,11 +44,36 @@ def test_the_deletion_guard_still_passes_what_it_passed(ws: Path, command: str) 
     assert deletion_guard.check_bash(command, ws) is None
 
 
+def test_arch_reads_an_option_with_two_dashes_as_one_with_one() -> None:
+    words = ["-arm64", "--d", "rm", "--arch", "arm64", "--e", "A=1", "-d=x", "--c", "ls", "-d", "y"]
+    assert deletion_guard.arch_command_start(words) == 9
+    assert deletion_guard.arch_command_start(["--", "ls"]) == 0
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "arch --d ls rm -rf ..",
+        "arch --arch arm64 rm -rf ..",
+        "arch -arm64 --e A=1 --d ls rm -rf ..",
+        "arch --d=ls rm -rf ..",
+    ],
+)
+def test_the_deletion_guard_skips_the_value_of_a_two_dash_option(ws: Path, command: str) -> None:
+    assert deletion_guard.check_bash(command, ws) is not None
+
+
+@pytest.mark.parametrize("command", ["arch --d rm ls", "arch --arch rm ls"])
+def test_the_value_of_a_two_dash_option_is_not_the_command(ws: Path, command: str) -> None:
+    assert deletion_guard.check_bash(command, ws) is None
+
+
 @pytest.mark.parametrize(
     "command",
     [
         "arch -arm64 sh -c 'cp f .satsuma/policy.md'",
         "arch -arch arm64 sh -c 'rm -r .satsuma'",
+        "arch --d ls sh -c 'cp f .satsuma/policy.md'",
     ],
 )
 def test_the_state_guard_reads_the_command_arch_runs(ws: Path, command: str) -> None:
@@ -62,13 +87,15 @@ def test_the_state_guard_reads_the_command_arch_runs(ws: Path, command: str) -> 
         "arch -c stro",
         "arch -arch arm64 python3 -m satsumaestro repl",
         "arch -e A=1 -d B satsuma prompt hi",
+        "arch --d ls stro repl",
+        "arch --arch arm64 satsumaestro repl",
     ],
 )
 def test_the_self_invocation_guard_reads_the_command_arch_runs(command: str) -> None:
     assert self_invocation_guard.check_bash(command) is not None
 
 
-@pytest.mark.parametrize("command", ["arch", "arch -arm64 python3 -V"])
+@pytest.mark.parametrize("command", ["arch", "arch -arm64 python3 -V", "arch --d stro ls"])
 def test_the_self_invocation_guard_passes_other_commands(command: str) -> None:
     assert self_invocation_guard.check_bash(command) is None
 

@@ -85,7 +85,8 @@ _WRAPPER_OPTIONS: dict[str, tuple[str, frozenset[str]]] = {
         ),
     ),
 }
-# The options of the macOS arch are whole words, and only these take the next word as a value
+# The options of the macOS arch are whole words, a second leading dash is ignored,
+# and only these take the next word as a value
 _ARCH_VALUE_OPTIONS = frozenset({"-arch", "-d", "-e"})
 # 文を読んで動かすシェルと、値を次の語で取るオプション
 _SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "mksh", "ash", "yash", "fish"})
@@ -909,6 +910,14 @@ def command_name(word: str) -> str:
     return program_name(word[cut:].casefold())
 
 
+def arch_command_start(words: list[str], i: int = 0) -> int:
+    """arch のオプション（``--d`` は ``-d``）を ``i`` から飛ばした、動かすコマンドの位置。"""
+    while i < len(words) and words[i].startswith("-") and words[i] not in ("-", "--"):
+        option = words[i][1:] if words[i].startswith("--") else words[i]
+        i += 2 if option in _ARCH_VALUE_OPTIONS else 1
+    return i
+
+
 def _skip_wrapper(name: str, words: list[str], i: int, moves: list[str]) -> tuple[list[str], int]:
     """包み ``name`` のオプション（timeout は時間も）を飛ばした語の並びと、中のコマンドの位置。"""
     # この OS でだけの包み（winpty）のオプションは値を取らない
@@ -919,7 +928,7 @@ def _skip_wrapper(name: str, words: list[str], i: int, moves: list[str]) -> tupl
             i += 1
             break
         if name == "arch":
-            i += 2 if word in _ARCH_VALUE_OPTIONS else 1
+            i = arch_command_start(words, i)
             continue
         if name == "command" and not word.startswith("--") and {"v", "V"} & set(word[1:]):
             # command -v と -V は名前を調べるだけで、何も動かさない
