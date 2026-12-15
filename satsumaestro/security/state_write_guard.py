@@ -360,7 +360,7 @@ def _read_only(command: str, workspace: Path) -> bool:
         return False
     # The auto-allow split reads a newline as a space, so each line is judged on its own.
     # A command with a newline that is not a separator (in quotes, a here-document) is not read-only
-    ends = [p for p, t in zip([None, *tokens], tokens, strict=False) if t == _NEWLINE]
+    ends = _before_newlines(tokens)
     if len(ends) != command.count("\n"):
         return False
     pieces = command.split("\n")
@@ -372,6 +372,18 @@ def _read_only(command: str, workspace: Path) -> bool:
             lines.append(piece)
     lines = [line for line in lines if line.strip()]
     return bool(lines) and all(_line_read_only(line, workspace) for line in lines)
+
+
+def _before_newlines(tokens: list[command_words.Token]) -> list[command_words.Token | None]:
+    """区切りの改行ごとに、その前の語。空行と、行の分け方が空白と読む CR だけの語は飛ばす。"""
+    ends: list[command_words.Token | None] = []
+    last = None
+    for tok in tokens:
+        if tok == _NEWLINE:
+            ends.append(last)
+        elif tok.kind != "word" or set(tok.text) != {"\r"}:
+            last = tok
+    return ends
 
 
 def _line_read_only(line: str, workspace: Path) -> bool:

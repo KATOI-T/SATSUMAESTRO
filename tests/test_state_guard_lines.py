@@ -32,6 +32,12 @@ def ws(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         "cat x\ntouch .satsuma/policy.md",
         "cat x\n\ntouch .satsuma/policy.md\n",
         "ls &&\ncp a .satsuma/policy.md",
+        "ls &&\n\ncp a .satsuma/policy.md",
+        "ls ||\n \t\n\ntouch .satsuma/policy.md",
+        "ls |\n\ntee .satsuma/policy.md",
+        "ls &&\r\ncp a .satsuma/policy.md",
+        "ls && cat x\ncp a .satsuma/policy.md",
+        "ls | wc -l \r\ncp a .satsuma/policy.md",
         "echo 'a\nb'\ncp a .satsuma/policy.md",
     ],
 )
@@ -48,6 +54,12 @@ def test_a_write_on_a_later_line_is_refused(ws: Path, command: str) -> None:
         "ls &&\ncat .satsuma/policy.md",
         "ls .satsuma |\nwc -l",
         "\ncat .satsuma/policy.md",
+        "ls &&\n\ncat .satsuma/policy.md",
+        "ls ||\n\n\ncat .satsuma/policy.md",
+        "ls &&\n \t\ncat .satsuma/policy.md",
+        "cat .satsuma/policy.md |\n\nhead -3 |\n\nwc -l",
+        "ls &&\r\ncat .satsuma/policy.md",
+        "ls &&\r\n\r\ncat .satsuma/policy.md",
     ],
 )
 def test_reads_on_several_lines_are_left_alone(ws: Path, command: str) -> None:
@@ -57,6 +69,12 @@ def test_reads_on_several_lines_are_left_alone(ws: Path, command: str) -> None:
 def test_a_settings_file_write_on_a_later_line_is_found(ws: Path) -> None:
     assert config_file_bash("echo hi\ncp a .env", ws) == ws / ".env"
     assert config_file_bash("cat .env\nls", ws) is None
+
+
+def test_a_blank_line_after_an_operator_does_not_end_the_command(ws: Path) -> None:
+    assert config_file_bash("ls &&\n\ncat .env", ws) is None
+    assert config_file_bash("cat .env |\n\nwc -l", ws) is None
+    assert config_file_bash("ls &&\n\ncp a .env", ws) == ws / ".env"
 
 
 async def test_a_later_line_is_refused_before_the_card_in_full_access(tmp_path: Path) -> None:
