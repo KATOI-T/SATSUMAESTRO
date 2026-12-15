@@ -59,6 +59,9 @@ PLAN_DIR_WRITE_GUIDANCE = (
 AGENT_CONFIG_FILES = frozenset({f"{AGENT_DIRNAME}.json", ".env"})
 
 _CANNOT_WRITE = frozenset({"grep", "egrep", "fgrep"})
+# Operators after which a newline goes on with the same command
+_GOES_ON = frozenset({"&&", "||", "|"})
+_NEWLINE = command_words.Token("\n", "op")
 
 # 値がパスでなく名前の型の、find の語（中身に届くかは式を読んで見る）
 _FIND_PATTERNS = frozenset(
@@ -355,7 +358,37 @@ def _read_only(command: str, workspace: Path) -> bool:
     tokens = command_words.tokenize(command)
     if tokens is None or any(t.kind == "substitution" for t in tokens):
         return False
-    segments = split_command_segments(command)
+    # The auto-allow split reads a newline as a space, so each line is judged on its own.
+    # A command with a newline that is not a separator (in quotes, a here-document) is not read-only
+    ends = _before_newlines(tokens)
+    if len(ends) != command.count("\n"):
+        return False
+    pieces = command.split("\n")
+    lines = [pieces[0]]
+    for piece, end in zip(pieces[1:], ends, strict=True):
+        if end is not None and end.kind == "op" and end.text in _GOES_ON:
+            lines[-1] += " " + piece
+        else:
+            lines.append(piece)
+    lines = [line for line in lines if line.strip()]
+    return bool(lines) and all(_line_read_only(line, workspace) for line in lines)
+
+
+def _before_newlines(tokens: list[command_words.Token]) -> list[command_words.Token | None]:
+    """区切りの改行ごとに、その前の語。空行と、行の分け方が空白と読む CR だけの語は飛ばす。"""
+    ends: list[command_words.Token | None] = []
+    last = None
+    for tok in tokens:
+        if tok == _NEWLINE:
+            ends.append(last)
+        elif tok.kind != "word" or set(tok.text) != {"\r"}:
+            last = tok
+    return ends
+
+
+def _line_read_only(line: str, workspace: Path) -> bool:
+    """改行の無い 1 行が、自動許可の規則で読み取り専用と言えるか。"""
+    segments = split_command_segments(line)
     if isinstance(segments, str):
         return False
     for seg in segments:

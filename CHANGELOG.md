@@ -16,6 +16,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   read its value are refused, and so is a start of SATSUMAESTRO in the commands and the
   here-documents given to `ssh`, `su`, `runuser`, `script`, `tmux`, `screen` and `watch`.
   ([#136](https://github.com/KATOI-T/SATSUMAESTRO/issues/136))
+- The guard that keeps `.satsuma/` from being changed now checks each line of a bash command. A
+  write on a later line, such as `cp a .satsuma/policy.md` after a line with `echo hi`, was taken
+  as part of a read-only first line and not refused, and a write to `.env` on a later line was not
+  held for confirmation. A command that names `.satsuma/` and has a newline inside quotes or a
+  line ending in `\` is now refused as well.
+  ([#84](https://github.com/KATOI-T/SATSUMAESTRO/issues/84))
 
 ### Security
 
