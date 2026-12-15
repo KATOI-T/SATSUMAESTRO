@@ -22,6 +22,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   held for confirmation. A command that names `.satsuma/` and has a newline inside quotes or a
   line ending in `\` is now refused as well.
   ([#84](https://github.com/KATOI-T/SATSUMAESTRO/issues/84))
+- A read-only bash command no longer runs without asking when it can run another command or open
+  files the check did not see. `arch` with arguments, which on macOS runs the command written
+  after it, now asks. So do `sort`, `wc` and `du` with `--files0-from`, `find -files0-from`,
+  `file -f` and `--files-from`, and `md5sum`, `sha1sum`, `sha256sum` and `shasum` with `-c` or
+  `--check`, which open the files named in another file. `arch` alone still runs without asking.
+- The deletion, state-directory and self-invocation guards read the command that `arch` runs, so
+  `arch -arm64 rm -rf ..` and `arch -c stro repl` are refused as they are without `arch`.
+  Read-only mode stops a write that `arch` runs, and `a` does not remember a command run through
+  `arch` when it would not remember the command inside.
 
 ### Security
 
