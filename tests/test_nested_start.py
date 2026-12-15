@@ -95,7 +95,8 @@ def test_a_start_under_a_live_mark_runs_nothing(monkeypatch: pytest.MonkeyPatch)
 
 def test_every_command_starts_through_the_check() -> None:
     """入口の 3 つのコマンドは、どれも印を確かめる ``main`` から入る。"""
-    project = tomllib.loads(Path(cli.__file__).parents[2].joinpath("pyproject.toml").read_text())
+    manifest = Path(cli.__file__).parents[2].joinpath("pyproject.toml")
+    project = tomllib.loads(manifest.read_text(encoding="utf-8"))
     scripts = project["project"]["scripts"]
     assert set(scripts) == {"satsumaestro", "satsuma", "stro"}
     assert set(scripts.values()) == {"satsumaestro.cli.app:main"}
