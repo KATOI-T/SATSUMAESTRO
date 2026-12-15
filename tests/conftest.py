@@ -16,6 +16,7 @@ from satsumaestro.providers import local as local_servers
 from satsumaestro.providers.detect import reset_used_models
 from satsumaestro.providers.local.llamacpp import reset_llamacpp_state
 from satsumaestro.providers.local.lmstudio import reset_lmstudio_state
+from satsumaestro.security.sandbox import AGENT_PID_VAR
 from satsumaestro.util import environ
 from satsumaestro.util.environ import forget_dotenv
 
@@ -96,6 +97,12 @@ def _hermetic_provider_env(monkeypatch: pytest.MonkeyPatch) -> None:
     for key in ("OLLAMA_HOST", "OLLAMA_MODEL", "OPENAI_BASE_URL", "LMSTUDIO_HOST", "LLAMACPP_HOST"):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("SATSUMA_LOG_FILE", "off")
+
+
+@pytest.fixture(autouse=True)
+def _not_started_by_the_agent(monkeypatch: pytest.MonkeyPatch) -> None:
+    """SATSUMAESTRO の bash から試験を回しても、試験が起こす CLI を止めない。"""
+    monkeypatch.delenv(AGENT_PID_VAR, raising=False)
 
 
 _GIT_LOCAL_ENV_VARS = (

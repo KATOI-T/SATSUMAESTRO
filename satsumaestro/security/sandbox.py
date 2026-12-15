@@ -16,6 +16,7 @@ from satsumaestro.security.secret_env import strip_secret_env
 
 FS_MODE_VAR = "SATSUMA_FS_MODE"
 FS_MOUNTS_VAR = "SATSUMA_FS_MOUNTS"
+AGENT_PID_VAR = "SATSUMA_AGENT_PID"
 
 _DEAD_END_PROXY = "http://127.0.0.1:9"
 _PROXY_VARS = ("http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY")
@@ -95,6 +96,7 @@ def bash_environment(
                 env.pop(name, None)
     env[FS_MODE_VAR] = isolation.filesystem_mode.value
     env[FS_MOUNTS_VAR] = os.pathsep.join(str(p) for p in mounts)
+    env[AGENT_PID_VAR] = str(os.getpid())
     return child_env(env)
 
 

@@ -9,6 +9,30 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- The bash tool can no longer start another copy of SATSUMAESTRO through a pipe, a script file,
+  `watch`, `su -c`, `ssh` or another program such as `python -c`. Commands that the bash tool runs
+  now get `SATSUMA_AGENT_PID`, and SATSUMAESTRO stops at start with exit code 2 while the
+  SATSUMAESTRO named there runs. Commands that write the name `SATSUMA_AGENT_PID` other than to
+  read its value are refused, and so is a start of SATSUMAESTRO in the commands and the
+  here-documents given to `ssh`, `su`, `runuser`, `script`, `tmux`, `screen` and `watch`.
+  ([#136](https://github.com/KATOI-T/SATSUMAESTRO/issues/136))
+- The guard that keeps `.satsuma/` from being changed now checks each line of a bash command. A
+  write on a later line, such as `cp a .satsuma/policy.md` after a line with `echo hi`, was taken
+  as part of a read-only first line and not refused, and a write to `.env` on a later line was not
+  held for confirmation. A command that names `.satsuma/` and has a newline inside quotes or a
+  line ending in `\` is now refused as well.
+  ([#84](https://github.com/KATOI-T/SATSUMAESTRO/issues/84))
+
+### Security
+
+- For development only, `uv.lock` moves filelock from 4.2.8 to 4.5.3, which fixes the advisories
+  Dependabot reported. filelock comes in through pre-commit and virtualenv, so the package and the
+  Homebrew formula do not change.
+
+## [0.5.6] - 2026-12-14
+
+### Fixed
+
 - In plan mode, a new request that reads like an approval, such as "Implement a login page" after
   going back to plan mode, is planned again instead of approving and running the plan file left
   from earlier work. A typed approval now approves a plan only while it waits for your answer: the
@@ -23,12 +47,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   you decline the approval card shown through `exitPlanMode`, the model is no longer asked to call
   `exit_plan_mode` again.
   ([#130](https://github.com/KATOI-T/SATSUMAESTRO/issues/130))
-- The guard that keeps `.satsuma/` from being changed now checks each line of a bash command. A
-  write on a later line, such as `cp a .satsuma/policy.md` after a line with `echo hi`, was taken
-  as part of a read-only first line and not refused, and a write to `.env` on a later line was not
-  held for confirmation. A command that names `.satsuma/` and has a newline inside quotes or a
-  line ending in `\` is now refused as well.
-  ([#84](https://github.com/KATOI-T/SATSUMAESTRO/issues/84))
 
 ## [0.5.5.2] - 2026-12-10
 
@@ -740,6 +758,7 @@ First public release.
 - `satsumaestro doctor`, `config`, `session`, `trust`, `models`, `mcp`, `rag` and `eval` commands.
 - On native Windows, the CLI stops at startup and points to WSL2.
 
+[0.5.6]: https://github.com/KATOI-T/SATSUMAESTRO/releases/tag/v0.5.6
 [0.5.5.2]: https://github.com/KATOI-T/SATSUMAESTRO/releases/tag/v0.5.5.2
 [0.5.5.1]: https://github.com/KATOI-T/SATSUMAESTRO/releases/tag/v0.5.5.1
 [0.5.5]: https://github.com/KATOI-T/SATSUMAESTRO/releases/tag/v0.5.5

@@ -463,7 +463,7 @@ def windows_command(command: str, workspace: Path) -> WindowsCommand | None:
         return None
     # 削除の守りと同じ範囲（包み・sh -c・eval・関数・シェルへの入力・置き換えの中）の名前を見る
     try:
-        names = [name for _privileged, name, _args, _place in _located_commands(command, workspace)]
+        names = [found[1] for found in _located_commands(command, workspace)]
     except CommandTooComplex:
         return WindowsCommand("complex")
     for name in names:

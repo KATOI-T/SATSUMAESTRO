@@ -224,7 +224,7 @@ def deletes(name: str, args: list[str]) -> bool:
 def _deletions(command: str, workspace: Path) -> Iterator[_Deletion]:
     """削除コマンドごとに、特権付きか・名前・引数・基準の場所・対象の絶対パスを返す。"""
     # find の -exec などが動かすコマンドも、_located_commands がその場所で返す
-    for privileged, name, args, base in _located_commands(command, workspace):
+    for privileged, name, args, base, _inputs in _located_commands(command, workspace):
         paths = _deletion_targets(name, args)
         if paths is not None:
             targets, unplaced = _placed(paths, base, workspace, roots=name == "find")
@@ -322,11 +322,11 @@ def _climbs(raw: str) -> bool:
     return not raw.startswith(("/", "~", "$")) and ".." in Path(raw).parts
 
 
-_Located = Generator[tuple[bool, str, list[str], _Place], None, list[_Here]]
+_Located = Generator[tuple[bool, str, list[str], _Place, list[str]], None, list[_Here]]
 
 
 def _located_commands(command: str, workspace: Path) -> _Located:
-    """単純コマンドごとの (特権付きか, 名前, 引数, 基準の場所)。"""
+    """単純コマンドごとの (特権付きか, 名前, 引数, 基準の場所, ``<<`` と ``<<<`` の入力)。"""
     return (yield from _located_script(command, start_places(workspace), 0, False, None, False))
 
 
@@ -517,7 +517,7 @@ def _with_inner(
 ) -> _Located:
     """コマンドと、それが動かすコマンド。文を読んだなら、その文を読み終えた場所の候補を返す。"""
     for place in dict.fromkeys(_where(base) for base in bases):
-        yield privileged, name, args, place
+        yield privileged, name, args, place, inputs
     scripts = _scripts(name, args, inputs)
     actions = _find_actions(args) if name == "find" else []
     if scripts or actions:
@@ -576,6 +576,18 @@ def _scripts(name: str, args: list[str], inputs: list[str]) -> list[str]:
         return [arg.partition("=")[2] for arg in args if "=" in arg]
     if name not in _SHELLS:
         return []
+    scripts, reads = _shell_scripts(args)
+    # The shell uses its last input, but every one is read so that none is missed
+    return scripts + inputs if reads else scripts
+
+
+def reads_input(name: str, args: list[str]) -> bool:
+    """``name args`` が、標準入力をシェルの文として読むシェルか。"""
+    return name in _SHELLS and _shell_scripts(args)[1]
+
+
+def _shell_scripts(args: list[str]) -> tuple[list[str], bool]:
+    """シェルの引数が動かす文（``-c`` の値）と、シェルが入力を文として読むか。"""
     scripts: list[str] = []
     command = inline = from_stdin = False
     i = 0
@@ -600,12 +612,9 @@ def _scripts(name: str, args: list[str], inputs: list[str]) -> list[str]:
             break
     rest = args[i:]
     # -c なら最初の引数が文。どちらもなければ、引数のファイルか入力を文として読む
-    # シェルが使うのは最後の入力だが、どれを使っても見落とさないよう全部を読む
     if command and not inline and rest:
         scripts.append(rest[0])
-    elif not command and not inline and (from_stdin or not rest):
-        scripts.extend(inputs)
-    return scripts
+    return scripts, not command and not inline and (from_stdin or not rest)
 
 
 def _find_actions(args: list[str]) -> list[tuple[str, list[str]]]:
