@@ -127,13 +127,18 @@ class _Capture:
         return PermissionOutcome(decision="deny", reason="captured")
 
 
-@pytest.mark.parametrize("mode", [PermissionMode.READ_ONLY, PermissionMode.WORKSPACE_WRITE])
 @pytest.mark.parametrize(
-    ("command", "made"),
-    [("arch -arm64 touch made.txt", "made.txt"), ("sort --files0-from=list0", "")],
+    ("mode", "command", "made", "asks"),
+    [
+        # read-only mode stops the write inside arch before any card, as it stops a plain touch
+        (PermissionMode.READ_ONLY, "arch -arm64 touch made.txt", "made.txt", False),
+        (PermissionMode.WORKSPACE_WRITE, "arch -arm64 touch made.txt", "made.txt", True),
+        (PermissionMode.READ_ONLY, "sort --files0-from=list0", "", True),
+        (PermissionMode.WORKSPACE_WRITE, "sort --files0-from=list0", "", True),
+    ],
 )
-async def test_the_runtime_asks_before_running(
-    ws: Path, mode: PermissionMode, command: str, made: str
+async def test_the_runtime_does_not_run_it_unasked(
+    ws: Path, mode: PermissionMode, command: str, made: str, asks: bool
 ) -> None:
     provider = MockProvider(
         [ToolUse(id="b1", name="bash", input={"command": command}), MessageStop()]
@@ -153,6 +158,7 @@ async def test_the_runtime_asks_before_running(
         await rt.run_turn("go", prompter=prompter)  # type: ignore[arg-type]
     block = rt.session.messages[2].blocks[0]
     assert isinstance(block, ToolResultBlock)
-    assert prompter.calls == [command]
+    assert prompter.calls == ([command] if asks else [])
+    assert asks or "read-only mode" in block.output
     assert "KEY=1" not in block.output
     assert not made or not (ws / made).exists()

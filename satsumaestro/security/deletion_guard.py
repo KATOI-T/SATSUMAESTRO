@@ -59,6 +59,7 @@ _DIR_ACTIONS = frozenset({"-execdir", "-okdir"})
 _ENV_ESCAPES = {"f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v", "_": " "}
 # 削除の判定で剥がす包みと、値を次の語で取るオプション（短い形の字・長い形）
 _WRAPPER_OPTIONS: dict[str, tuple[str, frozenset[str]]] = {
+    "arch": ("", frozenset()),
     "builtin": ("", frozenset()),
     "caffeinate": ("tw", frozenset()),
     "command": ("", frozenset()),
@@ -84,6 +85,8 @@ _WRAPPER_OPTIONS: dict[str, tuple[str, frozenset[str]]] = {
         ),
     ),
 }
+# The options of the macOS arch are whole words, and only these take the next word as a value
+_ARCH_VALUE_OPTIONS = frozenset({"-arch", "-d", "-e"})
 # 文を読んで動かすシェルと、値を次の語で取るオプション
 _SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "mksh", "ash", "yash", "fish"})
 _SHELL_VALUE_OPTIONS = frozenset({"-o", "+o", "-O", "+O", "--rcfile", "--init-file"})
@@ -915,6 +918,9 @@ def _skip_wrapper(name: str, words: list[str], i: int, moves: list[str]) -> tupl
         if word == "--":
             i += 1
             break
+        if name == "arch":
+            i += 2 if word in _ARCH_VALUE_OPTIONS else 1
+            continue
         if name == "command" and not word.startswith("--") and {"v", "V"} & set(word[1:]):
             # command -v と -V は名前を調べるだけで、何も動かさない
             return words, len(words)
