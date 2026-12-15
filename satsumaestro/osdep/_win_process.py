@@ -19,6 +19,8 @@ _PROCESS_SET_QUOTA = 0x0100
 _PROCESS_SUSPEND_RESUME = 0x0800
 _SYNCHRONIZE = 0x00100000
 _ERROR_MORE_DATA = 234
+_ERROR_ACCESS_DENIED = 5
+_WAIT_TIMEOUT = 0x102
 # taskkill /F と同じ終了コード
 _KILLED_EXIT_CODE = 1
 # TerminateJobObject は止め終わるのを待たない。待たないと子孫が掴んだログを消せない
@@ -276,6 +278,18 @@ def running(job: Job) -> bool:
     # 閉じる役を引き受けた側がハンドルを閉じるのは、この錠の外
     with _lock:
         return not job.closed and bool(_active_processes(_k32(), job.handle))
+
+
+def alive(pid: int) -> bool:
+    """``pid`` のプロセスが生きているか（開けない別の利用者のプロセスも数える）。"""
+    k = _k32()
+    proc = k.OpenProcess(_SYNCHRONIZE, 0, pid)
+    if not proc:
+        return _last_error() == _ERROR_ACCESS_DENIED
+    try:
+        return bool(k.WaitForSingleObject(proc, 0) == _WAIT_TIMEOUT)
+    finally:
+        k.CloseHandle(proc)
 
 
 def _close_empty_jobs(k: Any) -> None:
