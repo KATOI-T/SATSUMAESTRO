@@ -17,7 +17,12 @@ from satsumaestro.osdep.paths import windows_system_dirs
 from satsumaestro.osdep.shell import command_name, extra_wrappers
 from satsumaestro.security.bash_lex import DEVICE_TARGETS, iter_redirects
 from satsumaestro.security.command_words import CommandTooComplex
-from satsumaestro.security.deletion_guard import _located_commands, deletes, simple_commands
+from satsumaestro.security.deletion_guard import (
+    _located_commands,
+    arch_command_start,
+    deletes,
+    simple_commands,
+)
 from satsumaestro.security.enforcer import PermissionMode
 
 
@@ -380,7 +385,8 @@ def _review_simple(name: str, args: list[str], depth: int) -> Verdict:
                 if verdict.kind != "allow":
                     return verdict
     if exec_wrapper(name) or name.startswith("-"):
-        for i, word in enumerate(args):
+        start = arch_command_start(args) if name == "arch" else 0
+        for i, word in enumerate(args[start:], start):
             if word.startswith("-"):
                 continue
             base = command_name(word)

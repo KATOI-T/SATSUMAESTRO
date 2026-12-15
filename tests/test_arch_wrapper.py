@@ -101,13 +101,24 @@ def test_the_self_invocation_guard_passes_other_commands(command: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "command", ["arch -arm64 touch x", "arch -arch arm64 touch x", "arch -e A=1 cp a b"]
+    "command",
+    [
+        "arch -arm64 touch x",
+        "arch -arch arm64 touch x",
+        "arch -e A=1 cp a b",
+        "arch -d sh touch made.txt",
+        "arch --d sh touch made.txt",
+        "arch -arm64 -e A=1 --e B=2 -d bash cp a b",
+    ],
 )
 def test_read_only_mode_stops_a_write_that_arch_runs(ws: Path, command: str) -> None:
     assert review_command(command, PermissionMode.READ_ONLY, ws).kind == "block"
 
 
-@pytest.mark.parametrize("command", ["arch", "arch -arm64 ls"])
+@pytest.mark.parametrize(
+    "command",
+    ["arch", "arch -arm64 ls", "arch -d sh ls", "arch -d touch ls", "arch -d x git status"],
+)
 def test_read_only_mode_passes_a_read_that_arch_runs(ws: Path, command: str) -> None:
     assert review_command(command, PermissionMode.READ_ONLY, ws).kind == "allow"
 
