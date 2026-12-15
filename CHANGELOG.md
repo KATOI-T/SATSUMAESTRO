@@ -17,6 +17,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   here-documents given to `ssh`, `su`, `runuser`, `script`, `tmux`, `screen` and `watch`.
   ([#136](https://github.com/KATOI-T/SATSUMAESTRO/issues/136))
 
+### Security
+
+- For development only, `uv.lock` moves filelock from 4.2.8 to 4.5.3, which fixes the advisories
+  Dependabot reported. filelock comes in through pre-commit and virtualenv, so the package and the
+  Homebrew formula do not change.
+
 ## [0.5.6] - 2026-12-14
 
 ### Fixed
