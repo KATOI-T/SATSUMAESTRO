@@ -133,19 +133,7 @@ _GIT_READ_VERBS = frozenset(
 GIT_OPTIONS_WITH_VALUE = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace"})
 
 _EXEC_WRAPPERS = frozenset(
-    {
-        "env",
-        "timeout",
-        "xargs",
-        "nice",
-        "nohup",
-        "time",
-        "command",
-        "exec",
-        "builtin",
-        "watch",
-        "arch",
-    }
+    {"env", "timeout", "xargs", "nice", "nohup", "time", "command", "exec", "builtin", "watch"}
 )
 _SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh"})
 _FIND_EXEC = frozenset({"-exec", "-execdir", "-ok", "-okdir"})

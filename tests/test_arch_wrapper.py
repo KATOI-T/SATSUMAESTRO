@@ -135,6 +135,8 @@ def test_read_only_mode_stops_a_write_that_arch_runs(ws: Path, command: str) -> 
         "arch -arm64 -d sh ls",
         "arch -arm64 -d touch ls",
         "arch -arm64 -d x git status",
+        "env arch -arm64 ls",
+        "nice -n 5 arch -arm64 cat x",
     ],
 )
 def test_read_only_mode_passes_a_read_that_arch_runs(ws: Path, command: str) -> None:
@@ -154,6 +156,21 @@ def test_read_only_mode_reads_the_words_after_the_command_as_its_arguments(
     ws: Path, command: str
 ) -> None:
     assert review_command(command, PermissionMode.READ_ONLY, ws).kind == "allow"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "env -u arch -P /bin touch made.txt",
+        "env -u arch -P /usr/bin touch made.txt",
+        "nice -n arch -P /bin touch made.txt",
+        "env -u arch -i touch made.txt",
+    ],
+)
+def test_read_only_mode_reads_on_after_an_arch_that_is_a_wrapper_value(
+    ws: Path, command: str
+) -> None:
+    assert review_command(command, PermissionMode.READ_ONLY, ws).kind == "block"
 
 
 @pytest.mark.parametrize(
