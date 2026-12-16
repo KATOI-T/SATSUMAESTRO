@@ -86,11 +86,11 @@ _WRAPPER_OPTIONS: dict[str, tuple[str, frozenset[str]]] = {
     ),
 }
 # The options of the macOS arch are whole words, a second leading dash is ignored,
-# and only these take the next word as a value
+# and only these take a value, as the next word or after "="
 _ARCH_VALUE_OPTIONS = frozenset({"-arch", "-d", "-e"})
-# Every other option names an architecture; without one, ARCHPREFERENCE or an archSettings file
-# can make arch run another program than the one written
-_ARCH_OTHER_OPTIONS = frozenset({"-c", "-d", "-e", "-h"})
+# The options that add no architecture (-32 adds none on Apple silicon); with only these,
+# ARCHPREFERENCE or an archSettings file can make arch run another program than the one written
+_ARCH_OTHER_OPTIONS = frozenset({"-32", "-c", "-d", "-e", "-h"})
 # 文を読んで動かすシェルと、値を次の語で取るオプション
 _SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "mksh", "ash", "yash", "fish"})
 _SHELL_VALUE_OPTIONS = frozenset({"-o", "+o", "-O", "+O", "--rcfile", "--init-file"})
@@ -927,9 +927,11 @@ def arch_picks_program(words: list[str], i: int = 0) -> bool:
     """arch のオプションに機種が無く、動かすプログラムを ARCHPREFERENCE か設定が選びうるか。"""
     while i < len(words) and words[i].startswith("-") and words[i] not in ("-", "--"):
         option = words[i][1:] if words[i].startswith("--") else words[i]
-        if option not in _ARCH_OTHER_OPTIONS:
+        name, attached, _ = option.partition("=")
+        # arch takes "=" only after an option with a value, and runs nothing for any other
+        if name not in _ARCH_OTHER_OPTIONS or (attached and name not in _ARCH_VALUE_OPTIONS):
             return False
-        i += 2 if option in _ARCH_VALUE_OPTIONS else 1
+        i += 2 if name in _ARCH_VALUE_OPTIONS and not attached else 1
     return True
 
 

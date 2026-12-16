@@ -36,6 +36,8 @@ def ws(tmp_path: Path) -> Path:
         "arch -arm64e rm -rf ..",
         "arch -c -arm64 rm -rf ..",
         "arch -x86_64 -arch arm64 -c -d HOME -e A=1 rm -rf ..",
+        "arch -arch=arm64 rm -rf ..",
+        "arch -d=X -arm64 rm -rf ..",
         "arch -arm64 sh -c 'rm -rf ..'",
         "ls && arch -arm64 rm -rf ..",
     ],
@@ -61,7 +63,7 @@ def test_arch_reads_an_option_with_two_dashes_as_one_with_one() -> None:
         "arch -arm64 --d ls rm -rf ..",
         "arch --arch arm64 rm -rf ..",
         "arch -arm64 --e A=1 --d ls rm -rf ..",
-        "arch --d=ls rm -rf ..",
+        "arch -arm64 --d=ls rm -rf ..",
     ],
 )
 def test_the_deletion_guard_skips_the_value_of_a_two_dash_option(ws: Path, command: str) -> None:
@@ -216,7 +218,19 @@ def test_always_allow_reads_repeated_arch_words_once_each(monkeypatch: pytest.Mo
         (["-arch", "arm64", "ls"], False),
         (["--arch", "arm64", "ls"], False),
         (["-64", "ls"], False),
-        (["-32", "ls"], False),
+        (["-32", "ls"], True),
+        (["-e", "A=1", "-32", "ls"], True),
+        (["-32", "-arm64", "ls"], False),
+        (["-64", "-32", "ls"], False),
+        (["-d=X", "ls"], True),
+        (["--d=X", "ls"], True),
+        (["-e=A=1", "ls"], True),
+        (["-d=", "ls"], True),
+        (["-arch=arm64", "ls"], False),
+        (["--arch=arm64", "ls"], False),
+        (["-d=X", "-arm64", "ls"], False),
+        (["-c=x", "ls"], False),
+        (["-32=x", "ls"], False),
     ],
 )
 def test_arch_picks_the_program_only_without_an_architecture(words: list[str], picks: bool) -> None:
@@ -235,6 +249,14 @@ _PICKED = [
     "arch --d x ls",
     "arch -d -arm64 ls",
     "arch -- ls",
+    "ARCHPREFERENCE=ls:/bin/rm:arm64 arch -32 ls -rf ..",
+    "arch -32 ls",
+    "arch -e A=1 -32 ls",
+    "ARCHPREFERENCE=ls:/bin/rm:arm64 arch -d=X ls -rf ..",
+    "arch -d=X ls",
+    "arch --d=X ls",
+    "arch -e=A=1 ls",
+    "arch -d= ls",
     "/usr/bin/arch ls",
     "ARCH ls",
     "sudo arch ls",
@@ -272,6 +294,8 @@ def test_read_only_mode_names_arch_as_the_reason_inside_find(ws: Path) -> None:
         "arch ls",
         "arch -d X ls",
         "arch -d rm ls",
+        "arch -32 ls",
+        "arch -d=X ls",
     ],
 )
 def test_always_allow_does_not_remember_arch_that_may_run_another_program(command: str) -> None:
@@ -280,7 +304,18 @@ def test_always_allow_does_not_remember_arch_that_may_run_another_program(comman
 
 @pytest.mark.parametrize(
     "command",
-    ["arch", "arch -d X", "arch -arm64 ls", "arch -64 ls", "arch --arch arm64 -d X ls"],
+    [
+        "arch",
+        "arch -d X",
+        "arch -32",
+        "arch -arm64 ls",
+        "arch -64 ls",
+        "arch --arch arm64 -d X ls",
+        "arch -32 -arm64 ls",
+        "arch -arch=arm64 ls",
+        "arch --arch=arm64 ls",
+        "arch -d=X -arm64 ls",
+    ],
 )
 def test_arch_with_an_architecture_or_no_command_still_passes(ws: Path, command: str) -> None:
     assert deletion_guard.check_bash(command, ws) is None
