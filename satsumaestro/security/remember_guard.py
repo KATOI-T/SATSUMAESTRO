@@ -17,7 +17,7 @@ from satsumaestro.security.bash_pipeline import (
     windows_destructive,
     windows_shell,
 )
-from satsumaestro.security.deletion_guard import deletes, simple_commands
+from satsumaestro.security.deletion_guard import arch_command_start, deletes, simple_commands
 from satsumaestro.security.state_write_guard import AGENT_CONFIG_FILES, tool_path_field
 
 DELETION = "deletion"
@@ -131,6 +131,15 @@ def _simple_blocker(name: str, args: list[str]) -> str | None:
                 if reason is not None:
                     return reason
         return None
+    if name == "arch":
+        # arch runs only the command after its options; the words after it are its arguments
+        start = arch_command_start(args)
+        if start < len(args) and args[start] in ("-", "--"):
+            # arch fails on a lone - or --; read the next word as the command all the same
+            start += 1
+        if start >= len(args):
+            return None
+        return _simple_blocker(command_name(args[start]), args[start + 1 :])
     if name in _EXEC_WRAPPERS or exec_wrapper(name):
         for i, word in enumerate(args):
             reason = _simple_blocker(command_name(word), args[i + 1 :])

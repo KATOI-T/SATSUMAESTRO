@@ -6,7 +6,12 @@ from pathlib import Path
 
 import pytest
 
-from satsumaestro.security import deletion_guard, self_invocation_guard, state_write_guard
+from satsumaestro.security import (
+    deletion_guard,
+    remember_guard,
+    self_invocation_guard,
+    state_write_guard,
+)
 from satsumaestro.security.bash_pipeline import review_command
 from satsumaestro.security.enforcer import PermissionMode
 from satsumaestro.security.remember_guard import remember_blocker
@@ -157,7 +162,36 @@ def test_read_only_mode_reads_the_words_after_the_command_as_its_arguments(
         ("arch -arch arm64 git reset --hard", "git:reset"),
         ("arch -arm64 shred f", "destructive"),
         ("arch -arm64 make", None),
+        ("arch -d x rm -rf y", "deletion"),
+        ("arch --arch arm64 rm -rf y", "deletion"),
+        ("arch -arm64 arch -x86_64 rm -rf y", "deletion"),
+        ("arch -arm64 env rm -rf y", "deletion"),
+        ("arch -- rm -rf y", "deletion"),
+        ("arch", None),
+        ("arch -d", None),
     ],
 )
 def test_always_allow_looks_inside_arch(command: str, blocker: str | None) -> None:
     assert remember_blocker("bash", {"command": command}) == blocker
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["arch -d rm ls", "arch --d rm ls", "arch -d sudo ls", "arch -arm64 ls rm x"],
+)
+def test_always_allow_reads_only_the_command_arch_runs(command: str) -> None:
+    assert remember_blocker("bash", {"command": command}) is None
+
+
+def test_always_allow_reads_repeated_arch_words_once_each(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = 0
+    blocker = remember_guard._simple_blocker
+
+    def counted(name: str, args: list[str]) -> str | None:
+        nonlocal calls
+        calls += 1
+        return blocker(name, args)
+
+    monkeypatch.setattr(remember_guard, "_simple_blocker", counted)
+    assert remember_blocker("bash", {"command": "arch " * 16 + "ls"}) is None
+    assert calls <= 17
