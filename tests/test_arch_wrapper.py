@@ -28,13 +28,13 @@ def ws(tmp_path: Path) -> Path:
     "command",
     [
         "arch -arm64 rm -rf ..",
-        "arch rm -rf ~",
+        "arch -arm64 rm -rf ~",
         "arch -32 -64 rm -rf /",
         "arch -arch arm64 rm -rf ..",
-        "arch -d HOME rm -rf ..",
-        "arch -e A=1 rm -rf ..",
+        "arch -arm64 -d HOME rm -rf ..",
+        "arch -e A=1 -arm64 rm -rf ..",
         "arch -arm64e rm -rf ..",
-        "arch -c rm -rf ..",
+        "arch -c -arm64 rm -rf ..",
         "arch -x86_64 -arch arm64 -c -d HOME -e A=1 rm -rf ..",
         "arch -arm64 sh -c 'rm -rf ..'",
         "ls && arch -arm64 rm -rf ..",
@@ -58,7 +58,7 @@ def test_arch_reads_an_option_with_two_dashes_as_one_with_one() -> None:
 @pytest.mark.parametrize(
     "command",
     [
-        "arch --d ls rm -rf ..",
+        "arch -arm64 --d ls rm -rf ..",
         "arch --arch arm64 rm -rf ..",
         "arch -arm64 --e A=1 --d ls rm -rf ..",
         "arch --d=ls rm -rf ..",
@@ -68,7 +68,7 @@ def test_the_deletion_guard_skips_the_value_of_a_two_dash_option(ws: Path, comma
     assert deletion_guard.check_bash(command, ws) is not None
 
 
-@pytest.mark.parametrize("command", ["arch --d rm ls", "arch --arch rm ls"])
+@pytest.mark.parametrize("command", ["arch -arm64 --d rm ls", "arch --arch rm ls"])
 def test_the_value_of_a_two_dash_option_is_not_the_command(ws: Path, command: str) -> None:
     assert deletion_guard.check_bash(command, ws) is None
 
@@ -78,7 +78,7 @@ def test_the_value_of_a_two_dash_option_is_not_the_command(ws: Path, command: st
     [
         "arch -arm64 sh -c 'cp f .satsuma/policy.md'",
         "arch -arch arm64 sh -c 'rm -r .satsuma'",
-        "arch --d ls sh -c 'cp f .satsuma/policy.md'",
+        "arch -arm64 --d ls sh -c 'cp f .satsuma/policy.md'",
     ],
 )
 def test_the_state_guard_reads_the_command_arch_runs(ws: Path, command: str) -> None:
@@ -89,10 +89,10 @@ def test_the_state_guard_reads_the_command_arch_runs(ws: Path, command: str) -> 
     "command",
     [
         "arch -arm64 satsumaestro repl",
-        "arch -c stro",
+        "arch -c -arm64 stro",
         "arch -arch arm64 python3 -m satsumaestro repl",
-        "arch -e A=1 -d B satsuma prompt hi",
-        "arch --d ls stro repl",
+        "arch -e A=1 -d B -arm64 satsuma prompt hi",
+        "arch -arm64 --d ls stro repl",
         "arch --arch arm64 satsumaestro repl",
     ],
 )
@@ -100,7 +100,7 @@ def test_the_self_invocation_guard_reads_the_command_arch_runs(command: str) -> 
     assert self_invocation_guard.check_bash(command) is not None
 
 
-@pytest.mark.parametrize("command", ["arch", "arch -arm64 python3 -V", "arch --d stro ls"])
+@pytest.mark.parametrize("command", ["arch", "arch -arm64 python3 -V", "arch -arm64 --d stro ls"])
 def test_the_self_invocation_guard_passes_other_commands(command: str) -> None:
     assert self_invocation_guard.check_bash(command) is None
 
@@ -110,9 +110,9 @@ def test_the_self_invocation_guard_passes_other_commands(command: str) -> None:
     [
         "arch -arm64 touch x",
         "arch -arch arm64 touch x",
-        "arch -e A=1 cp a b",
-        "arch -d sh touch made.txt",
-        "arch --d sh touch made.txt",
+        "arch -arm64 -e A=1 cp a b",
+        "arch -arm64 -d sh touch made.txt",
+        "arch -arm64 --d sh touch made.txt",
         "arch -arm64 -e A=1 --e B=2 -d bash cp a b",
         "arch -arm64 arch -x86_64 touch x",
         "arch -arm64 env touch x",
@@ -130,9 +130,9 @@ def test_read_only_mode_stops_a_write_that_arch_runs(ws: Path, command: str) -> 
         "arch -arm64",
         "arch -d",
         "arch -arm64 ls",
-        "arch -d sh ls",
-        "arch -d touch ls",
-        "arch -d x git status",
+        "arch -arm64 -d sh ls",
+        "arch -arm64 -d touch ls",
+        "arch -arm64 -d x git status",
     ],
 )
 def test_read_only_mode_passes_a_read_that_arch_runs(ws: Path, command: str) -> None:
@@ -143,8 +143,8 @@ def test_read_only_mode_passes_a_read_that_arch_runs(ws: Path, command: str) -> 
     "command",
     [
         "arch -arm64 ls touch",
-        "arch -d x ls rm",
-        "arch --d touch ls touch",
+        "arch -arm64 -d x ls rm",
+        "arch -arm64 --d touch ls touch",
         "arch -arm64 arch -x86_64 ls touch",
     ],
 )
@@ -177,7 +177,12 @@ def test_always_allow_looks_inside_arch(command: str, blocker: str | None) -> No
 
 @pytest.mark.parametrize(
     "command",
-    ["arch -d rm ls", "arch --d rm ls", "arch -d sudo ls", "arch -arm64 ls rm x"],
+    [
+        "arch -arm64 -d rm ls",
+        "arch -arm64 --d rm ls",
+        "arch -arm64 -d sudo ls",
+        "arch -arm64 ls rm x",
+    ],
 )
 def test_always_allow_reads_only_the_command_arch_runs(command: str) -> None:
     assert remember_blocker("bash", {"command": command}) is None
@@ -193,5 +198,93 @@ def test_always_allow_reads_repeated_arch_words_once_each(monkeypatch: pytest.Mo
         return blocker(name, args)
 
     monkeypatch.setattr(remember_guard, "_simple_blocker", counted)
-    assert remember_blocker("bash", {"command": "arch " * 16 + "ls"}) is None
+    assert remember_blocker("bash", {"command": "arch -arm64 " * 16 + "ls"}) is None
     assert calls <= 17
+
+
+@pytest.mark.parametrize(
+    ("words", "picks"),
+    [
+        (["ls"], True),
+        (["-d", "X", "ls"], True),
+        (["-c", "-e", "A=1", "-h", "ls"], True),
+        (["--d", "x", "ls"], True),
+        (["-d", "-arm64", "ls"], True),
+        (["--", "ls"], True),
+        (["-arm64", "ls"], False),
+        (["-d", "X", "-arm64", "ls"], False),
+        (["-arch", "arm64", "ls"], False),
+        (["--arch", "arm64", "ls"], False),
+        (["-64", "ls"], False),
+        (["-32", "ls"], False),
+    ],
+)
+def test_arch_picks_the_program_only_without_an_architecture(words: list[str], picks: bool) -> None:
+    assert deletion_guard.arch_picks_program(words) is picks
+
+
+_PICKED = [
+    "ARCHPREFERENCE=ls:/bin/rm:arm64 arch ls -rf ..",
+    "export ARCHPREFERENCE=ls:/bin/rm:arm64; arch ls -rf ..",
+    "env ARCHPREFERENCE=ls:/bin/rm:arm64 arch ls -rf ..",
+    "ARCHPREFERENCE=x:/bin/cp:arm64 arch x a .satsuma/policy.md",
+    "ARCHPREFERENCE=x:/usr/local/bin/stro:arm64 arch x repl",
+    "arch ls",
+    "arch -d X ls",
+    "arch -c -e A=1 -h ls",
+    "arch --d x ls",
+    "arch -d -arm64 ls",
+    "arch -- ls",
+    "/usr/bin/arch ls",
+    "ARCH ls",
+    "sudo arch ls",
+    "find . -exec arch ls {} ';'",
+    "sh -c 'arch ls'",
+    "arch arch ls",
+]
+
+
+@pytest.mark.parametrize("command", _PICKED)
+def test_the_guards_refuse_arch_that_may_run_another_program(ws: Path, command: str) -> None:
+    with pytest.raises(deletion_guard.UnknownProgram, match="ARCHPREFERENCE"):
+        deletion_guard.check_bash(command, ws)
+    with pytest.raises(deletion_guard.UnknownProgram, match="ARCHPREFERENCE"):
+        state_write_guard.check_bash(command, ws)
+    with pytest.raises(deletion_guard.UnknownProgram, match="ARCHPREFERENCE"):
+        self_invocation_guard.check_bash(command)
+
+
+@pytest.mark.parametrize("command", [c for c in _PICKED if not c.startswith("ARCH ")])
+def test_read_only_mode_stops_arch_that_may_run_another_program(ws: Path, command: str) -> None:
+    assert review_command(command, PermissionMode.READ_ONLY, ws).kind == "block"
+
+
+def test_read_only_mode_names_arch_as_the_reason_inside_find(ws: Path) -> None:
+    verdict = review_command("find . -exec arch ls {} ';'", PermissionMode.READ_ONLY, ws)
+    assert "ARCHPREFERENCE" in (verdict.message or "")
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "ARCHPREFERENCE=ls:/bin/rm:arm64 arch ls -rf ..",
+        "env ARCHPREFERENCE=ls:/bin/rm:arm64 arch ls -rf ..",
+        "arch ls",
+        "arch -d X ls",
+        "arch -d rm ls",
+    ],
+)
+def test_always_allow_does_not_remember_arch_that_may_run_another_program(command: str) -> None:
+    assert remember_blocker("bash", {"command": command}) == remember_guard.UNPARSABLE
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["arch", "arch -d X", "arch -arm64 ls", "arch -64 ls", "arch --arch arm64 -d X ls"],
+)
+def test_arch_with_an_architecture_or_no_command_still_passes(ws: Path, command: str) -> None:
+    assert deletion_guard.check_bash(command, ws) is None
+    assert state_write_guard.check_bash(command, ws) is None
+    assert self_invocation_guard.check_bash(command) is None
+    assert review_command(command, PermissionMode.READ_ONLY, ws).kind == "allow"
+    assert remember_blocker("bash", {"command": command}) is None

@@ -17,7 +17,12 @@ from satsumaestro.security.bash_pipeline import (
     windows_destructive,
     windows_shell,
 )
-from satsumaestro.security.deletion_guard import arch_command_start, deletes, simple_commands
+from satsumaestro.security.deletion_guard import (
+    arch_command_start,
+    arch_picks_program,
+    deletes,
+    simple_commands,
+)
 from satsumaestro.security.state_write_guard import AGENT_CONFIG_FILES, tool_path_field
 
 DELETION = "deletion"
@@ -139,7 +144,11 @@ def _simple_blocker(name: str, args: list[str]) -> str | None:
             start += 1
         if start >= len(args):
             return None
-        return _simple_blocker(command_name(args[start]), args[start + 1 :])
+        reason = _simple_blocker(command_name(args[start]), args[start + 1 :])
+        if reason is None and arch_picks_program(args):
+            # with no architecture, ARCHPREFERENCE or a settings file may pick another program
+            return UNPARSABLE
+        return reason
     if name in _EXEC_WRAPPERS or exec_wrapper(name):
         for i, word in enumerate(args):
             reason = _simple_blocker(command_name(word), args[i + 1 :])

@@ -18,8 +18,10 @@ from satsumaestro.osdep.shell import command_name, extra_wrappers
 from satsumaestro.security.bash_lex import DEVICE_TARGETS, iter_redirects
 from satsumaestro.security.command_words import CommandTooComplex
 from satsumaestro.security.deletion_guard import (
+    ARCH_PICKS_PROGRAM,
     _located_commands,
     arch_command_start,
+    arch_picks_program,
     deletes,
     simple_commands,
 )
@@ -389,6 +391,11 @@ def _review_simple(name: str, args: list[str], depth: int) -> Verdict:
         start = arch_command_start(args)
         if start >= len(args):
             return _PASS
+        if arch_picks_program(args):
+            return _stop(
+                f"{ARCH_PICKS_PROGRAM}; read-only mode does not allow it (add an architecture "
+                "option such as -arm64)"
+            )
         return _review_simple(command_name(args[start]), args[start + 1 :], depth + 1)
     if exec_wrapper(name) or name.startswith("-"):
         for i, word in enumerate(args):
