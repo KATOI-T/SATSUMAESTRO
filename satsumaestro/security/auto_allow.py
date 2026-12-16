@@ -946,10 +946,10 @@ def evaluate_auto_allow(
             return _reject(f"command not in read-only vocabulary: {head}")
         args = seg.words[1:]
         rule = _RULES.get(head)
-        if rule is not None:
-            why = rule.violation(args, cwd)
-            if why is not None:
-                return _reject(f"{head}: {why}")
+        why = rule.violation(args, cwd) if rule is not None else None
+        if why is not None:
+            # A rule refuses the command after its paths are checked, so a secret one is still named
+            unresolved = unresolved or f"{head}: {why}"
         candidates: list[str] = list(seg.extra_paths)
         unopened: frozenset[int] = frozenset()
         if head == "cd":

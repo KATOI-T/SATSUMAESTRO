@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from satsumaestro.config.models import HookConfig, RuntimeConfig
+from satsumaestro.config.models import HookConfig, PermissionConfig, RuntimeConfig
 from satsumaestro.engine.events import MessageStop, ToolUse
 from satsumaestro.engine.runtime import ConversationRuntime
 from satsumaestro.hooks.runner import HookRunner
@@ -33,6 +33,7 @@ def ws(tmp_path: Path) -> Path:
     (root / "sub").mkdir(parents=True)
     (root / "f").write_text("b\na\n", encoding="utf-8")
     (root / ".env").write_text("KEY=1\n", encoding="utf-8")
+    (root / "server.key").write_text("KEY=1\n", encoding="utf-8")
     (root / "list0").write_bytes(b".env\0")
     (root / "sums").write_text("0  .env\n", encoding="utf-8")
     return root
@@ -94,6 +95,29 @@ def test_names_read_from_a_file_are_not_read_only(ws: Path, command: str) -> Non
 @pytest.mark.parametrize(
     "command",
     [
+        "sort --files0-from=.env",
+        "sort --files0-from .env",
+        "wc --files0-from=.env",
+        "du --files0-from=.env",
+        "find . -files0-from .env",
+        "file -f .env",
+        "file --files-from=.env",
+        "md5sum -c .env",
+        "shasum --check .env",
+        "sort -o out .env",
+        "grep -r KEY .env",
+        "uniq f .env",
+        "cat .env; sort --files0-from=list0",
+        "sort --files0-from=list0 && cat .env",
+    ],
+)
+def test_a_refused_command_that_names_a_secret_file_is_secret(ws: Path, command: str) -> None:
+    assert _verdict(command, ws) == "secret"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
         "sort f",
         "sort -t, -k2 f",
         "sort --field-separator=, f",
@@ -127,6 +151,29 @@ class _Capture:
         return PermissionOutcome(decision="deny", reason="captured")
 
 
+async def _run(
+    ws: Path, mode: PermissionMode, command: str, prompter: _Capture, config: RuntimeConfig
+) -> ToolResultBlock:
+    provider = MockProvider(
+        [ToolUse(id="b1", name="bash", input={"command": command}), MessageStop()]
+    )
+    rt = ConversationRuntime(
+        session=new_session(ws, "mock-model"),
+        provider=provider,  # type: ignore[arg-type]
+        tools=default_registry(),
+        policy=default_policy(mode),
+        prompt_builder=SystemPromptBuilder(),
+        store=JSONLSessionStore(),
+        hooks=HookRunner(HookConfig(), ws),
+        config=config,
+    )
+    with pytest.raises(MaxIterationsError):
+        await rt.run_turn("go", prompter=prompter)  # type: ignore[arg-type]
+    block = rt.session.messages[2].blocks[0]
+    assert isinstance(block, ToolResultBlock)
+    return block
+
+
 @pytest.mark.parametrize(
     ("mode", "command", "made", "asks"),
     [
@@ -140,25 +187,22 @@ class _Capture:
 async def test_the_runtime_does_not_run_it_unasked(
     ws: Path, mode: PermissionMode, command: str, made: str, asks: bool
 ) -> None:
-    provider = MockProvider(
-        [ToolUse(id="b1", name="bash", input={"command": command}), MessageStop()]
-    )
-    rt = ConversationRuntime(
-        session=new_session(ws, "mock-model"),
-        provider=provider,  # type: ignore[arg-type]
-        tools=default_registry(),
-        policy=default_policy(mode),
-        prompt_builder=SystemPromptBuilder(),
-        store=JSONLSessionStore(),
-        hooks=HookRunner(HookConfig(), ws),
-        config=RuntimeConfig(max_iterations=1),
-    )
     prompter = _Capture()
-    with pytest.raises(MaxIterationsError):
-        await rt.run_turn("go", prompter=prompter)  # type: ignore[arg-type]
-    block = rt.session.messages[2].blocks[0]
-    assert isinstance(block, ToolResultBlock)
+    block = await _run(ws, mode, command, prompter, RuntimeConfig(max_iterations=1))
     assert prompter.calls == ([command] if asks else [])
     assert asks or "read-only mode" in block.output
     assert "KEY=1" not in block.output
     assert not made or not (ws / made).exists()
+
+
+# server.key, not .env: a command naming .env already asks as one that may write an agent setting
+@pytest.mark.parametrize("command", ["sort --files0-from=server.key", "md5sum -c server.key"])
+async def test_secret_access_deny_denies_a_refused_command_that_names_a_secret_file(
+    ws: Path, command: str
+) -> None:
+    config = RuntimeConfig(max_iterations=1, permission=PermissionConfig(secret_access="deny"))
+    prompter = _Capture()
+    block = await _run(ws, PermissionMode.WORKSPACE_WRITE, command, prompter, config)
+    assert prompter.calls == []
+    assert "secret file access denied" in block.output
+    assert "KEY=1" not in block.output
