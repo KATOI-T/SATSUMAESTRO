@@ -109,6 +109,9 @@ def test_the_self_invocation_guard_passes_other_commands(command: str) -> None:
         "arch -d sh touch made.txt",
         "arch --d sh touch made.txt",
         "arch -arm64 -e A=1 --e B=2 -d bash cp a b",
+        "arch -arm64 arch -x86_64 touch x",
+        "arch -arm64 env touch x",
+        "arch -arm64 sh -c 'ls; touch x'",
     ],
 )
 def test_read_only_mode_stops_a_write_that_arch_runs(ws: Path, command: str) -> None:
@@ -117,9 +120,32 @@ def test_read_only_mode_stops_a_write_that_arch_runs(ws: Path, command: str) -> 
 
 @pytest.mark.parametrize(
     "command",
-    ["arch", "arch -arm64 ls", "arch -d sh ls", "arch -d touch ls", "arch -d x git status"],
+    [
+        "arch",
+        "arch -arm64",
+        "arch -d",
+        "arch -arm64 ls",
+        "arch -d sh ls",
+        "arch -d touch ls",
+        "arch -d x git status",
+    ],
 )
 def test_read_only_mode_passes_a_read_that_arch_runs(ws: Path, command: str) -> None:
+    assert review_command(command, PermissionMode.READ_ONLY, ws).kind == "allow"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "arch -arm64 ls touch",
+        "arch -d x ls rm",
+        "arch --d touch ls touch",
+        "arch -arm64 arch -x86_64 ls touch",
+    ],
+)
+def test_read_only_mode_reads_the_words_after_the_command_as_its_arguments(
+    ws: Path, command: str
+) -> None:
     assert review_command(command, PermissionMode.READ_ONLY, ws).kind == "allow"
 
 

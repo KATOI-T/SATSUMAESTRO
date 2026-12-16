@@ -384,9 +384,14 @@ def _review_simple(name: str, args: list[str], depth: int) -> Verdict:
                 verdict = _review_simple(command_name(args[i + 1]), args[i + 2 :], depth + 1)
                 if verdict.kind != "allow":
                     return verdict
+    if name == "arch":
+        # arch runs only the command after its options; the words after it are its arguments
+        start = arch_command_start(args)
+        if start >= len(args):
+            return _PASS
+        return _review_simple(command_name(args[start]), args[start + 1 :], depth + 1)
     if exec_wrapper(name) or name.startswith("-"):
-        start = arch_command_start(args) if name == "arch" else 0
-        for i, word in enumerate(args[start:], start):
+        for i, word in enumerate(args):
             if word.startswith("-"):
                 continue
             base = command_name(word)
