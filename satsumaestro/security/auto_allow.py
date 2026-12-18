@@ -521,62 +521,92 @@ _GIT_CONDITIONAL: dict[str, Callable[[list[str]], bool]] = {
     "reflog": _git_reflog_ok,
 }
 _GIT_INDEX_PREFIX = re.compile(r":(?:\d+:)?")
+# rev:path and :path name a path from the directory git runs in when it starts like this
+_GIT_FROM_HERE = ("./", "../")
 
 
-def _git_path_forms(t: str) -> list[str]:
-    """git の位置引数から検査すべきパス形を返す。"""
-    forms = [t]
+@dataclass
+class _GitWords:
+    """git の引数のうちパスになり得る語（-C の行き先・書かれた語と ``rev:`` などの中のパス）。"""
+
+    dirs: list[str] = field(default_factory=list)
+    words: list[str] = field(default_factory=list)
+    # The paths among the words that git reads from the top of the repository
+    from_top: list[str] = field(default_factory=list)
+
+    def add(self, t: str) -> None:
+        self.words.append(t)
+        found = _git_inner(t)
+        if found is None:
+            return
+        path, from_top = found
+        self.words.append(path)
+        if from_top:
+            self.from_top.append(path)
+
+
+def _git_inner(t: str) -> tuple[str, bool] | None:
+    """git の語 ``t`` の中のパスと、それをリポジトリの根から読むか（中のパスが無ければ None）。"""
     if t.startswith(":"):
         rest = _GIT_INDEX_PREFIX.sub("", t, count=1)
         if rest.startswith("(") and ")" in rest:
-            rest = rest.split(")", 1)[1]
-        if rest:
-            forms.append(rest)
-    elif ":" in t:
-        forms.append(t.split(":", 1)[1])
-    return forms
+            magic, rest = rest[1:].split(")", 1)
+            return (rest, "top" in magic.split(",")) if rest else None
+        return (rest, not rest.startswith(_GIT_FROM_HERE)) if rest else None
+    if ":" in t:
+        rest = t.split(":", 1)[1]
+        return rest, not rest.startswith(_GIT_FROM_HERE)
+    return None
 
 
-def _git_candidates(args: list[str]) -> tuple[list[str], str | None]:
+def _git_candidates(args: list[str]) -> tuple[_GitWords, str | None]:
     """git 引数を検査し、(パス候補, 不許可理由) を返す。"""
-    paths: list[str] = []
+    found = _GitWords()
     i = 0
     while i < len(args) and args[i].startswith("-"):
         tok = args[i]
         if tok == "-C":
             if i + 1 >= len(args):
-                return paths, "git -C without a path"
-            paths.append(args[i + 1])
+                return found, "git -C without a path"
+            found.dirs.append(args[i + 1])
             i += 2
             continue
         if tok in _GIT_GLOBAL_NOARG:
             i += 1
             continue
         if tok == "--version":
-            return paths, None
-        return paths, f"git global option {tok}"
+            return found, None
+        return found, f"git global option {tok}"
     if i >= len(args):
-        return paths, "bare git"
+        return found, "bare git"
     sub, rest = args[i], args[i + 1 :]
     for t in rest:
         if t in _GIT_FORBIDDEN_EXACT or _forbidden_option(t, _GIT_FORBIDDEN_PREFIXES, frozenset()):
-            return paths, f"git option {t}"
+            return found, f"git option {t}"
         if sub == "grep" and _forbidden_option(t, _GIT_GREP_FORBIDDEN_PREFIXES, _GIT_GREP_SHORT):
-            return paths, f"git grep option {t}"
+            return found, f"git grep option {t}"
     for t in _option_values(rest):
-        paths.extend(_git_path_forms(t))
+        found.add(t)
     if sub in _GIT_UNCONDITIONAL:
         for t in _positionals(rest):
-            paths.extend(_git_path_forms(t))
-        return paths, None
+            found.add(t)
+        return found, None
     check = _GIT_CONDITIONAL.get(sub)
     if check is None:
-        return paths, f"git subcommand {sub}"
+        return found, f"git subcommand {sub}"
     if not check(rest):
-        return paths, f"git {sub} with non-listing arguments"
+        return found, f"git {sub} with non-listing arguments"
     for t in _positionals(rest):
-        paths.extend(_git_path_forms(t))
-    return paths, None
+        found.add(t)
+    return found, None
+
+
+def _git_top(place: Path) -> Path | None:
+    """``place`` から上へ辿って最初に ``.git`` のあるディレクトリ（無ければ None）。"""
+    for folder in (place, *place.parents):
+        if os.path.lexists(folder / ".git"):
+            return folder
+    return None
 
 
 @dataclass
@@ -723,6 +753,58 @@ def _check_reading(
         rel = "" if resolved == jail.root else resolved.relative_to(jail.root).as_posix()
         if secrets.matches(rel) or secrets.matches(os.path.basename(t)):
             hits.append(rel or t)
+    return None
+
+
+def _check_git_places(
+    found: _GitWords,
+    cwd: Path,
+    jail: WorkspaceJail,
+    secrets: SecretMatcher,
+    hits: list[str],
+    unusable: list[str],
+    opened: list[tuple[str, str]],
+) -> str | None:
+    """git が -C を辿った場所とリポジトリの根から読む語を検査する（シェルの場所からの読みは別）。"""
+    place = cwd
+    for word in found.dirs:
+        entered: list[tuple[str, str]] = []
+        why = _check_path(word, place, jail, secrets, hits, unusable, entered)
+        if why is None and len(entered) != 1:
+            why = f"git -C does not name one directory: {word}"
+        if why is not None:
+            return why
+        opened.extend(entered)
+        place = Path(entered[0][1])
+    refused: list[str | None] = []
+    if place != cwd:
+        for tok in found.words:
+            refused.append(_check_path(tok, place, jail, secrets, hits, unusable, opened))
+    top = _git_top(place)
+    if top is not None and top != place:
+        for tok in found.from_top:
+            refused.append(_check_from_top(tok, top, jail, secrets, hits, unusable, opened))
+    return next((why for why in refused if why is not None), None)
+
+
+def _check_from_top(
+    tok: str,
+    top: Path,
+    jail: WorkspaceJail,
+    secrets: SecretMatcher,
+    hits: list[str],
+    unusable: list[str],
+    opened: list[tuple[str, str]],
+) -> str | None:
+    """git がリポジトリの根 ``top`` から読む語を検査する。"""
+    if top.is_relative_to(jail.root):
+        return _check_path(tok, top, jail, secrets, hits, unusable, opened)
+    # The repository starts above the workspace: only a path that comes back into it is read here
+    back_hits: list[str] = []
+    back: list[tuple[str, str]] = []
+    if _check_path(tok, top, jail, secrets, back_hits, [], back) is None:
+        hits.extend(back_hits)
+        opened.extend(back)
     return None
 
 
@@ -969,6 +1051,7 @@ def evaluate_auto_allow(
             unresolved = unresolved or f"{head}: {why}"
         candidates: list[str] = list(seg.extra_paths)
         unopened: frozenset[int] = frozenset()
+        git: _GitWords | None = None
         if head == "cd":
             new_cwd, names, why = _apply_cd(seg, cwd, names, jail, env)
             if new_cwd is None:
@@ -976,10 +1059,11 @@ def evaluate_auto_allow(
             reads.append((seg.words[-1], str(new_cwd)))
             cwd = new_cwd
         elif head == "git":
-            paths, why = _git_candidates(args)
+            found, why = _git_candidates(args)
             if why is not None:
                 return _reject(why)
-            candidates.extend(paths)
+            candidates.extend((*found.dirs, *found.words))
+            git = found
         elif head in _PATH_ARG_COMMANDS:
             words = list(_path_candidates(args))
             first = len(candidates)
@@ -991,6 +1075,9 @@ def evaluate_auto_allow(
             refused = [] if i in unopened else unusable
             opened = None if i in unopened else reads
             why = _check_path(tok, cwd, jail, secrets, hits, refused, opened)
+            unresolved = unresolved or why
+        if git is not None:
+            why = _check_git_places(git, cwd, jail, secrets, hits, unusable, reads)
             unresolved = unresolved or why
     opened_paths = tuple(dict.fromkeys(reads))
     if hits:
