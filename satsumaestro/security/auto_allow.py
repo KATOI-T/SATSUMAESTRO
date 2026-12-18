@@ -221,15 +221,28 @@ class CommandRule:
     forbidden_tokens: frozenset[str] = frozenset()
     forbidden_prefixes: tuple[str, ...] = ()
     forbidden_short: frozenset[str] = frozenset()
+    # Options that read the names of the files to open from a file. They write nothing, and are
+    # refused because those names are never checked against the workspace and the secret patterns
+    indirect_tokens: frozenset[str] = frozenset()
+    indirect_prefixes: tuple[str, ...] = ()
+    indirect_short: frozenset[str] = frozenset()
     value_opts: frozenset[str] = frozenset()
     max_positionals: int | None = None
     extra: Callable[[list[str], Path], str | None] | None = None
 
-    def violation(self, args: list[str], cwd: Path) -> str | None:
+    def violation(self, args: list[str], cwd: Path, *, writes_only: bool = False) -> str | None:
+        """断る理由。``writes_only`` なら、ファイルから名前を読むだけのオプションは数えない。"""
+        tokens = self.forbidden_tokens
+        prefixes = self.forbidden_prefixes
+        short = self.forbidden_short
+        if not writes_only:
+            tokens = tokens | self.indirect_tokens
+            prefixes = prefixes + self.indirect_prefixes
+            short = short | self.indirect_short
         for tok in args:
-            if tok in self.forbidden_tokens:
+            if tok in tokens:
                 return f"option {tok}"
-            if _forbidden_option(tok, self.forbidden_prefixes, self.forbidden_short):
+            if _forbidden_option(tok, prefixes, short):
                 return f"option {tok}"
         if self.max_positionals is not None:
             count = len(_positionals(args, self.value_opts))
@@ -358,9 +371,9 @@ _RULES: dict[str, CommandRule] = {
                 "-fprintf",
                 "-fprint0",
                 "-fls",
-                "-files0-from",
             }
-        )
+        ),
+        indirect_tokens=frozenset({"-files0-from"}),
     ),
     "grep": CommandRule(
         forbidden_prefixes=("--recursive", "--dereference-recursive", "--directories"),
@@ -379,19 +392,13 @@ _RULES: dict[str, CommandRule] = {
         forbidden_short=frozenset({"L", "u", "."}),
         extra=_rg_rule,
     ),
-    # Options that read the names of the files to open from a file are refused:
-    # those names are never checked against the workspace and the secret patterns
     "sort": CommandRule(
-        forbidden_prefixes=(
-            "--output",
-            "--temporary-directory",
-            "--compress-program",
-            "--files0-from",
-        ),
+        forbidden_prefixes=("--output", "--temporary-directory", "--compress-program"),
         forbidden_short=frozenset({"o", "T"}),
+        indirect_prefixes=("--files0-from",),
     ),
-    "wc": CommandRule(forbidden_prefixes=("--files0-from",)),
-    "du": CommandRule(forbidden_prefixes=("--files0-from",)),
+    "wc": CommandRule(indirect_prefixes=("--files0-from",)),
+    "du": CommandRule(indirect_prefixes=("--files0-from",)),
     "uniq": CommandRule(value_opts=frozenset({"-f", "-s", "-w"}), max_positionals=1),
     "xxd": CommandRule(
         value_opts=frozenset({"-c", "-l", "-s", "-g", "-o", "-cols", "-len", "-seek"}),
@@ -399,7 +406,10 @@ _RULES: dict[str, CommandRule] = {
     ),
     "tree": CommandRule(forbidden_short=frozenset({"o"})),
     "file": CommandRule(
-        forbidden_prefixes=("--compile", "--files-from"), forbidden_short=frozenset({"C", "f"})
+        forbidden_prefixes=("--compile",),
+        forbidden_short=frozenset({"C"}),
+        indirect_prefixes=("--files-from",),
+        indirect_short=frozenset({"f"}),
     ),
     "date": CommandRule(
         forbidden_prefixes=("--set", "--file"),
@@ -418,7 +428,7 @@ _RULES["fgrep"] = _RULES["grep"]
 _RULES.update(
     dict.fromkeys(
         ("md5sum", "sha1sum", "sha256sum", "shasum"),
-        CommandRule(forbidden_prefixes=("--check",), forbidden_short=frozenset({"c"})),
+        CommandRule(indirect_prefixes=("--check",), indirect_short=frozenset({"c"})),
     )
 )
 

@@ -140,14 +140,57 @@ def test_the_state_guard_reads_arch_with_arguments_as_a_possible_write(ws: Path)
     assert state_write_guard.check_bash("arch && cat .satsuma/policy.md", ws) is None
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "sort --files0-from={}",
+        "sort --files0-from {}",
+        "wc --files0-from={}",
+        "du --files0-from={}",
+        "find . -files0-from {}",
+        "file -f {}",
+        "file --files-from={}",
+        "md5sum -c {}",
+        "shasum --check {}",
+    ],
+)
+def test_the_state_guard_reads_a_list_option_as_a_read(ws: Path, command: str) -> None:
+    assert state_write_guard.check_bash(command.format(".satsuma/list0"), ws) is None
+    assert state_write_guard.config_file_bash(command.format(".env"), ws) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "sort -o {} f",
+        "sort --output={} f",
+        "sort --files0-from=list0 -o {}",
+        "sort -T {} f",
+        "file -C -m {}",
+        "file -f list0 -C -m {}",
+        "arch -arm64 sort --files0-from=list0 -o {}",
+    ],
+)
+def test_the_state_guard_still_reads_a_write_option_as_a_write(ws: Path, command: str) -> None:
+    assert state_write_guard.check_bash(command.format(".satsuma/out"), ws) is not None
+    assert state_write_guard.config_file_bash(command.format(".env"), ws) == ws / ".env"
+
+
+def test_the_state_guard_still_stops_a_find_that_deletes_after_a_list_option(ws: Path) -> None:
+    (ws / ".satsuma").mkdir()
+    assert state_write_guard.check_bash("find .satsuma -files0-from list0 -delete", ws) is not None
+
+
 class _Capture:
     def __init__(self) -> None:
         self.calls: list[str] = []
+        self.warnings: list[str | None] = []
 
     def decide(
         self, call: ToolUse, required: PermissionMode, warning: str | None = None
     ) -> PermissionOutcome:
         self.calls.append(str(call.input.get("command")))
+        self.warnings.append(warning)
         return PermissionOutcome(decision="deny", reason="captured")
 
 
@@ -195,14 +238,44 @@ async def test_the_runtime_does_not_run_it_unasked(
     assert not made or not (ws / made).exists()
 
 
-# server.key, not .env: a command naming .env already asks as one that may write an agent setting
-@pytest.mark.parametrize("command", ["sort --files0-from=server.key", "md5sum -c server.key"])
+_LISTS_A_SECRET = [
+    "sort --files0-from=server.key",
+    "md5sum -c server.key",
+    "sort --files0-from=.env",
+    "wc --files0-from=.env",
+    "find . -files0-from .env",
+    "file -f .env",
+    "shasum --check .env",
+]
+
+
+@pytest.mark.parametrize("mode", [PermissionMode.READ_ONLY, PermissionMode.WORKSPACE_WRITE])
+@pytest.mark.parametrize("command", _LISTS_A_SECRET)
 async def test_secret_access_deny_denies_a_refused_command_that_names_a_secret_file(
-    ws: Path, command: str
+    ws: Path, mode: PermissionMode, command: str
 ) -> None:
     config = RuntimeConfig(max_iterations=1, permission=PermissionConfig(secret_access="deny"))
     prompter = _Capture()
-    block = await _run(ws, PermissionMode.WORKSPACE_WRITE, command, prompter, config)
+    block = await _run(ws, mode, command, prompter, config)
     assert prompter.calls == []
     assert "secret file access denied" in block.output
     assert "KEY=1" not in block.output
+
+
+@pytest.mark.parametrize("command", _LISTS_A_SECRET)
+async def test_the_card_of_a_refused_command_that_names_a_secret_file_says_so(
+    ws: Path, command: str
+) -> None:
+    prompter = _Capture()
+    await _run(
+        ws, PermissionMode.WORKSPACE_WRITE, command, prompter, RuntimeConfig(max_iterations=1)
+    )
+    secret = ".env" if ".env" in command else "server.key"
+    assert prompter.warnings == [f"secret file: {secret}"]
+
+
+async def test_a_write_option_that_names_env_still_asks_as_a_settings_write(ws: Path) -> None:
+    config = RuntimeConfig(max_iterations=1, permission=PermissionConfig(secret_access="deny"))
+    prompter = _Capture()
+    await _run(ws, PermissionMode.WORKSPACE_WRITE, "sort -o .env f", prompter, config)
+    assert prompter.warnings == ["agent settings file: .env"]

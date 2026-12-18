@@ -397,7 +397,8 @@ def _line_read_only(line: str, workspace: Path) -> bool:
             return False
         args = seg.words[1:]
         rule = None if head in _CANNOT_WRITE else _RULES.get(head)
-        if rule is not None and rule.violation(args, workspace) is not None:
+        # An option that only reads file names from a file leaves the command a read
+        if rule is not None and rule.violation(args, workspace, writes_only=True) is not None:
             return False
         if head == "git" and _git_candidates(args)[1] is not None:
             return False
