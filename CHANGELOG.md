@@ -22,6 +22,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   held for confirmation. A command that names `.satsuma/` and has a newline inside quotes or a
   line ending in `\` is now refused as well.
   ([#84](https://github.com/KATOI-T/SATSUMAESTRO/issues/84))
+- Path rules in `.satsuma/policy.md` now apply to the bash commands that run without asking. With
+  `- * when path glob:secrets/**` under Deny, `read_file secrets/x.txt` was refused, but
+  `cat secrets/x.txt`, `head -n 1 secrets/x.txt`, `cat secrets/*` and `cd secrets && cat x.txt`
+  ran with no card in `read-only` and `workspace-write`. Such a command is now refused when a file
+  or directory it opens is under a Deny rule, and asks, with the rule on the card, when it is under
+  an Ask rule. A rule for `*` or `bash` applies, and a rule for `read_file` alone still applies
+  only to `read_file`. Path rules are still matched against the paths a tool or command names, not
+  the files it walks, such as `grep_search` on a directory or `git diff`. The card also keeps the
+  note on a secret file when the command check adds its own warning, such as the one on `../`.
 - A read-only bash command no longer runs without asking when it can run another command or open
   files the check did not see. `arch` with arguments, which on macOS runs the command written
   after it, now asks. So do `sort`, `wc` and `du` with `--files0-from`, `find -files0-from`,

@@ -20,6 +20,14 @@ mode: workspace-write
 #   - <tool> when <field> re:<regex>  regex match / 正規表現に合うとき
 #   <field>: command (bash) | path (files) | url (web)
 #
+# A path rule for * or bash also covers the files a bash command opens when the command would run
+# without asking (cat, head, ls and the like): Deny refuses it, Ask asks. Other bash commands are
+# not read for paths; stop them with a command rule. A path rule does not cover the files a tool
+# walks, such as grep_search on a folder or git diff.
+# * か bash の path の規則は、確認なしで動く bash（cat・head・ls など）が開くファイルにも効く
+# （Deny は拒否、Ask は確認）。ほかの bash はパスを読まないので command の規則で止める。
+# ツールがたどった先のファイル（フォルダを指した grep_search・git diff など）には効かない。
+#
 # A path is matched as resolved from the working directory: ./src/a.py, lib/../src/a.py and an
 # absolute path all become src/a.py, links are followed, and a path outside stays absolute.
 # Deny and Ask also match the path as written, and with letter case ignored.
