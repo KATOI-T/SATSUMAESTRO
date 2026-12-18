@@ -250,6 +250,10 @@ class PermissionPolicy(BaseModel):
         """``## Allow`` に当たった呼び出しを、ツールが求めるモードの点で通してよいか。"""
         return required is PermissionMode.PROMPT or mode_le(required, self.mode)
 
+    def escalates(self, required: PermissionMode) -> bool:
+        """規則も覚えた許可も無いとき、基準のモードだけで ``required`` の呼び出しが確認になるか。"""
+        return self._by_mode(required).origin == "mode-escalation"
+
     def _by_mode(self, required: PermissionMode) -> PermissionOutcome:
         """どの規則にも当たらなかった呼び出しを、基準のモードで決める。"""
         if self.mode is PermissionMode.ALLOW:
