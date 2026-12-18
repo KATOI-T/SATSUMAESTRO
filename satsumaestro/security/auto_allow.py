@@ -106,6 +106,8 @@ class AutoAllowVerdict:
     kind: Literal["allow", "reject", "secret"]
     reason: str = ""
     paths: tuple[str, ...] = ()
+    # Files and directories the command opens: (the word as written, the resolved absolute path)
+    reads: tuple[tuple[str, str], ...] = ()
 
 
 def _reject(reason: str) -> AutoAllowVerdict:
@@ -659,8 +661,9 @@ def _check_path(
     secrets: SecretMatcher,
     hits: list[str],
     unusable: list[str],
+    opened: list[tuple[str, str]] | None = None,
 ) -> str | None:
-    """``tok`` が workspace 内へ解決されるか検査し、秘密該当を ``hits`` へ積む。"""
+    """``tok`` を検査し、秘密該当を ``hits`` へ、開く先を ``opened`` へ積む。"""
     if tok.startswith("~") or "=~" in tok or ":~" in tok:
         return f"tilde expansion: {tok}"
     if _BRACE_EXPANSION.search(tok):
@@ -678,7 +681,7 @@ def _check_path(
             why = why or f"path read from a place the command does not show: {tok}"
             continue
         # 断った読み方の後も、残りの読み方の秘密を見る
-        found = _check_reading(text, place, jail, secrets, hits, unusable)
+        found = _check_reading(text, place, jail, secrets, hits, unusable, opened)
         why = why or found
     return why
 
@@ -690,6 +693,7 @@ def _check_reading(
     secrets: SecretMatcher,
     hits: list[str],
     unusable: list[str],
+    opened: list[tuple[str, str]] | None = None,
 ) -> str | None:
     """``cwd`` で読んだ ``text`` を検査する（:func:`_check_path` の読み方 1 つ分）。"""
     # Windows は、展開の前に Git Bash の読み方で写す（写さずに /c/proj/.en* を展開すると 0 件）。
@@ -714,6 +718,8 @@ def _check_reading(
             resolved = read_as
         except PathEscapeError:
             return f"outside workspace: {t}"
+        if opened is not None:
+            opened.append((t, str(resolved)))
         rel = "" if resolved == jail.root else resolved.relative_to(jail.root).as_posix()
         if secrets.matches(rel) or secrets.matches(os.path.basename(t)):
             hits.append(rel or t)
@@ -946,6 +952,7 @@ def evaluate_auto_allow(
     # （Windows は HEAD:.env の形を名前で断る。その後ろの .env まで見て、秘密と分かる）
     unresolved: str | None = None
     unusable: list[str] = []
+    reads: list[tuple[str, str]] = []
     for seg in segments:
         head = seg.words[0]
         if "=" in head and _ENV_NAME.match(head.split("=", 1)[0]):
@@ -966,6 +973,7 @@ def evaluate_auto_allow(
             new_cwd, names, why = _apply_cd(seg, cwd, names, jail, env)
             if new_cwd is None:
                 return _reject(f"cd: {why}")
+            reads.append((seg.words[-1], str(new_cwd)))
             cwd = new_cwd
         elif head == "git":
             paths, why = _git_candidates(args)
@@ -981,16 +989,20 @@ def evaluate_auto_allow(
             # 開かない語（検索語・文字の集合）は、Windows が読み替える名前の形でも断らない。
             # 外と秘密の検査は、ほかの語と同じに掛ける
             refused = [] if i in unopened else unusable
-            why = _check_path(tok, cwd, jail, secrets, hits, refused)
+            opened = None if i in unopened else reads
+            why = _check_path(tok, cwd, jail, secrets, hits, refused, opened)
             unresolved = unresolved or why
+    opened_paths = tuple(dict.fromkeys(reads))
     if hits:
         unique = tuple(dict.fromkeys(hits))
-        return AutoAllowVerdict(kind="secret", reason="secret file", paths=unique)
+        return AutoAllowVerdict(
+            kind="secret", reason="secret file", paths=unique, reads=opened_paths
+        )
     if unresolved is not None:
         return _reject(unresolved)
     if unusable:
         return _reject(f"path not usable on Windows: {unusable[0]}")
-    return AutoAllowVerdict(kind="allow")
+    return AutoAllowVerdict(kind="allow", reads=opened_paths)
 
 
 def is_provably_read_only(

@@ -165,7 +165,12 @@ from satsumaestro.providers.retry import (
 )
 from satsumaestro.security import output_guard, state_write_guard
 from satsumaestro.security.allowlist import PermissionResolver
-from satsumaestro.security.auto_allow import SecretMatcher, evaluate_auto_allow, secret_path_hit
+from satsumaestro.security.auto_allow import (
+    AutoAllowVerdict,
+    SecretMatcher,
+    evaluate_auto_allow,
+    secret_path_hit,
+)
 from satsumaestro.security.bash_pipeline import review_command
 from satsumaestro.security.deletion_guard import (
     PROHIBITED_DELETION_GUIDANCE,
@@ -177,7 +182,12 @@ from satsumaestro.security.deletion_guard import (
 from satsumaestro.security.enforcer import PermissionMode, classify, mode_le
 from satsumaestro.security.external_reads import WEB_TOOLS, ExternalReads
 from satsumaestro.security.jail import PATH_ESCAPE_PREFIX, WorkspaceJail
-from satsumaestro.security.policy import PermissionOutcome, PermissionPolicy, rule_input
+from satsumaestro.security.policy import (
+    PermissionOutcome,
+    PermissionPolicy,
+    RuleInput,
+    rule_input,
+)
 from satsumaestro.security.self_invocation_guard import (
     PROHIBITED_SELF_INVOCATION_GUIDANCE,
     PROHIBITED_SELF_INVOCATION_REPEAT,
@@ -2410,6 +2420,22 @@ class ConversationRuntime:
         )
         return asked, f"secret file: {hit}"
 
+    def _read_path_rule(self, verdict: AutoAllowVerdict) -> PermissionOutcome | None:
+        """自動許可が読んだ bash の開く先に当たる policy の Deny（無ければ Ask）の規則。"""
+        if verdict.kind == "reject" or not verdict.reads:
+            return None
+        base = self.policy.base if isinstance(self.policy, PermissionResolver) else self.policy
+        root = self._ctx.jail.root
+        inputs = [
+            RuleInput(rule_input({"path": resolved}, root), {"path": written})
+            for written, resolved in verdict.reads
+        ]
+        found = base.path_rule("bash", inputs)
+        if found is None:
+            return None
+        hit, index = found
+        return hit.model_copy(update={"reason": f"{hit.reason} (reads {inputs[index]['path']})"})
+
     def _hold_config_write(
         self, tool_name: str, inp: object, outcome: PermissionOutcome
     ) -> tuple[PermissionOutcome, str] | None:
@@ -2822,7 +2848,11 @@ class ConversationRuntime:
                     secrets=self._secret_matcher,
                     env=self._ctx.env,
                 )
-                if verdict_aa.kind == "allow":
+                # Deny and Ask rules on the paths the command opens come before auto-allow
+                ruled = self._read_path_rule(verdict_aa)
+                if ruled is not None and ruled.decision == "deny":
+                    outcome = ruled
+                elif verdict_aa.kind == "allow" and ruled is None:
                     outcome = PermissionOutcome(
                         decision="allow",
                         reason="auto-allow: provably read-only",
@@ -2842,6 +2872,8 @@ class ConversationRuntime:
                         )
                     else:
                         warning = f"secret file: {paths}"
+                if ruled is not None and outcome.decision == "ask":
+                    warning = ruled.reason if warning is None else f"{warning}; {ruled.reason}"
             if counters is not None and call.name == "bash" and outcome.origin != "auto-allow":
                 counters.mutating_attempted += 1
             over = (
@@ -2873,7 +2905,9 @@ class ConversationRuntime:
                 if verdict.kind == "block":
                     return _err_block(call, f"blocked by bash validation: {verdict.message}")
                 if verdict.kind == "warn":
-                    warning = verdict.message
+                    # Keep the notes on secret files and policy rules found above
+                    note = verdict.message
+                    warning = note if warning is None else f"{warning}; {note}"
                     if outcome.decision == "allow":
                         outcome = PermissionOutcome(decision="ask", reason=verdict.message)
             if outcome.decision == "ask" and call.name == "bash":
