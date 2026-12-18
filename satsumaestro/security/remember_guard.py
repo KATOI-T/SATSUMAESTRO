@@ -137,24 +137,33 @@ def _simple_blocker(name: str, args: list[str]) -> str | None:
                     return reason
         return None
     if name == "arch":
-        # arch runs only the command after its options; the words after it are its arguments
-        start = arch_command_start(args)
-        if start < len(args) and args[start] in ("-", "--"):
-            # arch fails on a lone - or --; read the next word as the command all the same
-            start += 1
-        if start >= len(args):
-            return None
-        reason = _simple_blocker(command_name(args[start]), args[start + 1 :])
-        if reason is None and arch_picks_program(args):
-            # with no architecture, ARCHPREFERENCE or a settings file may pick another program
-            return UNPARSABLE
-        return reason
+        return _arch_blocker(args)
     if name in _EXEC_WRAPPERS or exec_wrapper(name):
         for i, word in enumerate(args):
             reason = _simple_blocker(command_name(word), args[i + 1 :])
             if reason is not None:
                 return reason
     return None
+
+
+def _arch_blocker(words: list[str]) -> str | None:
+    """arch が動かすコマンドの判定。重ねた arch は再帰せず、位置を進めて下りる。"""
+    i, picked = 0, False
+    while True:
+        # arch runs only the command after its options; the words after it are its arguments
+        start = arch_command_start(words, i)
+        if start < len(words) and words[start] in ("-", "--"):
+            # arch fails on a lone - or --; read the next word as the command all the same
+            start += 1
+        if start >= len(words):
+            return UNPARSABLE if picked else None
+        # with no architecture, ARCHPREFERENCE or a settings file may pick another program
+        picked = picked or arch_picks_program(words, i)
+        name = command_name(words[start])
+        if name != "arch":
+            break
+        i = start + 1
+    return _simple_blocker(name, words[start + 1 :]) or (UNPARSABLE if picked else None)
 
 
 def _git_blocker(args: list[str]) -> str | None:

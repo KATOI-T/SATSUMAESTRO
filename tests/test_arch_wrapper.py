@@ -221,6 +221,51 @@ def test_always_allow_reads_repeated_arch_words_once_each(monkeypatch: pytest.Mo
     assert calls <= 17
 
 
+@pytest.mark.parametrize("depth", [1000, 5000])
+@pytest.mark.parametrize(
+    ("tail", "blocker"),
+    [
+        ("ls", None),
+        ("rm -rf y", "deletion"),
+        ("sudo ls", "privilege"),
+        ("arch ls", "unparsable"),
+        ("arch", None),
+    ],
+)
+def test_always_allow_reads_arch_nested_past_the_recursion_limit(
+    depth: int, tail: str, blocker: str | None
+) -> None:
+    assert remember_blocker("bash", {"command": "arch -arm64 " * depth + tail}) == blocker
+
+
+def test_always_allow_keeps_an_outer_arch_that_may_run_another_program() -> None:
+    command = "arch " + "arch -arm64 " * 2000 + "ls"
+    assert remember_blocker("bash", {"command": command}) == remember_guard.UNPARSABLE
+
+
+@pytest.mark.parametrize(
+    ("command", "blocker"),
+    [
+        ("arch -arm64 arch ls", "unparsable"),
+        ("arch arch -arm64 ls", "unparsable"),
+        ("arch arch -arm64 rm -rf y", "deletion"),
+        ("arch arch", "unparsable"),
+        ("arch -arm64 arch", None),
+        ("arch -arm64 arch -d X", None),
+        ("arch -arm64 arch -x86_64 ls", None),
+        ("arch -arm64 arch -x86_64 ls rm x", None),
+        ("arch -arm64 arch -x86_64 sudo ls", "privilege"),
+        ("arch -arm64 arch -x86_64 git push --force", "git:push"),
+        ("arch -arm64 arch -x86_64 env rm -rf y", "deletion"),
+        ("arch -arm64 arch -- rm -rf y", "deletion"),
+        ("arch -arm64 -d arch rm ls", "deletion"),
+        ("arch -arm64 arch -d arch ls", "unparsable"),
+    ],
+)
+def test_always_allow_reads_each_nested_arch(command: str, blocker: str | None) -> None:
+    assert remember_blocker("bash", {"command": command}) == blocker
+
+
 @pytest.mark.parametrize(
     ("words", "picks"),
     [
