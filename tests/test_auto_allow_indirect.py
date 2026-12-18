@@ -135,9 +135,48 @@ def test_the_usual_forms_stay_read_only(ws: Path, command: str) -> None:
     assert _verdict(command, ws) == "allow"
 
 
-def test_the_state_guard_reads_arch_with_arguments_as_a_possible_write(ws: Path) -> None:
+def test_the_state_guard_reads_the_command_arch_runs(ws: Path) -> None:
     assert state_write_guard.check_bash("arch -arm64 cp f .satsuma/policy.md", ws) is not None
     assert state_write_guard.check_bash("arch && cat .satsuma/policy.md", ws) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "arch -arm64 cat {}",
+        "arch -arm64 cat f; cat {}",
+        "arch -arm64 ls; cat {}",
+        "arch -arm64 ls && cat {}",
+        "arch -x86_64 -arch arm64 -d X wc -l {}",
+        "arch -arm64 arch -x86_64 cat {}",
+        "arch -arm64 sort --files0-from={}",
+        "arch -arm64 git status; cat {}",
+        "arch -d X; cat {}",
+    ],
+)
+def test_the_state_guard_reads_a_read_that_arch_runs_as_a_read(ws: Path, command: str) -> None:
+    assert state_write_guard.check_bash(command.format(".satsuma/policy.md"), ws) is None
+    assert state_write_guard.config_file_bash(command.format(".env"), ws) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "arch -arm64 cp f {}",
+        "arch -arm64 tee {}",
+        "arch -arm64 sort -o {} f",
+        "arch -arm64 arch -x86_64 cp f {}",
+        "arch -arm64 -- cp f {}",
+        "arch -arm64 /bin/cp f {}",
+        "arch -arm64 cat f; cp f {}",
+        "arch -arm64 git log --output={}",
+    ],
+)
+def test_the_state_guard_still_reads_a_write_that_arch_runs_as_a_write(
+    ws: Path, command: str
+) -> None:
+    assert state_write_guard.check_bash(command.format(".satsuma/out"), ws) is not None
+    assert state_write_guard.config_file_bash(command.format(".env"), ws) == ws / ".env"
 
 
 @pytest.mark.parametrize(
@@ -260,6 +299,28 @@ async def test_secret_access_deny_denies_a_refused_command_that_names_a_secret_f
     assert prompter.calls == []
     assert "secret file access denied" in block.output
     assert "KEY=1" not in block.output
+
+
+_ARCH_NEXT_TO_A_SECRET = ["arch -arm64 cat f; cat .env", "arch -arm64 ls; cat .env"]
+
+
+@pytest.mark.parametrize("command", _ARCH_NEXT_TO_A_SECRET)
+async def test_secret_access_deny_denies_a_secret_read_next_to_arch(ws: Path, command: str) -> None:
+    config = RuntimeConfig(max_iterations=1, permission=PermissionConfig(secret_access="deny"))
+    prompter = _Capture()
+    block = await _run(ws, PermissionMode.WORKSPACE_WRITE, command, prompter, config)
+    assert prompter.calls == []
+    assert "secret file access denied" in block.output
+    assert "KEY=1" not in block.output
+
+
+@pytest.mark.parametrize("command", _ARCH_NEXT_TO_A_SECRET)
+async def test_the_card_of_a_secret_read_next_to_arch_says_so(ws: Path, command: str) -> None:
+    prompter = _Capture()
+    await _run(
+        ws, PermissionMode.WORKSPACE_WRITE, command, prompter, RuntimeConfig(max_iterations=1)
+    )
+    assert prompter.warnings == ["secret file: .env"]
 
 
 @pytest.mark.parametrize("command", _LISTS_A_SECRET)

@@ -36,6 +36,8 @@ from satsumaestro.security.deletion_guard import (
     _settled,
     _unwrap,
     _where,
+    arch_command_start,
+    arch_picks_program,
     script_places,
     start_places,
 )
@@ -391,15 +393,28 @@ def _line_read_only(line: str, workspace: Path) -> bool:
     segments = split_command_segments(line)
     if isinstance(segments, str):
         return False
-    for seg in segments:
-        head = seg.words[0]
+    return all(_words_read_only(seg.words, workspace) for seg in segments)
+
+
+def _words_read_only(words: list[str], workspace: Path) -> bool:
+    """1 つのコマンドが読み取り専用か。機種を書いた arch は、動かすコマンドで見る。"""
+    i = 0
+    while True:
+        head = words[i]
         if "/" in head or "=" in head or head not in _AUTO_ALLOW_COMMANDS:
             return False
-        args = seg.words[1:]
-        rule = None if head in _CANNOT_WRITE else _RULES.get(head)
-        # An option that only reads file names from a file leaves the command a read
-        if rule is not None and rule.violation(args, workspace, writes_only=True) is not None:
+        if head != "arch":
+            break
+        # arch runs only the command after its options; the words after it are its arguments
+        start = arch_command_start(words, i + 1)
+        if start >= len(words):
+            return True
+        if arch_picks_program(words, i + 1):
             return False
-        if head == "git" and _git_candidates(args)[1] is not None:
-            return False
-    return True
+        i = start
+    args = words[i + 1 :]
+    rule = None if head in _CANNOT_WRITE else _RULES.get(head)
+    # An option that only reads file names from a file leaves the command a read
+    if rule is not None and rule.violation(args, workspace, writes_only=True) is not None:
+        return False
+    return not (head == "git" and _git_candidates(args)[1] is not None)
