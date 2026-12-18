@@ -943,6 +943,16 @@ def arch_command_start(words: list[str], i: int = 0) -> int:
     return i
 
 
+def arch_sets_variable(words: list[str], i: int = 0) -> bool:
+    """arch のオプションに、動かすコマンドへ環境変数を渡す ``-e`` があるか。"""
+    while i < len(words) and words[i].startswith("-") and words[i] not in ("-", "--"):
+        option = words[i][1:] if words[i].startswith("--") else words[i]
+        if option.partition("=")[0] == "-e":
+            return True
+        i += 2 if option in _ARCH_VALUE_OPTIONS else 1
+    return False
+
+
 def _skip_wrapper(name: str, words: list[str], i: int, moves: list[str]) -> tuple[list[str], int]:
     """包み ``name`` のオプション（timeout は時間も）を飛ばした語の並びと、中のコマンドの位置。"""
     # この OS でだけの包み（winpty）のオプションは値を取らない

@@ -38,6 +38,7 @@ from satsumaestro.security.deletion_guard import (
     _where,
     arch_command_start,
     arch_picks_program,
+    arch_sets_variable,
     script_places,
     start_places,
 )
@@ -409,7 +410,8 @@ def _words_read_only(words: list[str], workspace: Path) -> bool:
         start = arch_command_start(words, i + 1)
         if start >= len(words):
             return True
-        if arch_picks_program(words, i + 1):
+        # -e hands the command a variable, as an assignment written before it does
+        if arch_picks_program(words, i + 1) or arch_sets_variable(words, i + 1):
             return False
         i = start
     args = words[i + 1 :]

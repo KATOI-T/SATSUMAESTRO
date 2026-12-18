@@ -152,11 +152,41 @@ def test_the_state_guard_reads_the_command_arch_runs(ws: Path) -> None:
         "arch -arm64 sort --files0-from={}",
         "arch -arm64 git status; cat {}",
         "arch -d X; cat {}",
+        "arch -arm64 -d -e cat {}",
+        "arch -arm64 -d=-e cat {}",
+        "arch -arm64 cat -e {}",
+        "arch -arm64 -e X=1; cat {}",
     ],
 )
 def test_the_state_guard_reads_a_read_that_arch_runs_as_a_read(ws: Path, command: str) -> None:
     assert state_write_guard.check_bash(command.format(".satsuma/policy.md"), ws) is None
     assert state_write_guard.config_file_bash(command.format(".env"), ws) is None
+
+
+_GIT_HOOK = (
+    "-e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=core.fsmonitor -e 'GIT_CONFIG_VALUE_0=touch made'"
+)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "arch -arm64 -e X=1 cat {}",
+        "arch -arm64 -e=X=1 cat {}",
+        "arch -arm64 --e X=1 cat {}",
+        "arch -arm64 --e=X=1 cat {}",
+        "arch -e X=1 -arm64 cat {}",
+        "arch -arm64 -d Y -e X=1 cat {}",
+        "arch -arm64 arch -x86_64 -e X=1 cat {}",
+        "arch -arm64 cat f; arch -arm64 -e X=1 cat {}",
+        f"arch -arm64 {_GIT_HOOK} git status {{}}",
+    ],
+)
+def test_the_state_guard_does_not_read_arch_that_sets_a_variable_as_a_read(
+    ws: Path, command: str
+) -> None:
+    assert state_write_guard.check_bash(command.format(".satsuma/policy.md"), ws) is not None
+    assert state_write_guard.config_file_bash(command.format(".env"), ws) == ws / ".env"
 
 
 @pytest.mark.parametrize(
@@ -321,6 +351,24 @@ async def test_the_card_of_a_secret_read_next_to_arch_says_so(ws: Path, command:
         ws, PermissionMode.WORKSPACE_WRITE, command, prompter, RuntimeConfig(max_iterations=1)
     )
     assert prompter.warnings == ["secret file: .env"]
+
+
+async def test_arch_that_sets_a_variable_does_not_reach_the_state_directory(ws: Path) -> None:
+    command = f"arch -arm64 {_GIT_HOOK} git status .satsuma"
+    prompter = _Capture()
+    block = await _run(
+        ws, PermissionMode.WORKSPACE_WRITE, command, prompter, RuntimeConfig(max_iterations=1)
+    )
+    assert prompter.calls == []
+    assert "write prohibited" in block.output
+
+
+@pytest.mark.parametrize("command", ["arch -arm64 -e X=1 cat f; cat .env", "X=1 cat f; cat .env"])
+async def test_a_variable_set_next_to_env_asks_as_a_settings_write(ws: Path, command: str) -> None:
+    config = RuntimeConfig(max_iterations=1, permission=PermissionConfig(secret_access="deny"))
+    prompter = _Capture()
+    await _run(ws, PermissionMode.WORKSPACE_WRITE, command, prompter, config)
+    assert prompter.warnings == ["agent settings file: .env"]
 
 
 @pytest.mark.parametrize("command", _LISTS_A_SECRET)
