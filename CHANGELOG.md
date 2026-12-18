@@ -27,9 +27,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   after it, now asks. So do `sort`, `wc` and `du` with `--files0-from`, `find -files0-from`,
   `file -f` and `--files-from`, and `md5sum`, `sha1sum`, `sha256sum` and `shasum` with `-c` or
   `--check`, which open the files named in another file. `arch` alone still runs without asking.
-  A command refused for such an option, or for one refused before such as `sort -o`, is still
-  reported as naming a secret file when it names one, so `permission.secret_access: deny` denies
-  it.
+  A command refused only for such an option, or for one refused before such as `sort -o`, is
+  still reported as naming a secret file when it names one, so `permission.secret_access: deny`
+  denies it. As before, a command line that needs confirmation for another reason, such as a part
+  given by its path (`cat server.key; /bin/ls`) or a part that is not read-only, is confirmed as
+  an ordinary command, and a write option that names `.env`, such as `sort -o out .env`, asks as
+  a write to SATSUMAESTRO's own settings.
 - The deletion, state-directory and self-invocation guards read the command that `arch` runs, so
   `arch -arm64 rm -rf ..` and `arch -c -arm64 stro repl` are refused as they are without `arch`.
   Read-only mode stops a write that `arch` runs, and `a` does not remember a command run through
