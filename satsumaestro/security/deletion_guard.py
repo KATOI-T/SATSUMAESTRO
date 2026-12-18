@@ -59,6 +59,7 @@ _DIR_ACTIONS = frozenset({"-execdir", "-okdir"})
 _ENV_ESCAPES = {"f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v", "_": " "}
 # 削除の判定で剥がす包みと、値を次の語で取るオプション（短い形の字・長い形）
 _WRAPPER_OPTIONS: dict[str, tuple[str, frozenset[str]]] = {
+    "arch": ("", frozenset()),
     "builtin": ("", frozenset()),
     "caffeinate": ("tw", frozenset()),
     "command": ("", frozenset()),
@@ -84,6 +85,12 @@ _WRAPPER_OPTIONS: dict[str, tuple[str, frozenset[str]]] = {
         ),
     ),
 }
+# The options of the macOS arch are whole words, a second leading dash is ignored,
+# and only these take a value, as the next word or after "="
+_ARCH_VALUE_OPTIONS = frozenset({"-arch", "-d", "-e"})
+# The options that add no architecture (-32 adds none on Apple silicon); with only these,
+# ARCHPREFERENCE or an archSettings file can make arch run another program than the one written
+_ARCH_OTHER_OPTIONS = frozenset({"-32", "-c", "-d", "-e", "-h"})
 # 文を読んで動かすシェルと、値を次の語で取るオプション
 _SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "mksh", "ash", "yash", "fish"})
 _SHELL_VALUE_OPTIONS = frozenset({"-o", "+o", "-O", "+O", "--rcfile", "--init-file"})
@@ -906,15 +913,64 @@ def command_name(word: str) -> str:
     return program_name(word[cut:].casefold())
 
 
+class UnknownProgram(command_words.CommandTooComplex):
+    """書いた名前と違うプログラムが動きうるので、守りが読めないコマンド。"""
+
+
+ARCH_PICKS_PROGRAM = (
+    "arch with no architecture option runs the program that ARCHPREFERENCE or an archSettings "
+    "file names, which may not be the one written"
+)
+
+
+def arch_picks_program(words: list[str], i: int = 0) -> bool:
+    """arch のオプションに機種が無く、動かすプログラムを ARCHPREFERENCE か設定が選びうるか。"""
+    while i < len(words) and words[i].startswith("-") and words[i] not in ("-", "--"):
+        option = words[i][1:] if words[i].startswith("--") else words[i]
+        name, attached, _ = option.partition("=")
+        # arch takes "=" only after an option with a value, and runs nothing for any other
+        if name not in _ARCH_OTHER_OPTIONS or (attached and name not in _ARCH_VALUE_OPTIONS):
+            return False
+        i += 2 if name in _ARCH_VALUE_OPTIONS and not attached else 1
+    return True
+
+
+def arch_command_start(words: list[str], i: int = 0) -> int:
+    """arch のオプション（``--d`` は ``-d``）を ``i`` から飛ばした、動かすコマンドの位置。"""
+    while i < len(words) and words[i].startswith("-") and words[i] not in ("-", "--"):
+        option = words[i][1:] if words[i].startswith("--") else words[i]
+        i += 2 if option in _ARCH_VALUE_OPTIONS else 1
+    return i
+
+
+def arch_sets_variable(words: list[str], i: int = 0) -> bool:
+    """arch のオプションに、動かすコマンドへ環境変数を渡す ``-e`` があるか。"""
+    while i < len(words) and words[i].startswith("-") and words[i] not in ("-", "--"):
+        option = words[i][1:] if words[i].startswith("--") else words[i]
+        if option.partition("=")[0] == "-e":
+            return True
+        i += 2 if option in _ARCH_VALUE_OPTIONS else 1
+    return False
+
+
 def _skip_wrapper(name: str, words: list[str], i: int, moves: list[str]) -> tuple[list[str], int]:
     """包み ``name`` のオプション（timeout は時間も）を飛ばした語の並びと、中のコマンドの位置。"""
     # この OS でだけの包み（winpty）のオプションは値を取らない
     short, long = _WRAPPER_OPTIONS.get(name, ("", frozenset()))
+    if (
+        name == "arch"
+        and arch_picks_program(words, i)
+        and arch_command_start(words, i) < len(words)
+    ):
+        raise UnknownProgram(f"{ARCH_PICKS_PROGRAM}; add an architecture option such as -arm64")
     while i < len(words) and words[i].startswith("-") and (words[i] != "-" or name == "env"):
         word = words[i]
         if word == "--":
             i += 1
             break
+        if name == "arch":
+            i = arch_command_start(words, i)
+            continue
         if name == "command" and not word.startswith("--") and {"v", "V"} & set(word[1:]):
             # command -v と -V は名前を調べるだけで、何も動かさない
             return words, len(words)
@@ -1060,7 +1116,11 @@ def _exec_deletes(args: list[str]) -> bool:
 
 
 def _runs_deleter(words: list[str]) -> bool:
-    return _unwrap(words, moves=[])[1] in _DELETE_COMMANDS
+    try:
+        return _unwrap(words, moves=[])[1] in _DELETE_COMMANDS
+    except UnknownProgram:
+        # the callers read the find actions themselves and refuse that arch there
+        return False
 
 
 def _find_parts(args: list[str]) -> _FindParts:

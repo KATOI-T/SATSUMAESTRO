@@ -221,15 +221,28 @@ class CommandRule:
     forbidden_tokens: frozenset[str] = frozenset()
     forbidden_prefixes: tuple[str, ...] = ()
     forbidden_short: frozenset[str] = frozenset()
+    # Options that read the names of the files to open from a file. They write nothing, and are
+    # refused because those names are never checked against the workspace and the secret patterns
+    indirect_tokens: frozenset[str] = frozenset()
+    indirect_prefixes: tuple[str, ...] = ()
+    indirect_short: frozenset[str] = frozenset()
     value_opts: frozenset[str] = frozenset()
     max_positionals: int | None = None
     extra: Callable[[list[str], Path], str | None] | None = None
 
-    def violation(self, args: list[str], cwd: Path) -> str | None:
+    def violation(self, args: list[str], cwd: Path, *, writes_only: bool = False) -> str | None:
+        """断る理由。``writes_only`` なら、ファイルから名前を読むだけのオプションは数えない。"""
+        tokens = self.forbidden_tokens
+        prefixes = self.forbidden_prefixes
+        short = self.forbidden_short
+        if not writes_only:
+            tokens = tokens | self.indirect_tokens
+            prefixes = prefixes + self.indirect_prefixes
+            short = short | self.indirect_short
         for tok in args:
-            if tok in self.forbidden_tokens:
+            if tok in tokens:
                 return f"option {tok}"
-            if _forbidden_option(tok, self.forbidden_prefixes, self.forbidden_short):
+            if _forbidden_option(tok, prefixes, short):
                 return f"option {tok}"
         if self.max_positionals is not None:
             count = len(_positionals(args, self.value_opts))
@@ -275,6 +288,11 @@ def _jq_rule(args: list[str], cwd: Path) -> str | None:
         if re.search(r"\benv\b", tok):
             return "jq env builtin dumps the environment"
     return None
+
+
+def _arch_rule(args: list[str], cwd: Path) -> str | None:
+    """macOS の arch は引数に書いたコマンドを動かすので、引数の無い形だけを通す。"""
+    return "arguments can name a command for it to run" if args else None
 
 
 _RG_VALUE_OPTS = frozenset(
@@ -354,7 +372,8 @@ _RULES: dict[str, CommandRule] = {
                 "-fprint0",
                 "-fls",
             }
-        )
+        ),
+        indirect_tokens=frozenset({"-files0-from"}),
     ),
     "grep": CommandRule(
         forbidden_prefixes=("--recursive", "--dereference-recursive", "--directories"),
@@ -376,14 +395,22 @@ _RULES: dict[str, CommandRule] = {
     "sort": CommandRule(
         forbidden_prefixes=("--output", "--temporary-directory", "--compress-program"),
         forbidden_short=frozenset({"o", "T"}),
+        indirect_prefixes=("--files0-from",),
     ),
+    "wc": CommandRule(indirect_prefixes=("--files0-from",)),
+    "du": CommandRule(indirect_prefixes=("--files0-from",)),
     "uniq": CommandRule(value_opts=frozenset({"-f", "-s", "-w"}), max_positionals=1),
     "xxd": CommandRule(
         value_opts=frozenset({"-c", "-l", "-s", "-g", "-o", "-cols", "-len", "-seek"}),
         max_positionals=1,
     ),
     "tree": CommandRule(forbidden_short=frozenset({"o"})),
-    "file": CommandRule(forbidden_prefixes=("--compile",), forbidden_short=frozenset({"C"})),
+    "file": CommandRule(
+        forbidden_prefixes=("--compile",),
+        forbidden_short=frozenset({"C"}),
+        indirect_prefixes=("--files-from",),
+        indirect_short=frozenset({"f"}),
+    ),
     "date": CommandRule(
         forbidden_prefixes=("--set", "--file"),
         forbidden_short=frozenset({"s", "f"}),
@@ -393,9 +420,17 @@ _RULES: dict[str, CommandRule] = {
         forbidden_prefixes=("--file",), forbidden_short=frozenset({"F"}), max_positionals=0
     ),
     "jq": CommandRule(extra=_jq_rule),
+    "arch": CommandRule(extra=_arch_rule),
 }
 _RULES["egrep"] = _RULES["grep"]
 _RULES["fgrep"] = _RULES["grep"]
+# A check file names the files to read, as --files0-from does
+_RULES.update(
+    dict.fromkeys(
+        ("md5sum", "sha1sum", "sha256sum", "shasum"),
+        CommandRule(indirect_prefixes=("--check",), indirect_short=frozenset({"c"})),
+    )
+)
 
 _GIT_UNCONDITIONAL = frozenset(
     {
@@ -921,10 +956,10 @@ def evaluate_auto_allow(
             return _reject(f"command not in read-only vocabulary: {head}")
         args = seg.words[1:]
         rule = _RULES.get(head)
-        if rule is not None:
-            why = rule.violation(args, cwd)
-            if why is not None:
-                return _reject(f"{head}: {why}")
+        why = rule.violation(args, cwd) if rule is not None else None
+        if why is not None:
+            # A rule refuses the command after its paths are checked, so a secret one is still named
+            unresolved = unresolved or f"{head}: {why}"
         candidates: list[str] = list(seg.extra_paths)
         unopened: frozenset[int] = frozenset()
         if head == "cd":
