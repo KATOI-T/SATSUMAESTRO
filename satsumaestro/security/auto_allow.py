@@ -223,8 +223,9 @@ class CommandRule:
     forbidden_tokens: frozenset[str] = frozenset()
     forbidden_prefixes: tuple[str, ...] = ()
     forbidden_short: frozenset[str] = frozenset()
-    # Options that read the names of the files to open from a file. They write nothing, and are
-    # refused because those names are never checked against the workspace and the secret patterns
+    # Options that read a file the check does not look at: the option's own file, or the files
+    # named in it. They write nothing, and are refused because those files are never checked
+    # against the workspace and the secret patterns
     indirect_tokens: frozenset[str] = frozenset()
     indirect_prefixes: tuple[str, ...] = ()
     indirect_short: frozenset[str] = frozenset()
@@ -416,6 +417,8 @@ _RULES: dict[str, CommandRule] = {
     "date": CommandRule(
         forbidden_prefixes=("--set", "--file"),
         forbidden_short=frozenset({"s", "f"}),
+        indirect_prefixes=("--reference",),
+        indirect_short=frozenset({"r"}),
         extra=_date_rule,
     ),
     "hostname": CommandRule(
@@ -613,6 +616,8 @@ def _git_top(place: Path) -> Path | None:
 class _Segment:
     words: list[str] = field(default_factory=list)
     extra_paths: list[str] = field(default_factory=list)
+    # The command carries a redirection; when the shell cannot set one up, it skips the command
+    redirected: bool = False
     sep_before: str | None = None
     sep_after: str | None = None
 
@@ -659,14 +664,17 @@ def split_command_segments(command: str) -> list[_Segment] | str:
             if nxt is None or _is_punct(nxt):
                 return "input redirection without a file"
             cur.extra_paths.append(nxt)
+            cur.redirected = True
             i += 2
             continue
         if tok == ">&" and nxt is not None and nxt.isdigit():
             _drop_trailing_fd(cur)
+            cur.redirected = True
             i += 2
             continue
         if tok == ">" and nxt == "/dev/null":
             _drop_trailing_fd(cur)
+            cur.redirected = True
             i += 2
             continue
         return f"operator {tok}"
@@ -1035,8 +1043,16 @@ def evaluate_auto_allow(
     unresolved: str | None = None
     unusable: list[str] = []
     reads: list[tuple[str, str]] = []
+    # A cd after another command of its list runs only if that command succeeds. The commands
+    # joined to it with && and | run only after it; one after ; or || runs either way
+    after_command = False
+    skippable: str | None = None
     for seg in segments:
         head = seg.words[0]
+        if seg.sep_before in (None, ";"):
+            after_command = False
+        if skippable is not None and seg.sep_before in (";", "||"):
+            unresolved = unresolved or f"cd: cd after && may not run: {skippable}"
         if "=" in head and _ENV_NAME.match(head.split("=", 1)[0]):
             return _reject(f"environment assignment prefix: {head}")
         if "/" in head:
@@ -1058,6 +1074,11 @@ def evaluate_auto_allow(
                 return _reject(f"cd: {why}")
             reads.append((seg.words[-1], str(new_cwd)))
             cwd = new_cwd
+            # The paths that follow are still read from the new place, so a secret one is named
+            if seg.redirected:
+                unresolved = unresolved or "cd: cd with a redirection"
+            if after_command:
+                skippable = skippable or seg.words[-1]
         elif head == "git":
             found, why = _git_candidates(args)
             if why is not None:
@@ -1079,6 +1100,7 @@ def evaluate_auto_allow(
         if git is not None:
             why = _check_git_places(git, cwd, jail, secrets, hits, unusable, reads)
             unresolved = unresolved or why
+        after_command = after_command or head != "cd"
     opened_paths = tuple(dict.fromkeys(reads))
     if hits:
         unique = tuple(dict.fromkeys(hits))
