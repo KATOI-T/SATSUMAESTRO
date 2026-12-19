@@ -860,15 +860,19 @@ def _path_candidates(args: list[str]) -> Iterator[str]:
 
 # 最初の位置引数が検索語のコマンド
 _PATTERN_FIRST = frozenset({"grep", "egrep", "fgrep", "rg"})
-# grep が値を取るオプション（-e・-f は検索語を渡す形なので、_unopened が先に見る）
+# Options that take the next word as their value in both GNU and BSD grep. BSD grep reads the
+# number of --context only from --context=N, so --context is left out
 _GREP_VALUE_OPTS = frozenset(
     {
+        "-e",
+        "--regexp",
+        "-f",
+        "--file",
         "-A",
         "--after-context",
         "-B",
         "--before-context",
         "-C",
-        "--context",
         "-m",
         "--max-count",
         "-D",
@@ -881,61 +885,70 @@ _GREP_VALUE_OPTS = frozenset(
         "--binary-files",
     }
 )
+# Options that give the patterns, so that every operand is a file
+_PATTERN_SOURCES = frozenset({"-e", "--regexp", "-f", "--file"})
+_FILE_VALUE_OPTS = frozenset({"-f", "--file", "--exclude-from", "--ignore-file"})
 
 
-def _unopened(head: str, args: list[str], count: int) -> Sequence[int]:
-    """``_path_candidates(args)`` の語のうち、コマンドがファイルとして開かない語の位置。"""
-    # tr は全部（文字の集合）。grep・rg は最初の位置引数（検索語）。検索語をオプションで渡す形
-    # （-e・-f と長い名前・まとめ書き）・単独の -・rg --files では、位置引数は全部開く語とみなす
-    if head == "tr":
-        return range(count)
-    if head not in _PATTERN_FIRST:
-        return ()
-    options = args[: args.index("--")] if "--" in args else args
-    for tok in options:
-        if tok == "-" or (head == "rg" and tok == "--files"):
-            return ()
-        if tok.startswith("--"):
-            name = tok[2:].split("=", 1)[0]
-            if name and ("regexp".startswith(name) or "file".startswith(name)):
-                return ()
-        elif tok.startswith("-") and ("e" in tok or "f" in tok):
-            return ()
-    # 候補はオプションに付いた値が先に並び、その次に位置引数が並ぶ（_path_candidates）。
-    # 検索語は、オプションが次の語で取る値（-A 1 の 1）を飛ばした最初の位置引数
+def _search_words(head: str, args: list[str]) -> tuple[list[str], set[int]]:
+    """grep・rg の検査する語と、そのうちファイルとして開かない語（検索語と値）の位置。"""
     takes = _RG_VALUE_OPTS if head == "rg" else _GREP_VALUE_OPTS
-    slot = sum(1 for _ in _option_values(args))
-    value_next: bool | None = False
-    for tok in options:
-        if value_next:
-            # 値は - で始まっていても値（--label -A）。候補に並ぶのは、- で始まらない値だけ
-            value_next = False
-            if not tok.startswith("-"):
-                slot += 1
-        elif tok.startswith("-"):
-            value_next = _value_follows(tok, takes)
-            if value_next is None:
-                return ()
+    words: list[str] = []
+    unopened: set[int] = set()
+    operands: list[int | None] = []
+    pattern_operand = True
+    # Whether the next word is the value of an option, and whether that value names a file
+    expect: bool | None = None
+    ended = False
+
+    def add_value(word: str, opens: bool) -> None:
+        # A value written after an operand is an operand when POSIXLY_CORRECT ends the options
+        if not opens and not operands:
+            unopened.add(len(words))
+        words.append(word)
+
+    for tok in args:
+        if expect is not None:
+            add_value(tok, expect)
+            expect = None
+        elif ended or tok == "-" or not tok.startswith("-"):
+            operands.append(None if tok == "-" else len(words))
+            if tok != "-":
+                words.append(tok)
+        elif tok == "--":
+            ended = True
+        elif tok.startswith("--"):
+            name, eq, rest = tok.partition("=")
+            opens: bool | None = None
+            if name in takes:
+                opens = name in _FILE_VALUE_OPTS
+                pattern_operand = pattern_operand and name not in _PATTERN_SOURCES
+            elif any(t.startswith(name) for t in takes if t.startswith("--")):
+                # grep takes a shortened name. Its value may be a file, and may give the patterns
+                opens, pattern_operand = True, False
+            elif eq:
+                # A value written to a flag (--color=always) is not a file
+                opens = False
+            pattern_operand = pattern_operand and not (head == "rg" and name == "--files")
+            if opens is not None and eq:
+                add_value(rest, opens)
+            elif opens is not None:
+                expect = opens
         else:
-            break
-    return (slot,) if slot < count else ()
-
-
-def _value_follows(tok: str, takes: frozenset[str]) -> bool | None:
-    """オプション ``tok`` の値が次の語か（決められなければ None）。``takes`` は値を取る名前。"""
-    if tok.startswith("--"):
-        # --opt=value は値を持っている
-        if "=" in tok:
-            return False
-        if tok in takes:
-            return True
-        # GNU の長い名前は途中まででも通る。値を取るオプションの省略かもしれない語は決めない
-        return None if any(name.startswith(tok) for name in takes) else False
-    # まとめ書き（-nA）は、値を取る字が最後にあるときだけ、次の語が値
-    for i, letter in enumerate(tok[1:], start=1):
-        if f"-{letter}" in takes:
-            return i == len(tok) - 1
-    return False
+            # In -ifFILE the letters before f are flags and the rest of the word is the value
+            for i, letter in enumerate(tok[1:], start=1):
+                opt = f"-{letter}"
+                if opt not in takes:
+                    continue
+                pattern_operand = pattern_operand and opt not in _PATTERN_SOURCES
+                if i < len(tok) - 1:
+                    add_value(tok[i + 1 :], opt in _FILE_VALUE_OPTS)
+                else:
+                    expect = opt in _FILE_VALUE_OPTS
+                break
+    if pattern_operand and operands and operands[0] is not None:
+        unopened.add(operands[0])
+    return words, unopened
 
 
 def _apply_cd(
@@ -1085,10 +1098,15 @@ def evaluate_auto_allow(
                 return _reject(why)
             candidates.extend((*found.dirs, *found.words))
             git = found
+        elif head in _PATTERN_FIRST:
+            words, skipped = _search_words(head, args)
+            unopened = frozenset(len(candidates) + i for i in skipped)
+            candidates.extend(words)
         elif head in _PATH_ARG_COMMANDS:
             words = list(_path_candidates(args))
-            first = len(candidates)
-            unopened = frozenset(first + i for i in _unopened(head, args, len(words)))
+            # tr reads its arguments as sets of characters
+            if head == "tr":
+                unopened = frozenset(range(len(candidates), len(candidates) + len(words)))
             candidates.extend(words)
         for i, tok in enumerate(candidates):
             # 開かない語（検索語・文字の集合）は、Windows が読み替える名前の形でも断らない。
