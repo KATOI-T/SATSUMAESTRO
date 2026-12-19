@@ -176,6 +176,101 @@ def test_the_value_of_an_option_is_not_a_read(ws: Path, command: str) -> None:
     assert _reads(ws, command) <= {"notes.txt", "x"}
 
 
+_NO_FILES = "rg: rg requires explicit file arguments (directory search is recursive)"
+
+
+@pytest.mark.parametrize(
+    ("command", "reason"),
+    [
+        # With -e or -f every operand is a path, so . is searched
+        ("rg -e x . notes.txt", "rg: rg target is not a regular file: ."),
+        ("rg --regexp=x . notes.txt", "rg: rg target is not a regular file: ."),
+        ("rg --regexp x . notes.txt", "rg: rg target is not a regular file: ."),
+        ("rg -i -e x . notes.txt", "rg: rg target is not a regular file: ."),
+        ("rg -f notes.txt . notes.txt", "rg: rg target is not a regular file: ."),
+        ("rg -e x keys notes.txt", "rg: rg target is not a regular file: keys"),
+        ("rg -e x -- . notes.txt", "rg: rg target is not a regular file: ."),
+        ("rg --files keys", "rg: rg target is not a regular file: keys"),
+        ("rg x notes.txt -", "rg: rg target is not a regular file: -"),
+        # rg keeps the last of its modes, so after -l or --json the first operand is the pattern
+        ("rg --files -l notes.txt", _NO_FILES),
+        ("rg --files -nc notes.txt", _NO_FILES),
+        ("rg --files --json notes.txt", _NO_FILES),
+        ("rg --files --files-without-match notes.txt", _NO_FILES),
+        ("rg --files --json --no-json notes.txt", _NO_FILES),
+        ("rg -e x", _NO_FILES),
+        ("rg -ie x", _NO_FILES),
+        ("rg -f notes.txt", _NO_FILES),
+        # The word after an option that takes a value is the value, so notes.txt is the pattern
+        ("rg -d 9 notes.txt", _NO_FILES),
+        ("rg -id 9 notes.txt", _NO_FILES),
+        ("rg --max-depth 9 notes.txt", _NO_FILES),
+        ("rg --maxdepth 9 notes.txt", _NO_FILES),
+        ("rg --engine auto notes.txt", _NO_FILES),
+        ("rg --type-clear x notes.txt", _NO_FILES),
+        ("rg --dfa-size-limit 1M notes.txt", _NO_FILES),
+        ("rg --regex-size-limit 1M notes.txt", _NO_FILES),
+        ("rg --field-match-separator : notes.txt", _NO_FILES),
+        ("rg --field-context-separator : notes.txt", _NO_FILES),
+        ("rg --hyperlink-format x notes.txt", _NO_FILES),
+        ("rg --generate man notes.txt", _NO_FILES),
+        ("rg -j 1 notes.txt", _NO_FILES),
+        # rg takes no shortened names and refuses names it does not know
+        ("rg --max-dep 9 x notes.txt", "rg: rg does not take the option --max-dep"),
+        ("rg --colour=never x notes.txt", "rg: rg does not take the option --colour=never"),
+        ("rg -k x notes.txt", "rg: rg does not take the option -k"),
+        ("rg -i5 x notes.txt", "rg: rg does not take the option -i5"),
+    ],
+)
+def test_rg_that_may_search_a_folder_asks(ws: Path, command: str, reason: str) -> None:
+    verdict = _verdict(ws, command)
+    assert (verdict.kind, verdict.reason) == ("reject", reason)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "rg x notes.txt",
+        "rg -e x notes.txt",
+        "rg -ie x notes.txt",
+        "rg -e=x notes.txt",
+        # rg reads -f= as an empty file name, fails on it and searches nothing
+        "rg -f= notes.txt",
+        "rg -d 9 x notes.txt",
+        "rg -d9 x notes.txt",
+        "rg --max-depth=9 x notes.txt",
+        "rg --no-heading -n x notes.txt",
+        "rg --files notes.txt",
+        "rg -l --files notes.txt",
+        "rg --json --files notes.txt",
+        # --no-json leaves only the JSON mode
+        "rg --files --no-json notes.txt",
+        "rg - notes.txt",
+        "rg -- -x notes.txt",
+    ],
+)
+def test_rg_that_names_its_files_runs(ws: Path, command: str) -> None:
+    assert _reads(ws, command) == {"notes.txt"}
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["rg -f=keys/list notes.txt", "rg -if=keys/list notes.txt", "rg -f keys/list notes.txt"],
+)
+def test_rg_reads_the_file_after_an_equals_sign(ws: Path, command: str) -> None:
+    assert _reads(ws, command) == {"keys/list", "notes.txt"}
+
+
+def test_grep_keeps_the_equals_sign_in_the_file_name(ws: Path) -> None:
+    assert _reads(ws, "grep -f=keys/list notes.txt") == {"=keys/list", "notes.txt"}
+
+
+def test_rg_names_a_secret_file_after_an_equals_sign(ws: Path) -> None:
+    verdict = _verdict(ws, "rg -f=.env notes.txt")
+    assert verdict.kind == "secret"
+    assert ".env" in verdict.paths
+
+
 def _policy(mode: PermissionMode, section: str | None = None) -> PermissionPolicy:
     rules = f"\n## {section}\n- {RULE}\n" if section else ""
     return parse_policy_markdown(f"---\nmode: {mode.value}\n---\n{rules}").policy
@@ -273,4 +368,15 @@ async def test_secret_access_deny_denies_a_secret_file_of_patterns(ws: Path) -> 
     block = await _run(ws, policy, "grep -if.env notes.txt", prompter, config)
     assert prompter.calls == []
     assert "secret file access denied" in block.output
+    assert SECRET not in block.output
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("command", ["rg -e TOP . notes.txt", "rg -d 9 TOP"])
+async def test_rg_that_searches_the_workspace_asks(
+    ws: Path, mode: PermissionMode, command: str
+) -> None:
+    prompter = _Capture()
+    block = await _run(ws, _policy(mode), command, prompter)
+    assert prompter.calls == [command]
     assert SECRET not in block.output

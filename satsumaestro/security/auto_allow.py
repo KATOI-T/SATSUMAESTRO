@@ -298,54 +298,52 @@ def _arch_rule(args: list[str], cwd: Path) -> str | None:
     return "arguments can name a command for it to run" if args else None
 
 
+# The options of ripgrep 15 that take a value, and the ones that take none. rg takes no shortened
+# names and refuses names it does not know, so a word in neither table is refused
 _RG_VALUE_OPTS = frozenset(
-    {
-        "-e",
-        "--regexp",
-        "-f",
-        "--file",
-        "-g",
-        "--glob",
-        "--iglob",
-        "-t",
-        "--type",
-        "-T",
-        "--type-not",
-        "--type-add",
-        "-A",
-        "--after-context",
-        "-B",
-        "--before-context",
-        "-C",
-        "--context",
-        "-m",
-        "--max-count",
-        "-M",
-        "--max-columns",
-        "-j",
-        "--threads",
-        "-E",
-        "--encoding",
-        "-r",
-        "--replace",
-        "--color",
-        "--colors",
-        "--sort",
-        "--sortr",
-        "--max-depth",
-        "--max-filesize",
-        "--ignore-file",
-        "--context-separator",
-        "--path-separator",
-    }
+    """
+    -A -B -C -E -M -T -d -e -f -g -j -m -r -t
+    --after-context --before-context --color --colors --context --context-separator
+    --dfa-size-limit --encoding --engine --field-context-separator --field-match-separator --file
+    --generate --glob --hostname-bin --hyperlink-format --iglob --ignore-file --max-columns
+    --max-count --max-depth --max-filesize --maxdepth --path-separator --pre --pre-glob
+    --regex-size-limit --regexp --replace --sort --sortr --threads --type --type-add --type-clear
+    --type-not
+    """.split()
+)
+_RG_FLAGS = frozenset(
+    """
+    -. -0 -F -H -I -L -N -P -S -U -V -a -b -c -h -i -l -n -o -p -q -s -u -v -w -x -z
+    --auto-hybrid-regex --binary --block-buffered --byte-offset --case-sensitive --column --count
+    --count-matches --crlf --debug --files --files-with-matches --files-without-match
+    --fixed-strings --follow --glob-case-insensitive --heading --help --hidden --ignore
+    --ignore-case --ignore-dot --ignore-exclude --ignore-file-case-insensitive --ignore-files
+    --ignore-global --ignore-messages --ignore-parent --ignore-vcs --include-zero --invert-match
+    --json --line-buffered --line-number --line-regexp --max-columns-preview --messages --mmap
+    --multiline --multiline-dotall --no-auto-hybrid-regex --no-binary --no-block-buffered
+    --no-byte-offset --no-column --no-config --no-context-separator --no-crlf --no-encoding
+    --no-filename --no-fixed-strings --no-follow --no-glob-case-insensitive --no-heading
+    --no-hidden --no-ignore --no-ignore-dot --no-ignore-exclude --no-ignore-file-case-insensitive
+    --no-ignore-files --no-ignore-global --no-ignore-messages --no-ignore-parent --no-ignore-vcs
+    --no-include-zero --no-invert-match --no-json --no-line-buffered --no-line-number
+    --no-max-columns-preview --no-messages --no-mmap --no-multiline --no-multiline-dotall
+    --no-one-file-system --no-pcre2 --no-pcre2-unicode --no-pre --no-require-git --no-search-zip
+    --no-sort-files --no-stats --no-text --no-trim --no-unicode --null --null-data
+    --one-file-system --only-matching --passthrough --passthru --pcre2 --pcre2-unicode
+    --pcre2-version --pretty --quiet --require-git --search-zip --smart-case --sort-files --stats
+    --stop-on-nonmatch --text --trace --trim --type-list --unicode --unrestricted --version
+    --vimgrep --with-filename --word-regexp
+    """.split()
 )
 
 
 def _rg_rule(args: list[str], cwd: Path) -> str | None:
-    positionals = _positionals(args, _RG_VALUE_OPTS)
-    if len(positionals) < 2:
+    found = _search_args("rg", args)
+    if found.unknown is not None:
+        return f"rg does not take the option {found.unknown}"
+    if not found.paths:
         return "rg requires explicit file arguments (directory search is recursive)"
-    for tok in positionals[1:]:
+    for tok in found.paths:
         reads = _as_read(tok, cwd)
         if reads is None or not all(_regular_file(text, place) for text, place in reads):
             return f"rg target is not a regular file: {tok}"
@@ -887,16 +885,37 @@ _GREP_VALUE_OPTS = frozenset(
 )
 # Options that give the patterns, so that every operand is a file
 _PATTERN_SOURCES = frozenset({"-e", "--regexp", "-f", "--file"})
+# rg keeps the last of its modes, so one of these after --files makes it search again
+_RG_SEARCH_MODES = frozenset(
+    """
+    -c -l --count --count-matches --files-with-matches --files-without-match --json --type-list
+    """.split()
+)
 _FILE_VALUE_OPTS = frozenset({"-f", "--file", "--exclude-from", "--ignore-file"})
 
 
-def _search_words(head: str, args: list[str]) -> tuple[list[str], set[int]]:
-    """grep・rg の検査する語と、そのうちファイルとして開かない語（検索語と値）の位置。"""
-    takes = _RG_VALUE_OPTS if head == "rg" else _GREP_VALUE_OPTS
+@dataclass(frozen=True)
+class _SearchArgs:
+    """How grep or rg reads its arguments."""
+
+    # The words to check as paths, and the positions of those it does not open as files
+    words: list[str]
+    unopened: set[int]
+    # The operands it reads as paths ("-" is standard input), and an option rg does not take
+    paths: list[str]
+    unknown: str | None
+
+
+def _search_args(head: str, args: list[str]) -> _SearchArgs:
+    """grep・rg の引数を、grep・rg と同じに読む。"""
+    rg = head == "rg"
+    takes = _RG_VALUE_OPTS if rg else _GREP_VALUE_OPTS
     words: list[str] = []
     unopened: set[int] = set()
-    operands: list[int | None] = []
+    operands: list[tuple[str, int | None]] = []
+    unknown: str | None = None
     pattern_operand = True
+    files_last = False
     # Whether the next word is the value of an option, and whether that value names a file
     expect: bool | None = None
     ended = False
@@ -912,13 +931,15 @@ def _search_words(head: str, args: list[str]) -> tuple[list[str], set[int]]:
             add_value(tok, expect)
             expect = None
         elif ended or tok == "-" or not tok.startswith("-"):
-            operands.append(None if tok == "-" else len(words))
+            operands.append((tok, None if tok == "-" else len(words)))
             if tok != "-":
                 words.append(tok)
         elif tok == "--":
             ended = True
         elif tok.startswith("--"):
             name, eq, rest = tok.partition("=")
+            if rg and unknown is None and name not in takes and name not in _RG_FLAGS:
+                unknown = tok
             opens: bool | None = None
             if name in takes:
                 opens = name in _FILE_VALUE_OPTS
@@ -929,7 +950,10 @@ def _search_words(head: str, args: list[str]) -> tuple[list[str], set[int]]:
             elif eq:
                 # A value written to a flag (--color=always) is not a file
                 opens = False
-            pattern_operand = pattern_operand and not (head == "rg" and name == "--files")
+            if rg and name == "--files":
+                files_last = True
+            elif rg and name in _RG_SEARCH_MODES:
+                files_last = False
             if opens is not None and eq:
                 add_value(rest, opens)
             elif opens is not None:
@@ -938,17 +962,28 @@ def _search_words(head: str, args: list[str]) -> tuple[list[str], set[int]]:
             # In -ifFILE the letters before f are flags and the rest of the word is the value
             for i, letter in enumerate(tok[1:], start=1):
                 opt = f"-{letter}"
+                if rg and opt in _RG_SEARCH_MODES:
+                    files_last = False
                 if opt not in takes:
+                    if rg and unknown is None and opt not in _RG_FLAGS:
+                        unknown = tok
                     continue
                 pattern_operand = pattern_operand and opt not in _PATTERN_SOURCES
                 if i < len(tok) - 1:
-                    add_value(tok[i + 1 :], opt in _FILE_VALUE_OPTS)
+                    value = tok[i + 1 :]
+                    # rg drops one = before the value, so -f=FILE reads FILE and -f= reads no file
+                    if rg and value.startswith("="):
+                        value = value[1:]
+                    if value:
+                        add_value(value, opt in _FILE_VALUE_OPTS)
                 else:
                     expect = opt in _FILE_VALUE_OPTS
                 break
-    if pattern_operand and operands and operands[0] is not None:
-        unopened.add(operands[0])
-    return words, unopened
+    if pattern_operand and not files_last and operands:
+        at = operands.pop(0)[1]
+        if at is not None:
+            unopened.add(at)
+    return _SearchArgs(words, unopened, [tok for tok, _ in operands], unknown)
 
 
 def _apply_cd(
@@ -1099,9 +1134,9 @@ def evaluate_auto_allow(
             candidates.extend((*found.dirs, *found.words))
             git = found
         elif head in _PATTERN_FIRST:
-            words, skipped = _search_words(head, args)
-            unopened = frozenset(len(candidates) + i for i in skipped)
-            candidates.extend(words)
+            search = _search_args(head, args)
+            unopened = frozenset(len(candidates) + i for i in search.unopened)
+            candidates.extend(search.words)
         elif head in _PATH_ARG_COMMANDS:
             words = list(_path_candidates(args))
             # tr reads its arguments as sets of characters

@@ -54,6 +54,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   read the patterns from a secret file or from a file outside the working directory, with no card,
   and showed the lines of `notes.txt` they matched. The options of `grep` and `rg` are now read
   the way grep and rg read them.
+- A read-only bash command no longer runs without asking when `rg` searches a directory. The check
+  let `rg` run when it named the files to search, but it took the first word after the options to
+  be the pattern also after `-e` or `-f`, and did not know `-d`, `--engine` and some other options
+  that take a value, so `rg -e x . notes.txt` and `rg -d 9 notes.txt` searched the whole working
+  directory and showed the lines of secret files such as `server.key` and of files under a Deny
+  rule, with no card. The options of `rg` are now read the way rg reads them, an option rg does
+  not take asks, `--files` counts only when no later `-l`, `-c` or `--json` makes rg search
+  again, and `rg -f=FILE` reads `FILE`.
 - A read-only bash command no longer runs without asking when it can run another command or open
   files the check did not see. `arch` with arguments, which on macOS runs the command written
   after it, now asks. So do `sort`, `wc` and `du` with `--files0-from`, `find -files0-from`,
