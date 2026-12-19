@@ -28,9 +28,24 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   ran with no card in `read-only` and `workspace-write`. Such a command is now refused when a file
   or directory it opens is under a Deny rule, and asks, with the rule on the card, when it is under
   an Ask rule. A rule for `*` or `bash` applies, and a rule for `read_file` alone still applies
-  only to `read_file`. Path rules are still matched against the paths a tool or command names, not
-  the files it walks, such as `grep_search` on a directory or `git diff`. The card also keeps the
-  note on a secret file when the command check adds its own warning, such as the one on `../`.
+  only to `read_file`. The paths in a git command are read from where git reads them: after the
+  directories given with `-C`, and for `HEAD:path`, `:path` and `:(top)path` also from the top of
+  the repository. A git read keeps `safe.bareRepository=explicit` and `core.fsmonitor=false` when
+  it runs after such a card or after a secret-file card, and when it was remembered with `a`.
+  Path rules are still matched against the paths a tool or command names, not the files it walks,
+  such as `grep_search` on a directory or `git diff`, and a command remembered with `a` still runs
+  without the check until its line is removed from `memory.md` and the REPL is started again. The
+  card also keeps the note on a secret file when the command check adds its own warning, such as
+  the one on `../`.
+- A read-only bash command no longer runs without asking after a `cd` the shell may not make. The
+  check followed every `cd`, but the shell skips a `cd` whose redirection fails and a `cd` after
+  `&&` when the command before it fails, and runs the commands after `;` or `||` where it was, so
+  `cd a/b < missing; cd ..; cat notes.txt` read a file outside the working directory with no card.
+  A `cd` with a redirection, `> /dev/null` included, now asks, and so does a `cd` after another
+  command and `&&` when a command after `;` or `||` follows it. `cd docs && cat x.txt` and
+  `ls && cd docs && cat x.txt` still run without asking. `date -r` and `date --reference`, which
+  print when a file was changed, now ask, and so does a git command whose `-C` directories, taken
+  one after another, lead out of the working directory.
 - A read-only bash command no longer runs without asking when it can run another command or open
   files the check did not see. `arch` with arguments, which on macOS runs the command written
   after it, now asks. So do `sort`, `wc` and `du` with `--files0-from`, `find -files0-from`,

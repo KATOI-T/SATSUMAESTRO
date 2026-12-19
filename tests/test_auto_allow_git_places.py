@@ -1,4 +1,4 @@
-"""bash の読み取りの自動許可が、git の引数のパスを git と同じ場所から読むかの試験。"""
+"""The auto-allow check reads the paths in a git command from where git reads them."""
 
 from __future__ import annotations
 

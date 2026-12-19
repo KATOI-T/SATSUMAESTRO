@@ -1,4 +1,4 @@
-"""bash の読み取りの自動許可が、policy.md のパスの Deny・Ask の規則に従うかの試験。"""
+"""Bash reads that run without asking follow the path Deny and Ask rules of policy.md."""
 
 from __future__ import annotations
 
