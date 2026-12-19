@@ -106,6 +106,8 @@ class AutoAllowVerdict:
     kind: Literal["allow", "reject", "secret"]
     reason: str = ""
     paths: tuple[str, ...] = ()
+    # Files and directories the command opens: (the word as written, the resolved absolute path)
+    reads: tuple[tuple[str, str], ...] = ()
 
 
 def _reject(reason: str) -> AutoAllowVerdict:
@@ -221,8 +223,9 @@ class CommandRule:
     forbidden_tokens: frozenset[str] = frozenset()
     forbidden_prefixes: tuple[str, ...] = ()
     forbidden_short: frozenset[str] = frozenset()
-    # Options that read the names of the files to open from a file. They write nothing, and are
-    # refused because those names are never checked against the workspace and the secret patterns
+    # Options that read a file the check does not look at: the option's own file, or the files
+    # named in it. They write nothing, and are refused because those files are never checked
+    # against the workspace and the secret patterns
     indirect_tokens: frozenset[str] = frozenset()
     indirect_prefixes: tuple[str, ...] = ()
     indirect_short: frozenset[str] = frozenset()
@@ -295,54 +298,52 @@ def _arch_rule(args: list[str], cwd: Path) -> str | None:
     return "arguments can name a command for it to run" if args else None
 
 
+# The options of ripgrep 15 that take a value, and the ones that take none. rg takes no shortened
+# names and refuses names it does not know, so a word in neither table is refused
 _RG_VALUE_OPTS = frozenset(
-    {
-        "-e",
-        "--regexp",
-        "-f",
-        "--file",
-        "-g",
-        "--glob",
-        "--iglob",
-        "-t",
-        "--type",
-        "-T",
-        "--type-not",
-        "--type-add",
-        "-A",
-        "--after-context",
-        "-B",
-        "--before-context",
-        "-C",
-        "--context",
-        "-m",
-        "--max-count",
-        "-M",
-        "--max-columns",
-        "-j",
-        "--threads",
-        "-E",
-        "--encoding",
-        "-r",
-        "--replace",
-        "--color",
-        "--colors",
-        "--sort",
-        "--sortr",
-        "--max-depth",
-        "--max-filesize",
-        "--ignore-file",
-        "--context-separator",
-        "--path-separator",
-    }
+    """
+    -A -B -C -E -M -T -d -e -f -g -j -m -r -t
+    --after-context --before-context --color --colors --context --context-separator
+    --dfa-size-limit --encoding --engine --field-context-separator --field-match-separator --file
+    --generate --glob --hostname-bin --hyperlink-format --iglob --ignore-file --max-columns
+    --max-count --max-depth --max-filesize --maxdepth --path-separator --pre --pre-glob
+    --regex-size-limit --regexp --replace --sort --sortr --threads --type --type-add --type-clear
+    --type-not
+    """.split()
+)
+_RG_FLAGS = frozenset(
+    """
+    -. -0 -F -H -I -L -N -P -S -U -V -a -b -c -h -i -l -n -o -p -q -s -u -v -w -x -z
+    --auto-hybrid-regex --binary --block-buffered --byte-offset --case-sensitive --column --count
+    --count-matches --crlf --debug --files --files-with-matches --files-without-match
+    --fixed-strings --follow --glob-case-insensitive --heading --help --hidden --ignore
+    --ignore-case --ignore-dot --ignore-exclude --ignore-file-case-insensitive --ignore-files
+    --ignore-global --ignore-messages --ignore-parent --ignore-vcs --include-zero --invert-match
+    --json --line-buffered --line-number --line-regexp --max-columns-preview --messages --mmap
+    --multiline --multiline-dotall --no-auto-hybrid-regex --no-binary --no-block-buffered
+    --no-byte-offset --no-column --no-config --no-context-separator --no-crlf --no-encoding
+    --no-filename --no-fixed-strings --no-follow --no-glob-case-insensitive --no-heading
+    --no-hidden --no-ignore --no-ignore-dot --no-ignore-exclude --no-ignore-file-case-insensitive
+    --no-ignore-files --no-ignore-global --no-ignore-messages --no-ignore-parent --no-ignore-vcs
+    --no-include-zero --no-invert-match --no-json --no-line-buffered --no-line-number
+    --no-max-columns-preview --no-messages --no-mmap --no-multiline --no-multiline-dotall
+    --no-one-file-system --no-pcre2 --no-pcre2-unicode --no-pre --no-require-git --no-search-zip
+    --no-sort-files --no-stats --no-text --no-trim --no-unicode --null --null-data
+    --one-file-system --only-matching --passthrough --passthru --pcre2 --pcre2-unicode
+    --pcre2-version --pretty --quiet --require-git --search-zip --smart-case --sort-files --stats
+    --stop-on-nonmatch --text --trace --trim --type-list --unicode --unrestricted --version
+    --vimgrep --with-filename --word-regexp
+    """.split()
 )
 
 
 def _rg_rule(args: list[str], cwd: Path) -> str | None:
-    positionals = _positionals(args, _RG_VALUE_OPTS)
-    if len(positionals) < 2:
+    found = _search_args("rg", args)
+    if found.unknown is not None:
+        return f"rg does not take the option {found.unknown}"
+    if not found.paths:
         return "rg requires explicit file arguments (directory search is recursive)"
-    for tok in positionals[1:]:
+    for tok in found.paths:
         reads = _as_read(tok, cwd)
         if reads is None or not all(_regular_file(text, place) for text, place in reads):
             return f"rg target is not a regular file: {tok}"
@@ -414,6 +415,8 @@ _RULES: dict[str, CommandRule] = {
     "date": CommandRule(
         forbidden_prefixes=("--set", "--file"),
         forbidden_short=frozenset({"s", "f"}),
+        indirect_prefixes=("--reference",),
+        indirect_short=frozenset({"r"}),
         extra=_date_rule,
     ),
     "hostname": CommandRule(
@@ -519,68 +522,100 @@ _GIT_CONDITIONAL: dict[str, Callable[[list[str]], bool]] = {
     "reflog": _git_reflog_ok,
 }
 _GIT_INDEX_PREFIX = re.compile(r":(?:\d+:)?")
+# rev:path and :path name a path from the directory git runs in when it starts like this
+_GIT_FROM_HERE = ("./", "../")
 
 
-def _git_path_forms(t: str) -> list[str]:
-    """git の位置引数から検査すべきパス形を返す。"""
-    forms = [t]
+@dataclass
+class _GitWords:
+    """git の引数のうちパスになり得る語（-C の行き先・書かれた語と ``rev:`` などの中のパス）。"""
+
+    dirs: list[str] = field(default_factory=list)
+    words: list[str] = field(default_factory=list)
+    # The paths among the words that git reads from the top of the repository
+    from_top: list[str] = field(default_factory=list)
+
+    def add(self, t: str) -> None:
+        self.words.append(t)
+        found = _git_inner(t)
+        if found is None:
+            return
+        path, from_top = found
+        self.words.append(path)
+        if from_top:
+            self.from_top.append(path)
+
+
+def _git_inner(t: str) -> tuple[str, bool] | None:
+    """git の語 ``t`` の中のパスと、それをリポジトリの根から読むか（中のパスが無ければ None）。"""
     if t.startswith(":"):
         rest = _GIT_INDEX_PREFIX.sub("", t, count=1)
         if rest.startswith("(") and ")" in rest:
-            rest = rest.split(")", 1)[1]
-        if rest:
-            forms.append(rest)
-    elif ":" in t:
-        forms.append(t.split(":", 1)[1])
-    return forms
+            magic, rest = rest[1:].split(")", 1)
+            return (rest, "top" in magic.split(",")) if rest else None
+        return (rest, not rest.startswith(_GIT_FROM_HERE)) if rest else None
+    if ":" in t:
+        rest = t.split(":", 1)[1]
+        return rest, not rest.startswith(_GIT_FROM_HERE)
+    return None
 
 
-def _git_candidates(args: list[str]) -> tuple[list[str], str | None]:
+def _git_candidates(args: list[str]) -> tuple[_GitWords, str | None]:
     """git 引数を検査し、(パス候補, 不許可理由) を返す。"""
-    paths: list[str] = []
+    found = _GitWords()
     i = 0
     while i < len(args) and args[i].startswith("-"):
         tok = args[i]
         if tok == "-C":
             if i + 1 >= len(args):
-                return paths, "git -C without a path"
-            paths.append(args[i + 1])
+                return found, "git -C without a path"
+            found.dirs.append(args[i + 1])
             i += 2
             continue
         if tok in _GIT_GLOBAL_NOARG:
             i += 1
             continue
         if tok == "--version":
-            return paths, None
-        return paths, f"git global option {tok}"
+            return found, None
+        return found, f"git global option {tok}"
     if i >= len(args):
-        return paths, "bare git"
+        return found, "bare git"
     sub, rest = args[i], args[i + 1 :]
     for t in rest:
         if t in _GIT_FORBIDDEN_EXACT or _forbidden_option(t, _GIT_FORBIDDEN_PREFIXES, frozenset()):
-            return paths, f"git option {t}"
+            return found, f"git option {t}"
         if sub == "grep" and _forbidden_option(t, _GIT_GREP_FORBIDDEN_PREFIXES, _GIT_GREP_SHORT):
-            return paths, f"git grep option {t}"
+            return found, f"git grep option {t}"
     for t in _option_values(rest):
-        paths.extend(_git_path_forms(t))
+        found.add(t)
     if sub in _GIT_UNCONDITIONAL:
         for t in _positionals(rest):
-            paths.extend(_git_path_forms(t))
-        return paths, None
+            found.add(t)
+        return found, None
     check = _GIT_CONDITIONAL.get(sub)
     if check is None:
-        return paths, f"git subcommand {sub}"
+        return found, f"git subcommand {sub}"
     if not check(rest):
-        return paths, f"git {sub} with non-listing arguments"
+        return found, f"git {sub} with non-listing arguments"
     for t in _positionals(rest):
-        paths.extend(_git_path_forms(t))
-    return paths, None
+        found.add(t)
+    return found, None
+
+
+def _git_top(place: Path) -> Path | None:
+    """``place`` から上へ辿って最初に ``.git`` のあるディレクトリ（無ければ None）。"""
+    for folder in (place, *place.parents):
+        if os.path.lexists(folder / ".git"):
+            return folder
+    return None
 
 
 @dataclass
 class _Segment:
     words: list[str] = field(default_factory=list)
     extra_paths: list[str] = field(default_factory=list)
+    # The command carries a redirection; when the shell cannot set one up, it skips the command
+    redirected: bool = False
     sep_before: str | None = None
     sep_after: str | None = None
 
@@ -627,14 +662,17 @@ def split_command_segments(command: str) -> list[_Segment] | str:
             if nxt is None or _is_punct(nxt):
                 return "input redirection without a file"
             cur.extra_paths.append(nxt)
+            cur.redirected = True
             i += 2
             continue
         if tok == ">&" and nxt is not None and nxt.isdigit():
             _drop_trailing_fd(cur)
+            cur.redirected = True
             i += 2
             continue
         if tok == ">" and nxt == "/dev/null":
             _drop_trailing_fd(cur)
+            cur.redirected = True
             i += 2
             continue
         return f"operator {tok}"
@@ -659,8 +697,9 @@ def _check_path(
     secrets: SecretMatcher,
     hits: list[str],
     unusable: list[str],
+    opened: list[tuple[str, str]] | None = None,
 ) -> str | None:
-    """``tok`` が workspace 内へ解決されるか検査し、秘密該当を ``hits`` へ積む。"""
+    """``tok`` を検査し、秘密該当を ``hits`` へ、開く先を ``opened`` へ積む。"""
     if tok.startswith("~") or "=~" in tok or ":~" in tok:
         return f"tilde expansion: {tok}"
     if _BRACE_EXPANSION.search(tok):
@@ -678,7 +717,7 @@ def _check_path(
             why = why or f"path read from a place the command does not show: {tok}"
             continue
         # 断った読み方の後も、残りの読み方の秘密を見る
-        found = _check_reading(text, place, jail, secrets, hits, unusable)
+        found = _check_reading(text, place, jail, secrets, hits, unusable, opened)
         why = why or found
     return why
 
@@ -690,6 +729,7 @@ def _check_reading(
     secrets: SecretMatcher,
     hits: list[str],
     unusable: list[str],
+    opened: list[tuple[str, str]] | None = None,
 ) -> str | None:
     """``cwd`` で読んだ ``text`` を検査する（:func:`_check_path` の読み方 1 つ分）。"""
     # Windows は、展開の前に Git Bash の読み方で写す（写さずに /c/proj/.en* を展開すると 0 件）。
@@ -714,9 +754,63 @@ def _check_reading(
             resolved = read_as
         except PathEscapeError:
             return f"outside workspace: {t}"
+        if opened is not None:
+            opened.append((t, str(resolved)))
         rel = "" if resolved == jail.root else resolved.relative_to(jail.root).as_posix()
         if secrets.matches(rel) or secrets.matches(os.path.basename(t)):
             hits.append(rel or t)
+    return None
+
+
+def _check_git_places(
+    found: _GitWords,
+    cwd: Path,
+    jail: WorkspaceJail,
+    secrets: SecretMatcher,
+    hits: list[str],
+    unusable: list[str],
+    opened: list[tuple[str, str]],
+) -> str | None:
+    """git が -C を辿った場所とリポジトリの根から読む語を検査する（シェルの場所からの読みは別）。"""
+    place = cwd
+    for word in found.dirs:
+        entered: list[tuple[str, str]] = []
+        why = _check_path(word, place, jail, secrets, hits, unusable, entered)
+        if why is None and len(entered) != 1:
+            why = f"git -C does not name one directory: {word}"
+        if why is not None:
+            return why
+        opened.extend(entered)
+        place = Path(entered[0][1])
+    refused: list[str | None] = []
+    if place != cwd:
+        for tok in found.words:
+            refused.append(_check_path(tok, place, jail, secrets, hits, unusable, opened))
+    top = _git_top(place)
+    if top is not None and top != place:
+        for tok in found.from_top:
+            refused.append(_check_from_top(tok, top, jail, secrets, hits, unusable, opened))
+    return next((why for why in refused if why is not None), None)
+
+
+def _check_from_top(
+    tok: str,
+    top: Path,
+    jail: WorkspaceJail,
+    secrets: SecretMatcher,
+    hits: list[str],
+    unusable: list[str],
+    opened: list[tuple[str, str]],
+) -> str | None:
+    """git がリポジトリの根 ``top`` から読む語を検査する。"""
+    if top.is_relative_to(jail.root):
+        return _check_path(tok, top, jail, secrets, hits, unusable, opened)
+    # The repository starts above the workspace: only a path that comes back into it is read here
+    back_hits: list[str] = []
+    back: list[tuple[str, str]] = []
+    if _check_path(tok, top, jail, secrets, back_hits, [], back) is None:
+        hits.extend(back_hits)
+        opened.extend(back)
     return None
 
 
@@ -764,15 +858,19 @@ def _path_candidates(args: list[str]) -> Iterator[str]:
 
 # 最初の位置引数が検索語のコマンド
 _PATTERN_FIRST = frozenset({"grep", "egrep", "fgrep", "rg"})
-# grep が値を取るオプション（-e・-f は検索語を渡す形なので、_unopened が先に見る）
+# Options that take the next word as their value in both GNU and BSD grep. BSD grep reads the
+# number of --context only from --context=N, so --context is left out
 _GREP_VALUE_OPTS = frozenset(
     {
+        "-e",
+        "--regexp",
+        "-f",
+        "--file",
         "-A",
         "--after-context",
         "-B",
         "--before-context",
         "-C",
-        "--context",
         "-m",
         "--max-count",
         "-D",
@@ -785,61 +883,107 @@ _GREP_VALUE_OPTS = frozenset(
         "--binary-files",
     }
 )
+# Options that give the patterns, so that every operand is a file
+_PATTERN_SOURCES = frozenset({"-e", "--regexp", "-f", "--file"})
+# rg keeps the last of its modes, so one of these after --files makes it search again
+_RG_SEARCH_MODES = frozenset(
+    """
+    -c -l --count --count-matches --files-with-matches --files-without-match --json --type-list
+    """.split()
+)
+_FILE_VALUE_OPTS = frozenset({"-f", "--file", "--exclude-from", "--ignore-file"})
 
 
-def _unopened(head: str, args: list[str], count: int) -> Sequence[int]:
-    """``_path_candidates(args)`` の語のうち、コマンドがファイルとして開かない語の位置。"""
-    # tr は全部（文字の集合）。grep・rg は最初の位置引数（検索語）。検索語をオプションで渡す形
-    # （-e・-f と長い名前・まとめ書き）・単独の -・rg --files では、位置引数は全部開く語とみなす
-    if head == "tr":
-        return range(count)
-    if head not in _PATTERN_FIRST:
-        return ()
-    options = args[: args.index("--")] if "--" in args else args
-    for tok in options:
-        if tok == "-" or (head == "rg" and tok == "--files"):
-            return ()
-        if tok.startswith("--"):
-            name = tok[2:].split("=", 1)[0]
-            if name and ("regexp".startswith(name) or "file".startswith(name)):
-                return ()
-        elif tok.startswith("-") and ("e" in tok or "f" in tok):
-            return ()
-    # 候補はオプションに付いた値が先に並び、その次に位置引数が並ぶ（_path_candidates）。
-    # 検索語は、オプションが次の語で取る値（-A 1 の 1）を飛ばした最初の位置引数
-    takes = _RG_VALUE_OPTS if head == "rg" else _GREP_VALUE_OPTS
-    slot = sum(1 for _ in _option_values(args))
-    value_next: bool | None = False
-    for tok in options:
-        if value_next:
-            # 値は - で始まっていても値（--label -A）。候補に並ぶのは、- で始まらない値だけ
-            value_next = False
-            if not tok.startswith("-"):
-                slot += 1
-        elif tok.startswith("-"):
-            value_next = _value_follows(tok, takes)
-            if value_next is None:
-                return ()
+@dataclass(frozen=True)
+class _SearchArgs:
+    """How grep or rg reads its arguments."""
+
+    # The words to check as paths, and the positions of those it does not open as files
+    words: list[str]
+    unopened: set[int]
+    # The operands it reads as paths ("-" is standard input), and an option rg does not take
+    paths: list[str]
+    unknown: str | None
+
+
+def _search_args(head: str, args: list[str]) -> _SearchArgs:
+    """grep・rg の引数を、grep・rg と同じに読む。"""
+    rg = head == "rg"
+    takes = _RG_VALUE_OPTS if rg else _GREP_VALUE_OPTS
+    words: list[str] = []
+    unopened: set[int] = set()
+    operands: list[tuple[str, int | None]] = []
+    unknown: str | None = None
+    pattern_operand = True
+    files_last = False
+    # Whether the next word is the value of an option, and whether that value names a file
+    expect: bool | None = None
+    ended = False
+
+    def add_value(word: str, opens: bool) -> None:
+        # A value written after an operand is an operand when POSIXLY_CORRECT ends the options
+        if not opens and not operands:
+            unopened.add(len(words))
+        words.append(word)
+
+    for tok in args:
+        if expect is not None:
+            add_value(tok, expect)
+            expect = None
+        elif ended or tok == "-" or not tok.startswith("-"):
+            operands.append((tok, None if tok == "-" else len(words)))
+            if tok != "-":
+                words.append(tok)
+        elif tok == "--":
+            ended = True
+        elif tok.startswith("--"):
+            name, eq, rest = tok.partition("=")
+            if rg and unknown is None and name not in takes and name not in _RG_FLAGS:
+                unknown = tok
+            opens: bool | None = None
+            if name in takes:
+                opens = name in _FILE_VALUE_OPTS
+                pattern_operand = pattern_operand and name not in _PATTERN_SOURCES
+            elif any(t.startswith(name) for t in takes if t.startswith("--")):
+                # grep takes a shortened name. Its value may be a file, and may give the patterns
+                opens, pattern_operand = True, False
+            elif eq:
+                # A value written to a flag (--color=always) is not a file
+                opens = False
+            if rg and name == "--files":
+                files_last = True
+            elif rg and name in _RG_SEARCH_MODES:
+                files_last = False
+            if opens is not None and eq:
+                add_value(rest, opens)
+            elif opens is not None:
+                expect = opens
         else:
-            break
-    return (slot,) if slot < count else ()
-
-
-def _value_follows(tok: str, takes: frozenset[str]) -> bool | None:
-    """オプション ``tok`` の値が次の語か（決められなければ None）。``takes`` は値を取る名前。"""
-    if tok.startswith("--"):
-        # --opt=value は値を持っている
-        if "=" in tok:
-            return False
-        if tok in takes:
-            return True
-        # GNU の長い名前は途中まででも通る。値を取るオプションの省略かもしれない語は決めない
-        return None if any(name.startswith(tok) for name in takes) else False
-    # まとめ書き（-nA）は、値を取る字が最後にあるときだけ、次の語が値
-    for i, letter in enumerate(tok[1:], start=1):
-        if f"-{letter}" in takes:
-            return i == len(tok) - 1
-    return False
+            # In -ifFILE the letters before f are flags and the rest of the word is the value
+            for i, letter in enumerate(tok[1:], start=1):
+                opt = f"-{letter}"
+                if rg and opt in _RG_SEARCH_MODES:
+                    files_last = False
+                if opt not in takes:
+                    if rg and unknown is None and opt not in _RG_FLAGS:
+                        unknown = tok
+                    continue
+                pattern_operand = pattern_operand and opt not in _PATTERN_SOURCES
+                if i < len(tok) - 1:
+                    value = tok[i + 1 :]
+                    # rg drops one = before the value, so -f=FILE reads FILE and -f= reads no file
+                    if rg and value.startswith("="):
+                        value = value[1:]
+                    if value:
+                        add_value(value, opt in _FILE_VALUE_OPTS)
+                else:
+                    expect = opt in _FILE_VALUE_OPTS
+                break
+    if pattern_operand and not files_last and operands:
+        at = operands.pop(0)[1]
+        if at is not None:
+            unopened.add(at)
+    return _SearchArgs(words, unopened, [tok for tok, _ in operands], unknown)
 
 
 def _apply_cd(
@@ -946,8 +1090,17 @@ def evaluate_auto_allow(
     # （Windows は HEAD:.env の形を名前で断る。その後ろの .env まで見て、秘密と分かる）
     unresolved: str | None = None
     unusable: list[str] = []
+    reads: list[tuple[str, str]] = []
+    # A cd after another command of its list runs only if that command succeeds. The commands
+    # joined to it with && and | run only after it; one after ; or || runs either way
+    after_command = False
+    skippable: str | None = None
     for seg in segments:
         head = seg.words[0]
+        if seg.sep_before in (None, ";"):
+            after_command = False
+        if skippable is not None and seg.sep_before in (";", "||"):
+            unresolved = unresolved or f"cd: cd after && may not run: {skippable}"
         if "=" in head and _ENV_NAME.match(head.split("=", 1)[0]):
             return _reject(f"environment assignment prefix: {head}")
         if "/" in head:
@@ -962,35 +1115,56 @@ def evaluate_auto_allow(
             unresolved = unresolved or f"{head}: {why}"
         candidates: list[str] = list(seg.extra_paths)
         unopened: frozenset[int] = frozenset()
+        git: _GitWords | None = None
         if head == "cd":
             new_cwd, names, why = _apply_cd(seg, cwd, names, jail, env)
             if new_cwd is None:
                 return _reject(f"cd: {why}")
+            reads.append((seg.words[-1], str(new_cwd)))
             cwd = new_cwd
+            # The paths that follow are still read from the new place, so a secret one is named
+            if seg.redirected:
+                unresolved = unresolved or "cd: cd with a redirection"
+            if after_command:
+                skippable = skippable or seg.words[-1]
         elif head == "git":
-            paths, why = _git_candidates(args)
+            found, why = _git_candidates(args)
             if why is not None:
                 return _reject(why)
-            candidates.extend(paths)
+            candidates.extend((*found.dirs, *found.words))
+            git = found
+        elif head in _PATTERN_FIRST:
+            search = _search_args(head, args)
+            unopened = frozenset(len(candidates) + i for i in search.unopened)
+            candidates.extend(search.words)
         elif head in _PATH_ARG_COMMANDS:
             words = list(_path_candidates(args))
-            first = len(candidates)
-            unopened = frozenset(first + i for i in _unopened(head, args, len(words)))
+            # tr reads its arguments as sets of characters
+            if head == "tr":
+                unopened = frozenset(range(len(candidates), len(candidates) + len(words)))
             candidates.extend(words)
         for i, tok in enumerate(candidates):
             # 開かない語（検索語・文字の集合）は、Windows が読み替える名前の形でも断らない。
             # 外と秘密の検査は、ほかの語と同じに掛ける
             refused = [] if i in unopened else unusable
-            why = _check_path(tok, cwd, jail, secrets, hits, refused)
+            opened = None if i in unopened else reads
+            why = _check_path(tok, cwd, jail, secrets, hits, refused, opened)
             unresolved = unresolved or why
+        if git is not None:
+            why = _check_git_places(git, cwd, jail, secrets, hits, unusable, reads)
+            unresolved = unresolved or why
+        after_command = after_command or head != "cd"
+    opened_paths = tuple(dict.fromkeys(reads))
     if hits:
         unique = tuple(dict.fromkeys(hits))
-        return AutoAllowVerdict(kind="secret", reason="secret file", paths=unique)
+        return AutoAllowVerdict(
+            kind="secret", reason="secret file", paths=unique, reads=opened_paths
+        )
     if unresolved is not None:
         return _reject(unresolved)
     if unusable:
         return _reject(f"path not usable on Windows: {unusable[0]}")
-    return AutoAllowVerdict(kind="allow")
+    return AutoAllowVerdict(kind="allow", reads=opened_paths)
 
 
 def is_provably_read_only(

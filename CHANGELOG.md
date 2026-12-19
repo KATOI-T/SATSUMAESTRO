@@ -22,6 +22,46 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   held for confirmation. A command that names `.satsuma/` and has a newline inside quotes or a
   line ending in `\` is now refused as well.
   ([#84](https://github.com/KATOI-T/SATSUMAESTRO/issues/84))
+- Path rules in `.satsuma/policy.md` now apply to the bash commands that run without asking. With
+  `- * when path glob:secrets/**` under Deny, `read_file secrets/x.txt` was refused, but
+  `cat secrets/x.txt`, `head -n 1 secrets/x.txt`, `cat secrets/*` and `cd secrets && cat x.txt`
+  ran with no card in `read-only` and `workspace-write`. Such a command is now refused when a file
+  or directory it opens is under a Deny rule, and asks, with the rule on the card, when it is under
+  an Ask rule. A rule for `*` or `bash` applies, and a rule for `read_file` alone still applies
+  only to `read_file`. The file `grep` and `rg` read patterns from with `-f` is matched, and the
+  pattern itself, given first or with `-e`, is not. The paths in a git command are read from where
+  git reads them: after the directories given with `-C`, and for `HEAD:path`, `:path` and
+  `:(top)path` also from the top of the repository. A git read keeps
+  `safe.bareRepository=explicit` and `core.fsmonitor=false` when it runs after such a card or after
+  a secret-file card, and when it was remembered with `a`.
+  Path rules are still matched against the paths a tool or command names, not the files it walks,
+  such as `grep_search` on a directory or `git diff`, and a command remembered with `a` still runs
+  without the check until its line is removed from `memory.md` and the REPL is started again. The
+  card also keeps the note on a secret file when the command check adds its own warning, such as
+  the one on `../`.
+- A read-only bash command no longer runs without asking after a `cd` the shell may not make. The
+  check followed every `cd`, but the shell skips a `cd` whose redirection fails and a `cd` after
+  `&&` when the command before it fails, and runs the commands after `;` or `||` where it was, so
+  `cd a/b < missing; cd ..; cat notes.txt` read a file outside the working directory with no card.
+  A `cd` with a redirection, `> /dev/null` included, now asks, and so does a `cd` after another
+  command and `&&` when a command after `;` or `||` follows it. `cd docs && cat x.txt` and
+  `ls && cd docs && cat x.txt` still run without asking. `date -r` and `date --reference`, which
+  print when a file was changed, now ask, and so does a git command whose `-C` directories, taken
+  one after another, lead out of the working directory.
+- A read-only bash command no longer runs without asking when `grep` or `rg` reads its patterns
+  from a file written in a group of options. In `grep -if.env notes.txt` and
+  `grep -hf/etc/hosts notes.txt` the check took the file to be `f.env` and `f/etc/hosts`, so grep
+  read the patterns from a secret file or from a file outside the working directory, with no card,
+  and showed the lines of `notes.txt` they matched. The options of `grep` and `rg` are now read
+  the way grep and rg read them.
+- A read-only bash command no longer runs without asking when `rg` searches a directory. The check
+  let `rg` run when it named the files to search, but it took the first word after the options to
+  be the pattern also after `-e` or `-f`, and did not know `-d`, `--engine` and some other options
+  that take a value, so `rg -e x . notes.txt` and `rg -d 9 notes.txt` searched the whole working
+  directory and showed the lines of secret files such as `server.key` and of files under a Deny
+  rule, with no card. The options of `rg` are now read the way rg reads them, an option rg does
+  not take asks, `--files` counts only when no later `-l`, `-c` or `--json` makes rg search
+  again, and `rg -f=FILE` reads `FILE`.
 - A read-only bash command no longer runs without asking when it can run another command or open
   files the check did not see. `arch` with arguments, which on macOS runs the command written
   after it, now asks. So do `sort`, `wc` and `du` with `--files0-from`, `find -files0-from`,

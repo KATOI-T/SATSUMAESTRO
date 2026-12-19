@@ -15,6 +15,15 @@ A `path` rule is matched against the path as resolved from the working directory
 `lib/../src/a.py` and the absolute path all match a rule for `src/a.py`, links are followed, and a
 path outside the working directory stays absolute. Deny and Ask rules also match the path as
 written, and with letter case ignored.
+Path rules for `*` or `bash` also apply to the bash commands that run without asking (below): such
+a command is refused when a file or directory it opens is under a Deny rule, and asks when it is
+under an Ask rule. Other bash commands are not read for paths, so stop them with a `command` rule,
+and in `danger-full-access` bash runs without this check. A path rule matches the path a tool or
+command names, not the files it walks: `grep_search` on a directory, and `git grep`, `git diff` or
+`git log -p`, can still show the contents of files under a denied path. A bash command remembered
+with `a` runs without this check, such as one remembered before you wrote a Deny rule or on a card
+that showed an Ask rule; remove its line from `.satsuma/memory.md` or `~/.satsuma/memory.md` and
+start the REPL again, because a running REPL keeps the commands it has remembered.
 
 **What runs without asking by default**
 
@@ -24,11 +33,15 @@ written, and with letter case ignored.
 - Bash commands that are provably read-only, such as `ls`, `cat`, `head`, `grep <file>`, `find`,
   `git status`, `git log` and `git diff`. These still ask (and are refused in `prompt`): writes and
   redirections (`>`), variable expansion with `$`, environment prefixes (`FOO=1 cmd`), paths outside
-  the workspace (`/etc/hosts`, `~/`), secret files and recursive searches (`grep -r`, `rg`). Deny and
-  Ask rules in `.satsuma/policy.md` always come first. Turn this off with
+  the workspace (`/etc/hosts`, `~/`), a `cd` that may not run (one with a redirection, or one after
+  `&&` that a `;` or `||` follows), secret files and recursive searches (`grep -r`, `rg`). Deny and
+  Ask rules in `.satsuma/policy.md` always come first, including path rules for the files these
+  commands open. Turn this off with
   `"permission": {"bash_auto_allow": "off"}`.
-- git commands run this way get `safe.bareRepository=explicit` and `core.fsmonitor=false`, so a bare
-  repository planted in the working directory is not opened implicitly.
+- git commands read as read-only this way get `safe.bareRepository=explicit` and
+  `core.fsmonitor=false`, also when they run after a card for a path rule or a secret file, or
+  because you remembered them with `a`, so a bare repository planted in the working directory is
+  not opened implicitly.
 
 **Secret files** (`.env`, `.env.*`, `*.pem`, `*.key`, `.ssh/` and so on): the file tools (`read_file`,
 `edit_file`, `write_file`, `append_file` and `notebook_edit`) always ask before touching them, even

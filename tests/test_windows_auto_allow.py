@@ -271,7 +271,7 @@ def test_a_pattern_is_not_refused_as_a_name(ws: Path, command: str) -> None:
         # 途中までの長い名前は、値を取るか決められないので、どの語も検査する
         ('grep --lab -A "TODO" a.txt.', "a.txt."),
         ('grep --max 2 "TODO:" a.txt', "TODO:"),
-        ("rg --files a.txt. sub/f.txt", "a.txt."),
+        ("rg -f a.txt. sub/f.txt", "a.txt."),
         ("git show HEAD:a.txt", "HEAD:a.txt"),
     ],
 )

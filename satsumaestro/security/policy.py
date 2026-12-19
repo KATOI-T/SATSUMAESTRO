@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal
 
@@ -215,6 +215,17 @@ class PermissionPolicy(BaseModel):
             or self._first_rule("allow", tool_name, tool_input)
         )
 
+    def path_rule(
+        self, tool_name: str, inputs: Sequence[dict[str, Any]]
+    ) -> tuple[PermissionOutcome, int] | None:
+        """``inputs`` のどれかに当たる Deny の規則（無ければ Ask の規則）と、当たった入力の位置。"""
+        for verdict in ("deny", "ask"):
+            for index, tool_input in enumerate(inputs):
+                hit = self._first_rule(verdict, tool_name, tool_input)
+                if hit is not None:
+                    return hit, index
+        return None
+
     def _first_rule(
         self, verdict: Verdict, tool_name: str, tool_input: dict[str, Any]
     ) -> PermissionOutcome | None:
@@ -238,6 +249,10 @@ class PermissionPolicy(BaseModel):
     def _allow_reaches(self, required: PermissionMode) -> bool:
         """``## Allow`` に当たった呼び出しを、ツールが求めるモードの点で通してよいか。"""
         return required is PermissionMode.PROMPT or mode_le(required, self.mode)
+
+    def escalates(self, required: PermissionMode) -> bool:
+        """規則も覚えた許可も無いとき、基準のモードだけで ``required`` の呼び出しが確認になるか。"""
+        return self._by_mode(required).origin == "mode-escalation"
 
     def _by_mode(self, required: PermissionMode) -> PermissionOutcome:
         """どの規則にも当たらなかった呼び出しを、基準のモードで決める。"""
