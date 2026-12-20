@@ -1,0 +1,133 @@
+"""The self-start check reads a glob in a command name the way the shell may expand it."""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from satsumaestro.config.models import HookConfig, RuntimeConfig
+from satsumaestro.engine.events import MessageStop, TextDelta, ToolUse
+from satsumaestro.engine.runtime import ConversationRuntime
+from satsumaestro.hooks.runner import HookRunner
+from satsumaestro.prompt.builder import SystemPromptBuilder
+from satsumaestro.security.allowlist import PermissionResolver
+from satsumaestro.security.enforcer import PermissionMode
+from satsumaestro.security.policy import default_policy
+from satsumaestro.security.self_invocation_guard import (
+    PROHIBITED_SELF_INVOCATION_PREFIX,
+    check_bash,
+)
+from satsumaestro.session.models import ToolResultBlock
+from satsumaestro.session.store import JSONLSessionStore, new_session
+from satsumaestro.tools import default_registry
+from tests.fixtures.mock_provider import SequencedMockProvider
+
+# Each word is a glob the shell expands to the name after it when a file of that name is here
+NAMES = [
+    ("satsumaestr[[:alpha:]]", "satsumaestro"),
+    ("satsumaestr[[:lower:]]", "satsumaestro"),
+    ("satsumaestr[^x]", "satsumaestro"),
+    ("satsumaestr[[=o=]]", "satsumaestro"),
+    ("satsumaestr[[.o.]]", "satsumaestro"),
+    ('satsumaestr[o"]"]', "satsumaestro"),
+    ("s[[:alpha:]]ro", "stro"),
+    ("satsum[[:alpha:]]", "satsuma"),
+]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        *(f"{word} repl" for word, _ in NAMES),
+        "satsumaestr[^x] --version",
+        "./satsumaestr[[:alpha:]] repl",
+        "python -m satsumaestr[[:alpha:]] repl",
+        "python3 -m satsumaestr[^x]",
+        "python -m satsumaestr[.o] repl",
+        "python -m satsumaestr[[.o.]] repl",
+        "python -m sats*cli repl",
+        "uv run satsumaestr[[:alpha:]] repl",
+        "uv run python -m satsumaestr[[:alpha:]] repl",
+        "hash -p ./satsumaestr[[:alpha:]] x",
+        "env satsumaestr[[:alpha:]] repl",
+        "bash -c 'satsumaestr[[:alpha:]] repl'",
+    ],
+)
+def test_a_bracket_in_the_name_is_refused(command: str) -> None:
+    reason = check_bash(command)
+    assert reason is not None and reason.startswith(PROHIBITED_SELF_INVOCATION_PREFIX)
+    assert "cannot tell which command" in reason
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "s[[:alpha:]]h host 'satsumaestro repl'",
+        "wat[[:alpha:]]h satsumaestro repl",
+        "s[[:alpha:]] -c 'satsumaestro repl'",
+    ],
+)
+def test_a_bracket_in_the_name_of_a_carrier_reads_what_it_runs(command: str) -> None:
+    reason = check_bash(command)
+    assert reason is not None and "satsumaestro repl cannot be started" in reason
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "python -m pytest",
+        "python -m pytes[[:alpha:]]",
+        "python -m json.too[[:alpha:]]",
+        "ca[[:alpha:]] notes.txt",
+        "ls [[:alpha:]]*",
+        "grep -c '[[:alpha:]]' satsumaestro.txt",
+        "satsumaes[[:alpha:]] repl",
+        "x[[:alpha:]]ro repl",
+    ],
+)
+def test_a_bracket_that_cannot_name_it_runs(command: str) -> None:
+    assert check_bash(command) is None
+
+
+@pytest.mark.posix_only
+@pytest.mark.parametrize(("word", "name"), NAMES)
+def test_the_shell_expands_each_word_to_the_name(tmp_path: Path, word: str, name: str) -> None:
+    sh = shutil.which("sh")
+    assert sh is not None
+    (tmp_path / name).write_text("", encoding="utf-8")
+    out = subprocess.run(
+        [sh, "-c", f"printf '%s' {word}"], cwd=tmp_path, capture_output=True, text=True, check=True
+    )
+    assert out.stdout == name
+
+
+async def test_the_runtime_refuses_it_with_no_card(tmp_path: Path) -> None:
+    command = "satsumaestr[[:alpha:]] --version"
+    provider = SequencedMockProvider(
+        [
+            [ToolUse(id="b1", name="bash", input={"command": command}), MessageStop()],
+            [TextDelta(text="done"), MessageStop()],
+        ]
+    )
+    rt = ConversationRuntime(
+        session=new_session(tmp_path, "mock-model"),
+        provider=provider,  # type: ignore[arg-type]
+        tools=default_registry(),
+        policy=PermissionResolver(default_policy(PermissionMode.DANGER_FULL_ACCESS), []),
+        prompt_builder=SystemPromptBuilder(),
+        store=JSONLSessionStore(),
+        hooks=HookRunner(HookConfig(), tmp_path),
+        config=RuntimeConfig(),
+    )
+    await rt.run_turn("run it")
+    out = next(
+        b
+        for m in rt.session.messages
+        for b in m.blocks
+        if isinstance(b, ToolResultBlock) and b.tool_use_id == "b1"
+    )
+    assert out.is_error is True
+    assert out.output.startswith(PROHIBITED_SELF_INVOCATION_PREFIX)

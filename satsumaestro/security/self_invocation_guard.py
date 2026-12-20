@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import fnmatch
 import re
 import shlex
 from collections.abc import Mapping
@@ -10,6 +9,7 @@ from pathlib import Path
 from typing import Literal, NamedTuple
 
 from satsumaestro.osdep.process import process_alive
+from satsumaestro.osdep.shell_glob import may_match
 from satsumaestro.security import command_words
 from satsumaestro.security.deletion_guard import _located_commands, command_name, reads_input
 from satsumaestro.security.sandbox import AGENT_PID_VAR
@@ -309,7 +309,7 @@ def _carried(
 def _carriers(name: str) -> list[_Carrier]:
     """名前 ``name`` で動き得る運び手（グロブで書いた名前は、当たる運び手のすべて）。"""
     if _expands(name):
-        return [carrier for known, carrier in _CARRIERS.items() if fnmatch.fnmatchcase(known, name)]
+        return [carrier for known, carrier in _CARRIERS.items() if may_match(known, name)]
     return [_CARRIERS[name]] if name in _CARRIERS else []
 
 
@@ -603,7 +603,7 @@ def _may_be(name: str, names: frozenset[str]) -> bool:
     if "$" in name:
         return True
     if _expands(name):
-        return any(fnmatch.fnmatchcase(known, name) for known in names)
+        return any(may_match(known, name) for known in names)
     return name in names
 
 
@@ -613,7 +613,15 @@ def _expands(word: str) -> bool:
 
 
 def _module_is_self(module: str) -> bool:
-    return _may_be(module.split(".")[0].casefold(), _SELF_COMMANDS)
+    """``python -m`` の語が、自身のパッケージを動かし得るか。"""
+    folded = module.casefold()
+    if "$" in folded:
+        return True
+    # A glob may become a name with a dot anywhere, so only the part before the first glob is sure
+    cut = next((i for i, c in enumerate(folded) if c in ".*?["), len(folded))
+    if cut == len(folded) or folded[cut] == ".":
+        return folded[:cut] in _SELF_COMMANDS
+    return any(known.startswith(folded[:cut]) for known in _SELF_COMMANDS)
 
 
 def _hashed_path(args: list[str]) -> str | None:
