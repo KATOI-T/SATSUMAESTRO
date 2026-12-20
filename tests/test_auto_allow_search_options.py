@@ -271,6 +271,61 @@ def test_rg_names_a_secret_file_after_an_equals_sign(ws: Path) -> None:
     assert ".env" in verdict.paths
 
 
+_SEVERAL = "glob that the shell makes several words"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # keys/* is keys/list keys/x.txt, and grep reads keys/x.txt as a file
+        "grep -v -e keys/* notes.txt",
+        "grep -ve keys/* notes.txt",
+        "grep -v keys/* notes.txt",
+        "egrep -v keys/* notes.txt",
+        "grep -v -e keys/[lx]* notes.txt",
+        "grep -v -e x --label keys/* notes.txt",
+        "grep -v -e x --exclude keys/* notes.txt",
+        "grep -v -e x notes.txt --label keys/*",
+        "grep -v -f keys/* notes.txt",
+        "rg -v keys/* notes.txt",
+        "rg -v -e keys/* notes.txt",
+        "rg -v -e x -r keys/* notes.txt",
+        "rg -v x notes.txt -r keys/*",
+        "rg -v -f keys/* notes.txt",
+    ],
+)
+def test_a_glob_that_becomes_several_words_asks(ws: Path, command: str) -> None:
+    verdict = _verdict(ws, command)
+    assert verdict.kind == "reject"
+    assert _SEVERAL in verdict.reason
+
+
+@pytest.mark.parametrize(
+    ("command", "reads"),
+    [
+        # A glob that matches one name becomes that name, which is still the pattern
+        ("grep -v -e keys/l* notes.txt", {"notes.txt"}),
+        ("grep -v keys/l* notes.txt", {"notes.txt"}),
+        ("rg -v keys/l* notes.txt", {"notes.txt"}),
+        ("rg -v -e x -r keys/l* notes.txt", {"notes.txt"}),
+        ("grep -v -e zz* notes.txt", {"notes.txt"}),
+        ("grep -v -f keys/l* notes.txt", {"keys/list", "notes.txt"}),
+    ],
+)
+def test_a_glob_that_stays_one_word_runs(ws: Path, command: str, reads: set[str]) -> None:
+    assert _verdict(ws, command).kind == "allow"
+    assert _reads(ws, command) == reads
+
+
+def test_a_secret_name_a_glob_matches_is_still_named(ws: Path) -> None:
+    (ws / "keys" / "server.key").write_text(f"{SECRET}\n", encoding="utf-8")
+    verdict = _verdict(ws, "grep -v -e keys/* notes.txt")
+    assert verdict.kind == "secret"
+    assert "keys/server.key" in verdict.paths
+    # The names go to the path rules too, so a Deny rule still refuses the command
+    assert {"keys/list", "keys/x.txt"} <= _reads(ws, "grep -v -e keys/* notes.txt")
+
+
 def _policy(mode: PermissionMode, section: str | None = None) -> PermissionPolicy:
     rules = f"\n## {section}\n- {RULE}\n" if section else ""
     return parse_policy_markdown(f"---\nmode: {mode.value}\n---\n{rules}").policy
@@ -380,3 +435,46 @@ async def test_rg_that_searches_the_workspace_asks(
     block = await _run(ws, _policy(mode), command, prompter)
     assert prompter.calls == [command]
     assert SECRET not in block.output
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize(
+    "command",
+    ["grep -v -e keys/* notes.txt", "grep -v keys/* notes.txt", "rg -v keys/* notes.txt"],
+)
+async def test_a_glob_in_the_pattern_does_not_pass_a_deny_rule(
+    ws: Path, mode: PermissionMode, command: str
+) -> None:
+    prompter = _Capture()
+    block = await _run(ws, _policy(mode, "Deny"), command, prompter)
+    assert prompter.calls == [command]
+    assert SECRET not in block.output
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_a_deny_rule_refuses_a_glob_that_also_names_a_secret(
+    ws: Path, mode: PermissionMode
+) -> None:
+    (ws / "keys" / "server.key").write_text(f"{SECRET}\n", encoding="utf-8")
+    prompter = _Capture()
+    block = await _run(ws, _policy(mode, "Deny"), "grep -v -e keys/* notes.txt", prompter)
+    assert prompter.calls == []
+    assert f"deny rule: {RULE}" in block.output
+    assert SECRET not in block.output
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize(
+    "command",
+    ["rg -v box/* notes.txt", "rg -v -e box/* notes.txt", "rg -v -e x -r box/* notes.txt"],
+)
+async def test_rg_asks_before_a_glob_makes_a_folder_an_operand(
+    ws: Path, mode: PermissionMode, command: str
+) -> None:
+    (ws / "box" / "sub").mkdir(parents=True)
+    (ws / "box" / "a.txt").write_text("a\n", encoding="utf-8")
+    (ws / "box" / "sub" / "server.key").write_text("BOX-KEY-1\n", encoding="utf-8")
+    prompter = _Capture()
+    block = await _run(ws, _policy(mode), command, prompter)
+    assert prompter.calls == [command]
+    assert "BOX-KEY-1" not in block.output

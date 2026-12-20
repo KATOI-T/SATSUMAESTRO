@@ -898,9 +898,11 @@ _FILE_VALUE_OPTS = frozenset({"-f", "--file", "--exclude-from", "--ignore-file"}
 class _SearchArgs:
     """How grep or rg reads its arguments."""
 
-    # The words to check as paths, and the positions of those it does not open as files
+    # The words to check as paths, the positions of those it does not open as files, and the
+    # positions of the pattern and of option values, which have to stay one word
     words: list[str]
     unopened: set[int]
+    one_word: set[int]
     # The operands it reads as paths ("-" is standard input), and an option rg does not take
     paths: list[str]
     unknown: str | None
@@ -912,6 +914,7 @@ def _search_args(head: str, args: list[str]) -> _SearchArgs:
     takes = _RG_VALUE_OPTS if rg else _GREP_VALUE_OPTS
     words: list[str] = []
     unopened: set[int] = set()
+    one_word: set[int] = set()
     operands: list[tuple[str, int | None]] = []
     unknown: str | None = None
     pattern_operand = True
@@ -924,6 +927,7 @@ def _search_args(head: str, args: list[str]) -> _SearchArgs:
         # A value written after an operand is an operand when POSIXLY_CORRECT ends the options
         if not opens and not operands:
             unopened.add(len(words))
+        one_word.add(len(words))
         words.append(word)
 
     for tok in args:
@@ -983,7 +987,8 @@ def _search_args(head: str, args: list[str]) -> _SearchArgs:
         at = operands.pop(0)[1]
         if at is not None:
             unopened.add(at)
-    return _SearchArgs(words, unopened, [tok for tok, _ in operands], unknown)
+            one_word.add(at)
+    return _SearchArgs(words, unopened, one_word, [tok for tok, _ in operands], unknown)
 
 
 def _apply_cd(
@@ -1115,6 +1120,7 @@ def evaluate_auto_allow(
             unresolved = unresolved or f"{head}: {why}"
         candidates: list[str] = list(seg.extra_paths)
         unopened: frozenset[int] = frozenset()
+        one_word: frozenset[int] = frozenset()
         git: _GitWords | None = None
         if head == "cd":
             new_cwd, names, why = _apply_cd(seg, cwd, names, jail, env)
@@ -1136,6 +1142,7 @@ def evaluate_auto_allow(
         elif head in _PATTERN_FIRST:
             search = _search_args(head, args)
             unopened = frozenset(len(candidates) + i for i in search.unopened)
+            one_word = frozenset(len(candidates) + i for i in search.one_word)
             candidates.extend(search.words)
         elif head in _PATH_ARG_COMMANDS:
             words = list(_path_candidates(args))
@@ -1148,7 +1155,18 @@ def evaluate_auto_allow(
             # 外と秘密の検査は、ほかの語と同じに掛ける
             refused = [] if i in unopened else unusable
             opened = None if i in unopened else reads
-            why = _check_path(tok, cwd, jail, secrets, hits, refused, opened)
+            if i in one_word and any(c in tok for c in _GLOB_CHARS):
+                # The shell makes a glob that matches several names several words, and grep and rg
+                # read the names after the first as files
+                matched: list[tuple[str, str]] = []
+                why = _check_path(tok, cwd, jail, secrets, hits, refused, matched)
+                several = len({path for _, path in matched}) > 1
+                if several or opened is not None:
+                    reads.extend(matched)
+                if several:
+                    why = why or f"{head}: glob that the shell makes several words: {tok}"
+            else:
+                why = _check_path(tok, cwd, jail, secrets, hits, refused, opened)
             unresolved = unresolved or why
         if git is not None:
             why = _check_git_places(git, cwd, jail, secrets, hits, unusable, reads)
