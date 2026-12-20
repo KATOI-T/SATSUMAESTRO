@@ -36,6 +36,12 @@ NAMES = [
     ("s[[:alpha:]]ro", "stro"),
     ("satsum[[:alpha:]]", "satsuma"),
 ]
+# Each word may also name a python, so the check must not stop at that reading
+OTHERS = [
+    ("p[!y]*", "pdm"),
+    ("[pu][vy]", "uv"),
+    ("h[[:alpha:]]sh", "hash"),
+]
 
 
 @pytest.mark.parametrize(
@@ -76,6 +82,24 @@ def test_a_bracket_in_the_name_of_a_carrier_reads_what_it_runs(command: str) -> 
 
 
 @pytest.mark.parametrize(
+    ("command", "shown"),
+    [
+        ("p[!y]* run satsumaestro repl", "satsumaestro repl"),
+        ("p[^d]* run satsumaestro repl", "satsumaestro repl"),
+        ("?? run satsumaestro repl", "satsumaestro repl"),
+        ("[pu][vy] run satsumaestro repl", "satsumaestro repl"),
+        ("?? run python -m satsumaestro repl", "python -m satsumaestro"),
+        ("h?sh -p /opt/bin/satsumaestro x", "satsumaestro"),
+        ("h[[:alpha:]]sh -p /opt/bin/satsumaestro x", "satsumaestro"),
+        ("[hp]* -p /opt/bin/satsumaestro x", "satsumaestro"),
+    ],
+)
+def test_a_name_that_may_be_a_python_is_read_as_a_runner_too(command: str, shown: str) -> None:
+    reason = check_bash(command)
+    assert reason is not None and f"{shown} cannot be started" in reason
+
+
+@pytest.mark.parametrize(
     "command",
     [
         "python -m pytest",
@@ -86,6 +110,11 @@ def test_a_bracket_in_the_name_of_a_carrier_reads_what_it_runs(command: str) -> 
         "grep -c '[[:alpha:]]' satsumaestro.txt",
         "satsumaes[[:alpha:]] repl",
         "x[[:alpha:]]ro repl",
+        "?? run pytest",
+        "p[!y]* run pytest",
+        "?? -m pytest",
+        "h?sh -r",
+        "[hp]* -p /bin/ls x",
     ],
 )
 def test_a_bracket_that_cannot_name_it_runs(command: str) -> None:
@@ -93,7 +122,7 @@ def test_a_bracket_that_cannot_name_it_runs(command: str) -> None:
 
 
 @pytest.mark.posix_only
-@pytest.mark.parametrize(("word", "name"), NAMES)
+@pytest.mark.parametrize(("word", "name"), [*NAMES, *OTHERS])
 def test_the_shell_expands_each_word_to_the_name(tmp_path: Path, word: str, name: str) -> None:
     sh = shutil.which("sh")
     assert sh is not None
@@ -104,8 +133,10 @@ def test_the_shell_expands_each_word_to_the_name(tmp_path: Path, word: str, name
     assert out.stdout == name
 
 
-async def test_the_runtime_refuses_it_with_no_card(tmp_path: Path) -> None:
-    command = "satsumaestr[[:alpha:]] --version"
+@pytest.mark.parametrize(
+    "command", ["satsumaestr[[:alpha:]] --version", "p[!y]* run satsumaestro repl"]
+)
+async def test_the_runtime_refuses_it_with_no_card(tmp_path: Path, command: str) -> None:
     provider = SequencedMockProvider(
         [
             [ToolUse(id="b1", name="bash", input={"command": command}), MessageStop()],

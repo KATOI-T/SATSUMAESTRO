@@ -39,6 +39,7 @@ _RUNNER_VALUE_OPTIONS = frozenset(
 _PYTHON_NAMES = frozenset(
     {"python", "python3", "python3.12", "python3.13", "python3.14", "python3.15", "py"}
 )
+_HASH = frozenset({"hash"})
 # The name where it is not read: not after $, ${, ${! or ${#, though after the letters of an
 # option (env -uNAME), and in ${!NAME@} or ${!NAME*}, which give the name and not its value
 _MARKER_NAME = re.compile(
@@ -576,17 +577,19 @@ def _self_invocation(name: str, args: list[str]) -> tuple[str, bool] | None:
     """単純コマンドが自身の起動かもしれないなら、画面に出す表記と、名前をシェルが展開するか。"""
     if _is_self(name):
         return _describe(name, args), _expands(command_name(name))
+    # A glob may name a python and a runner at once, so every reading of the name is checked
     if _may_be(command_name(name), _PYTHON_NAMES):
         for i, tok in enumerate(args):
             if tok == "-m" and i + 1 < len(args) and _module_is_self(args[i + 1]):
                 return f"python -m {args[i + 1]}", _expands(args[i + 1])
             if not tok.startswith("-"):
                 break
-        return None
     if _may_be(command_name(name), _RUNNERS):
         inner = _runner_target(args)
-        return None if inner is None else _self_invocation(*inner)
-    if command_name(name) == "hash":
+        found = None if inner is None else _self_invocation(*inner)
+        if found is not None:
+            return found
+    if _may_be(command_name(name), _HASH):
         path = _hashed_path(args)
         if path is not None and _is_self(path):
             return _describe(path, []), _expands(command_name(path))
