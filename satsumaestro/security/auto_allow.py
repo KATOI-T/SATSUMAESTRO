@@ -773,24 +773,42 @@ def _wide_globs(pat: str) -> list[str] | None:
     return found
 
 
-def _glob_targets(word: str, cwd: Path) -> tuple[list[str], bool]:
-    """シェルが ``word`` から開きうる名前と、Python の glob の読みと違いうるか。"""
-    targets = glob.glob(word, root_dir=str(cwd))
-    if "[" not in word:
-        return targets or [word], False
-    unsure = False
-    wide = _wide_globs(word)
+def _dot_globs(pat: str) -> list[str] | None:
+    """シェルが ``.`` と ``..`` にも合わせる段をその名前に替えた glob（多すぎれば None）。"""
+    found: list[list[str]] = [[]]
+    for part in pat.split("/"):
+        names = [part]
+        # sh and dash match a glob that starts with a dot to . and .., which Python's glob skips
+        if part[:1] == "." and any(c in part for c in _GLOB_CHARS):
+            names += [dot for dot in (".", "..") if fnmatch.fnmatchcase(dot, part)]
+        found = [f + [name] for f in found for name in names]
+        if len(found) > _MAX_WIDE_GLOBS:
+            return None
+    return ["/".join(f) for f in found[1:]]
+
+
+def _glob_targets(word: str, cwd: Path) -> tuple[list[str], str | None]:
+    """シェルが ``word`` から開きうる名前と、Python の glob の読みと違いうるときの理由。"""
+    root = str(cwd)
+    targets = glob.glob(word, root_dir=root)
+    why: str | None = None
+    wide = _wide_globs(word) if "[" in word else [word]
     if wide != [word]:
         if wide is None:
             wide = ["/".join(p[: p.index("[")] + "*" if "[" in p else p for p in word.split("/"))]
-        names = {t for p in wide for t in glob.glob(p, root_dir=str(cwd))}
-        unsure = names != set(targets)
-        if unsure:
+        names = {t for p in wide for t in glob.glob(p, root_dir=root)}
+        if names != set(targets):
+            why = f"bracket the shell may match otherwise: {word}"
             targets = sorted(names)
     # A quoted bracket stays as it is, so a file with that very name is what the shell opens
-    if word not in targets and os.path.lexists(_word_path(word, cwd)):
+    if "[" in word and word not in targets and os.path.lexists(_word_path(word, cwd)):
         targets.append(word)
-    return targets or [word], unsure
+    for pat in wide:
+        dots = _dot_globs(pat)
+        if dots is None:
+            return targets or [word], f"glob the shell may match to . or ..: {word}"
+        targets.extend(t for d in dots for t in glob.glob(d, root_dir=root) if t not in targets)
+    return targets or [word], why
 
 
 def _check_reading(
@@ -808,9 +826,9 @@ def _check_reading(
     word = host_path(text)
     if foreign_share(word, jail.root):
         return f"outside workspace: {word}"
-    unsure = False
+    glob_why: str | None = None
     if any(c in word for c in _GLOB_CHARS):
-        targets, unsure = _glob_targets(word, cwd)
+        targets, glob_why = _glob_targets(word, cwd)
     else:
         targets = [word]
     for t in targets:
@@ -831,7 +849,7 @@ def _check_reading(
         rel = "" if resolved == jail.root else resolved.relative_to(jail.root).as_posix()
         if secrets.matches(rel) or secrets.matches(os.path.basename(t)):
             hits.append(rel or t)
-    return f"bracket the shell may match otherwise: {word}" if unsure else None
+    return glob_why
 
 
 def _check_git_places(
