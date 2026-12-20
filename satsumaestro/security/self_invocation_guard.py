@@ -298,13 +298,25 @@ def _carried(
     name: str, args: list[str], inputs: list[str], stdin: tuple[str, ...]
 ) -> list[_Handed]:
     """環境を継がない先で動かす文と、その文が標準入力に受ける文の組（``inputs`` は自分の入力）。"""
+    fed = (*inputs, *stdin)
+    found = _run_by_runner(name, args, fed)
     carriers = _carriers(name)
     if not carriers:
         # A shell with no script of its own runs the input that the carrier above it was given
-        return [(text, ()) for text in stdin] if stdin and reads_input(name, args) else []
-    fed = (*inputs, *stdin)
-    found = [handed for carrier in carriers for handed in _carried_by(carrier, args, fed)]
+        if stdin and reads_input(name, args):
+            found += [(text, ()) for text in stdin]
+        return list(dict.fromkeys(found))
+    found += [handed for carrier in carriers for handed in _carried_by(carrier, args, fed)]
     return list(dict.fromkeys(found))
+
+
+def _run_by_runner(name: str, args: list[str], fed: tuple[str, ...]) -> list[_Handed]:
+    """ランナー（``uv run`` など）が動かすコマンドを、文として読める形にした組。"""
+    if not _may_be(command_name(name), _RUNNERS):
+        return []
+    words = _runner_words(args)
+    # The runner starts the program itself, so its words are read as they are, with no shell
+    return [(shlex.join(words), fed)] if words else []
 
 
 def _carriers(name: str) -> list[_Carrier]:
@@ -577,18 +589,13 @@ def _self_invocation(name: str, args: list[str]) -> tuple[str, bool] | None:
     """単純コマンドが自身の起動かもしれないなら、画面に出す表記と、名前をシェルが展開するか。"""
     if _is_self(name):
         return _describe(name, args), _expands(command_name(name))
-    # A glob may name a python and a runner at once, so every reading of the name is checked
+    # A glob may name a python, a runner and hash at once, so every reading of the name is checked
     if _may_be(command_name(name), _PYTHON_NAMES):
         for i, tok in enumerate(args):
             if tok == "-m" and i + 1 < len(args) and _module_is_self(args[i + 1]):
                 return f"python -m {args[i + 1]}", _expands(args[i + 1])
             if not tok.startswith("-"):
                 break
-    if _may_be(command_name(name), _RUNNERS):
-        inner = _runner_target(args)
-        found = None if inner is None else _self_invocation(*inner)
-        if found is not None:
-            return found
     if _may_be(command_name(name), _HASH):
         path = _hashed_path(args)
         if path is not None and _is_self(path):
@@ -639,31 +646,19 @@ def _hashed_path(args: list[str]) -> str | None:
     return None
 
 
-def _runner_target(args: list[str]) -> tuple[str, list[str]] | None:
-    """``uv run [オプション] <コマンド> …`` の ``<コマンド>`` 以降を返す。"""
+def _runner_words(args: list[str]) -> list[str]:
+    """``uv run [オプション] <コマンド> …`` の ``<コマンド>`` 以降の語（無ければ空）。"""
     i = 0
     while i < len(args):
         tok = args[i]
         if tok in _RUNNER_VALUE_OPTIONS:
             i += 2
             continue
-        if tok.startswith("-"):
+        if tok.startswith("-") or tok in ("run", "tool", "exec", "shell"):
             i += 1
             continue
-        if tok in ("run", "tool", "exec", "shell"):
-            i += 1
-            continue
-        rest = args[i + 1 :]
-        if _is_self(tok):
-            return tok, rest
-        if _may_be(command_name(tok), _PYTHON_NAMES):
-            for j, inner in enumerate(rest):
-                if inner == "-m" and j + 1 < len(rest) and _module_is_self(rest[j + 1]):
-                    return tok, rest
-                if not inner.startswith("-"):
-                    break
-        return None
-    return None
+        return args[i:]
+    return []
 
 
 def _describe(name: str, args: list[str]) -> str:
