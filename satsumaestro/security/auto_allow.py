@@ -194,6 +194,8 @@ _SEPARATORS = frozenset({";", "&&", "||", "|"})
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 _BRACE_EXPANSION = re.compile(r"\{[^{}]*(?:,|\.\.)[^{}]*\}")
 _GLOB_CHARS = frozenset("*?[")
+# The most globs one word is widened to before its brackets widen to the rest of the name
+_MAX_WIDE_GLOBS = 64
 
 
 def _forbidden_option(tok: str, prefixes: tuple[str, ...], short: frozenset[str]) -> bool:
@@ -722,6 +724,75 @@ def _check_path(
     return why
 
 
+def _bracket_end(pat: str, start: int, end: int) -> int:
+    """``pat[start]`` の ``[`` を Python の glob が閉じる ``]`` の位置（閉じなければ -1）。"""
+    k = start + 1
+    if pat[k : k + 1] == "!":
+        k += 1
+    if pat[k : k + 1] == "]":
+        k += 1
+    return pat.find("]", k, end)
+
+
+def _bracket_reads(pat: str, start: int, close: int, end: int) -> list[tuple[str, int]] | None:
+    """シェルがこの ``[`` を読みうる形（1 字の glob と続きの位置。Python と同じなら None）。"""
+    body = pat[start + 1 : close]
+    # A leading ^ or a quoted !; a [ that opens a class like [:alpha:], or a [ * ? that works as a
+    # glob when the [ before it was quoted; a later ] that a quoted ] leaves the bracket open to.
+    # The shell keeps such a [ as it is or closes it at a ], and either way it is one character
+    if body[0] in "!^]" or any(c in body for c in "[*?") or "]" in pat[close + 1 : end]:
+        return [
+            ("?", stop) for stop in (start, *(k for k in range(start + 1, end) if pat[k] == "]"))
+        ]
+    if "-" in body[1:-1]:
+        # A quoted - stands for itself, between the two ends of what looked like a range
+        return [("[-" + body.replace("-", "") + body + "]", close), ("?", start)]
+    return None
+
+
+def _wide_globs(pat: str) -> list[str] | None:
+    """シェルが ``pat`` を展開しうる名前をすべて拾う glob の一覧（多すぎれば None）。"""
+    found: list[str] | None = [pat]
+    i = pat.find("[")
+    while i >= 0:
+        end = pat.find("/", i)
+        end = len(pat) if end < 0 else end
+        close = _bracket_end(pat, i, end)
+        reads = None if close < 0 else _bracket_reads(pat, i, close, end)
+        if reads is None:
+            i = pat.find("[", i + 1 if close < 0 else close + 1)
+            continue
+        found = []
+        for one, stop in reads:
+            rest = _wide_globs(pat[stop + 1 :])
+            if rest is None or len(found) + len(rest) > _MAX_WIDE_GLOBS:
+                found = None
+                break
+            found.extend(pat[:i] + one + r for r in rest)
+        break
+    return found
+
+
+def _glob_targets(word: str, cwd: Path) -> tuple[list[str], bool]:
+    """シェルが ``word`` から開きうる名前と、Python の glob の読みと違いうるか。"""
+    targets = glob.glob(word, root_dir=str(cwd))
+    if "[" not in word:
+        return targets or [word], False
+    unsure = False
+    wide = _wide_globs(word)
+    if wide != [word]:
+        if wide is None:
+            wide = ["/".join(p[: p.index("[")] + "*" if "[" in p else p for p in word.split("/"))]
+        names = {t for p in wide for t in glob.glob(p, root_dir=str(cwd))}
+        unsure = names != set(targets)
+        if unsure:
+            targets = sorted(names)
+    # A quoted bracket stays as it is, so a file with that very name is what the shell opens
+    if word not in targets and os.path.lexists(_word_path(word, cwd)):
+        targets.append(word)
+    return targets or [word], unsure
+
+
 def _check_reading(
     text: str,
     cwd: Path,
@@ -737,8 +808,9 @@ def _check_reading(
     word = host_path(text)
     if foreign_share(word, jail.root):
         return f"outside workspace: {word}"
+    unsure = False
     if any(c in word for c in _GLOB_CHARS):
-        targets = glob.glob(word, root_dir=str(cwd)) or [word]
+        targets, unsure = _glob_targets(word, cwd)
     else:
         targets = [word]
     for t in targets:
@@ -759,7 +831,7 @@ def _check_reading(
         rel = "" if resolved == jail.root else resolved.relative_to(jail.root).as_posix()
         if secrets.matches(rel) or secrets.matches(os.path.basename(t)):
             hits.append(rel or t)
-    return None
+    return f"bracket the shell may match otherwise: {word}" if unsure else None
 
 
 def _check_git_places(
