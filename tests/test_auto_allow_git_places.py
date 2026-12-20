@@ -203,6 +203,44 @@ def test_without_a_repository_nothing_is_read_from_a_top(ws: Path) -> None:
     assert "notes.txt" not in _opened(ws, "cd docs && git show HEAD:notes.txt")
 
 
+def test_a_path_git_reads_elsewhere_is_not_read_from_the_shell_place(ws: Path) -> None:
+    _repository(ws)
+    opened = _opened(ws, "cd docs && git show HEAD:notes.txt")
+    assert "notes.txt" in opened
+    assert "docs/notes.txt" not in opened
+    opened = _opened(ws, "cd a && git -C .. log -- notes.txt")
+    assert "notes.txt" in opened
+    assert "a/notes.txt" not in opened
+    opened = _opened(ws, "git -C a -C b log -- f.txt")
+    assert {"a", "a/b", "a/b/f.txt"} <= opened
+    assert "b" not in opened
+    assert "f.txt" not in opened
+    opened = _opened(ws, "cd docs && git diff -- ':(top)notes.txt'")
+    assert "notes.txt" in opened
+    assert "docs/notes.txt" not in opened
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize(
+    ("command", "rule"),
+    [
+        ("cd docs && git show HEAD:secrets/x.txt", "* when path glob:docs/secrets/**"),
+        ("cd a && git -C .. log -p -- notes.txt", "* when path glob:a/notes.txt"),
+        ("cd a && git -C .. show HEAD:./notes.txt", "* when path glob:a/notes.txt"),
+        ("cd docs && git diff -- ':(top)notes.txt'", "* when path glob:docs/notes.txt"),
+    ],
+)
+async def test_a_deny_rule_for_a_path_git_does_not_read_lets_git_run(
+    ws: Path, mode: PermissionMode, command: str, rule: str
+) -> None:
+    _repository(ws)
+    prompter = _Capture()
+    block = await _run(ws, _policy(mode, "Deny", rule), command, prompter)
+    assert prompter.calls == []
+    assert not block.is_error
+    assert "deny rule" not in block.output
+
+
 @pytest.fixture
 def sibling(ws: Path) -> Path:
     """作業場所の隣のリポジトリ（コミットした中身と、その後の書き換え）。"""

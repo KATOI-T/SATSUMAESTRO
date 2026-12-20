@@ -534,8 +534,8 @@ class _GitWords:
 
     dirs: list[str] = field(default_factory=list)
     words: list[str] = field(default_factory=list)
-    # The paths among the words that git reads from the top of the repository
-    from_top: list[str] = field(default_factory=list)
+    # The places in words of the paths that git reads from the top of the repository
+    from_top: set[int] = field(default_factory=set)
 
     def add(self, t: str) -> None:
         self.words.append(t)
@@ -543,9 +543,9 @@ class _GitWords:
         if found is None:
             return
         path, from_top = found
-        self.words.append(path)
         if from_top:
-            self.from_top.append(path)
+            self.from_top.add(len(self.words))
+        self.words.append(path)
 
 
 def _git_inner(t: str) -> tuple[str, bool] | None:
@@ -861,7 +861,7 @@ def _check_git_places(
     unusable: list[str],
     opened: list[tuple[str, str]],
 ) -> str | None:
-    """git が -C を辿った場所とリポジトリの根から読む語を検査する（シェルの場所からの読みは別）。"""
+    """git が -C を辿った場所とリポジトリの根から読む語を検査し、その読みを ``opened`` へ積む。"""
     place = cwd
     for word in found.dirs:
         entered: list[tuple[str, str]] = []
@@ -873,13 +873,12 @@ def _check_git_places(
         opened.extend(entered)
         place = Path(entered[0][1])
     refused: list[str | None] = []
-    if place != cwd:
-        for tok in found.words:
-            refused.append(_check_path(tok, place, jail, secrets, hits, unusable, opened))
     top = _git_top(place)
-    if top is not None and top != place:
-        for tok in found.from_top:
+    for i, tok in enumerate(found.words):
+        if top is not None and top != place and i in found.from_top:
             refused.append(_check_from_top(tok, top, jail, secrets, hits, unusable, opened))
+        else:
+            refused.append(_check_path(tok, place, jail, secrets, hits, unusable, opened))
     return next((why for why in refused if why is not None), None)
 
 
@@ -1211,6 +1210,7 @@ def evaluate_auto_allow(
         candidates: list[str] = list(seg.extra_paths)
         unopened: frozenset[int] = frozenset()
         one_word: frozenset[int] = frozenset()
+        elsewhere: frozenset[int] = frozenset()
         git: _GitWords | None = None
         if head == "cd":
             new_cwd, names, why = _apply_cd(seg, cwd, names, jail, env)
@@ -1227,6 +1227,10 @@ def evaluate_auto_allow(
             found, why = _git_candidates(args)
             if why is not None:
                 return _reject(why)
+            # git reads its paths from where -C takes it and from the top of the repository, so
+            # their readings from the shell's place are checked here but not given to path rules
+            count = len(found.dirs) + len(found.words)
+            elsewhere = frozenset(range(len(candidates), len(candidates) + count))
             candidates.extend((*found.dirs, *found.words))
             git = found
         elif head in _PATTERN_FIRST:
@@ -1244,7 +1248,7 @@ def evaluate_auto_allow(
             # 開かない語（検索語・文字の集合）は、Windows が読み替える名前の形でも断らない。
             # 外と秘密の検査は、ほかの語と同じに掛ける
             refused = [] if i in unopened else unusable
-            opened = None if i in unopened else reads
+            opened = None if i in unopened or i in elsewhere else reads
             if i in one_word and any(c in tok for c in _GLOB_CHARS):
                 # The shell makes a glob that matches several names several words, and grep and rg
                 # read the names after the first as files
