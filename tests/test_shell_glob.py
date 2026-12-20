@@ -134,3 +134,20 @@ def test_past_the_limit_the_brackets_stand_for_any_rest() -> None:
 def test_the_readings_stay_within_the_limit() -> None:
     globs = wide_globs("a" + "[[:alpha:]]" * 2)
     assert globs is not None and 0 < len(globs) <= MAX_GLOBS
+
+
+@pytest.mark.parametrize(
+    "word",
+    ["[^a]" * 2000, "[ab]" * 5000, "[[:alpha:]]" * 2000],
+    ids=["caret", "pair", "class"],
+)
+def test_a_long_run_of_brackets_is_too_many_with_no_deep_calls(word: str) -> None:
+    assert wide_globs(word) is None
+    assert may_match("abc", "ab" + word)
+    assert not may_match("xbc", "ab" + word)
+
+
+def test_the_largest_tree_within_the_limit_is_read_whole() -> None:
+    # Each bracket has two readings, so these 64 globs take the most calls a list can
+    assert len(wide_globs("[^a]/" * 6) or []) == MAX_GLOBS
+    assert wide_globs("[^a]/" * 7) is None

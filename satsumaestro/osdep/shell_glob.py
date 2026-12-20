@@ -36,25 +36,34 @@ def _bracket_reads(pat: str, start: int, close: int, end: int) -> list[tuple[str
 
 def wide_globs(pat: str) -> list[str] | None:
     """シェルが ``pat`` を展開しうる名前をすべて拾う glob の一覧（多すぎれば None）。"""
-    found: list[str] | None = [pat]
-    i = pat.find("[")
-    while i >= 0:
-        end = pat.find("/", i)
-        end = len(pat) if end < 0 else end
-        close = _bracket_end(pat, i, end)
-        reads = None if close < 0 else _bracket_reads(pat, i, close, end)
-        if reads is None:
-            i = pat.find("[", i + 1 if close < 0 else close + 1)
-            continue
-        found = []
-        for one, stop in reads:
-            rest = wide_globs(pat[stop + 1 :])
-            if rest is None or len(found) + len(rest) > MAX_GLOBS:
-                found = None
-                break
-            found.extend(pat[:i] + one + r for r in rest)
-        break
-    return found
+    calls = 0
+
+    def wide(pat: str) -> list[str] | None:
+        nonlocal calls
+        found: list[str] | None = [pat]
+        i = pat.find("[")
+        while i >= 0:
+            end = pat.find("/", i)
+            end = len(pat) if end < 0 else end
+            close = _bracket_end(pat, i, end)
+            reads = None if close < 0 else _bracket_reads(pat, i, close, end)
+            if reads is None:
+                i = pat.find("[", i + 1 if close < 0 else close + 1)
+                continue
+            found = []
+            for one, stop in reads:
+                # Each widened bracket has two readings or more, so a list of MAX_GLOBS globs
+                # takes fewer calls than twice that, and more calls only end in too many
+                calls += 1
+                rest = None if calls > 2 * MAX_GLOBS else wide(pat[stop + 1 :])
+                if rest is None or len(found) + len(rest) > MAX_GLOBS:
+                    found = None
+                    break
+                found.extend(pat[:i] + one + r for r in rest)
+            break
+        return found
+
+    return wide(pat)
 
 
 def may_match(name: str, pattern: str) -> bool:

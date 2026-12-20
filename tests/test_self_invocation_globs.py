@@ -162,3 +162,8 @@ async def test_the_runtime_refuses_it_with_no_card(tmp_path: Path, command: str)
     )
     assert out.is_error is True
     assert out.output.startswith(PROHIBITED_SELF_INVOCATION_PREFIX)
+
+
+def test_a_name_with_too_many_brackets_is_refused_as_a_glob() -> None:
+    reason = check_bash("[^a]" * 2000 + " repl")
+    assert reason is not None and "cannot tell which command" in reason
