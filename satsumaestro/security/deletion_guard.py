@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import fnmatch
 import glob
 import os
 import re
@@ -33,7 +32,7 @@ from satsumaestro.osdep.shell import (
     shell_root,
     shell_temp,
 )
-from satsumaestro.osdep.shell_glob import may_match
+from satsumaestro.osdep.shell_glob import may_match, path_globs
 from satsumaestro.security import command_words
 from satsumaestro.security.find_expr import FindExpression, exec_actions
 from satsumaestro.util.paths import AGENT_DIRNAME, default_config_home, in_state_dir, inside_entry
@@ -283,7 +282,9 @@ def _placed(
                 targets += _expand(raw, here)
             elif _absolute(raw) or "$" in raw:
                 targets += _expand(raw, workspace)
-            elif not roots and (_climbs(raw) or os.path.normpath(raw) == "."):
+            elif not roots and (
+                any(_climbs(one) for one in _glob_forms(raw)) or os.path.normpath(raw) == "."
+            ):
                 return [], written
             else:
                 targets += _named_state_dirs([raw], workspace)
@@ -341,7 +342,7 @@ def _may_name(part: str, name: str) -> bool:
     # シェルのグロブは、. で始まる名前に . で始まらない型を当てない
     if wanted.startswith(".") and not folded.startswith("."):
         return False
-    return fnmatch.fnmatchcase(wanted, folded)
+    return may_match(wanted, folded)
 
 
 def _absolute(raw: str) -> bool:
@@ -356,6 +357,27 @@ def _remote(path: Path | str, near: _Place) -> bool:
 
 def _climbs(raw: str) -> bool:
     return not raw.startswith(("/", "~", "$")) and ".." in Path(raw).parts
+
+
+def _glob_forms(raw: str) -> list[str]:
+    """``raw`` と、シェルがそのグロブを展開しうるパスを拾う glob（``.`` と ``..`` の段も）。"""
+    if not any(c in raw for c in _GLOB_CHARS):
+        return [raw]
+    globs = path_globs(raw)
+    if globs is None:
+        raise command_words.CommandTooComplex(f"the glob may stand for too many paths: {raw}")
+    return globs
+
+
+def _shell_matches(pattern: str, base: Path) -> list[str]:
+    """シェルがグロブ ``pattern`` を展開しうる名前（相対の型なら ``base`` からの相対の名前）。"""
+    found: list[str] = []
+    for one in _glob_forms(pattern):
+        try:
+            found += glob.glob(host_path(one), root_dir=base)
+        except ValueError:
+            continue
+    return sorted(dict.fromkeys(found))
 
 
 _Located = Generator[tuple[bool, str, list[str], _Place, list[str]], None, list[_Here]]
@@ -714,7 +736,7 @@ def _find_roots(raw: str, base: _Place, state: Path) -> list[tuple[str, Path]]:
     """find の起点の書き方と絶対パス。場所の分からない相対なら、``state`` に届く最も近い置き方。"""
     if base is None and not _absolute(raw):
         parts = PurePath(os.path.normpath(raw)).parts
-        if ".." in parts:
+        if any(".." in PurePath(os.path.normpath(one)).parts for one in _glob_forms(raw)):
             return [(raw, state.parent)]
         for above in state.parents:
             tail = above.parts[len(above.parts) - len(parts) :] if parts else ()
@@ -748,12 +770,8 @@ def _written_roots(raw: str, base: Path) -> list[str]:
     """シェルが展開した後の起点の書き方（find が出すパスの頭になる）。"""
     written = os.path.expanduser(raw.replace("${HOME}", "~").replace("$HOME", "~"))
     # 探すのは OS が読む形で（Windows は Git Bash の形を写す）。別の共有には触れない
-    pattern = host_path(written)
-    if any(c in written for c in _GLOB_CHARS) and not _remote(pattern, base):
-        try:
-            matches = sorted(glob.glob(pattern, root_dir=base))
-        except ValueError:
-            matches = []
+    if any(c in written for c in _GLOB_CHARS) and not _remote(host_path(written), base):
+        matches = _shell_matches(written, base)
         if matches:
             return matches
     return [written]
@@ -894,16 +912,11 @@ def _target(path: str, base: Path) -> Path | None:
 
 
 def _expand(raw: str, base: Path) -> list[Path]:
-    raw = host_path(raw)
-    if any(c in raw for c in _GLOB_CHARS) and not foreign_share(raw, base):
-        try:
-            pattern = os.path.expanduser(raw)
-            matches = glob.glob(pattern if os.path.isabs(pattern) else str(base / pattern))
-        except ValueError:
-            matches = []
+    if any(c in raw for c in _GLOB_CHARS) and not foreign_share(host_path(raw), base):
+        matches = _shell_matches(os.path.expanduser(raw), base)
         if matches:
             return [t for m in matches if (t := _target(m, base)) is not None]
-    target = _target(raw, base)
+    target = _target(host_path(raw), base)
     return [] if target is None else [target]
 
 

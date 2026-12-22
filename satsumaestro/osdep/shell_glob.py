@@ -66,10 +66,40 @@ def wide_globs(pat: str) -> list[str] | None:
     return wide(pat)
 
 
+def _wide_or_any(pat: str) -> list[str]:
+    """:func:`wide_globs`。多すぎれば、各段の最初の ``[`` から後ろを ``*`` にした glob。"""
+    globs = wide_globs(pat)
+    if globs is None:
+        # Past the limit, the brackets of each part stand for any rest of that part
+        globs = ["/".join(p[: p.index("[")] + "*" if "[" in p else p for p in pat.split("/"))]
+    return globs
+
+
+def _dot_globs(pat: str) -> list[str] | None:
+    """``pat`` と、``.`` で始まる段を、その段が合いうる ``.`` か ``..`` に替えた glob。"""
+    found: list[list[str]] = [[]]
+    for part in pat.split("/"):
+        names = [part]
+        # sh and dash match a glob that starts with a dot to . and .., which Python's glob skips
+        if part[:1] == "." and any(c in part for c in "*?["):
+            names += [dot for dot in (".", "..") if fnmatch.fnmatchcase(dot, part)]
+        found = [f + [name] for f in found for name in names]
+        if len(found) > MAX_GLOBS:
+            return None
+    return ["/".join(f) for f in found]
+
+
+def path_globs(pat: str) -> list[str] | None:
+    """シェルが ``pat`` を展開しうるパスを拾う glob（``.`` と ``..`` も。多すぎれば None）。"""
+    found: list[str] = []
+    for glob in _wide_or_any(pat):
+        dotted = _dot_globs(glob)
+        if dotted is None or len(found) + len(dotted) > MAX_GLOBS:
+            return None
+        found.extend(dotted)
+    return list(dict.fromkeys(found))
+
+
 def may_match(name: str, pattern: str) -> bool:
     """シェルの型 ``pattern``（/ を含まない）が、名前 ``name`` に合いうるか。"""
-    globs = wide_globs(pattern)
-    if globs is None:
-        # Past the limit, the brackets stand for any rest of the name
-        globs = [pattern[: pattern.index("[")] + "*"]
-    return any(fnmatch.fnmatchcase(name, glob) for glob in globs)
+    return any(fnmatch.fnmatchcase(name, glob) for glob in _wide_or_any(pattern))
