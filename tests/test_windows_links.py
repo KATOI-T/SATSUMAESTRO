@@ -214,6 +214,15 @@ def test_the_cwd_of_another_process_is_a_place_the_command_does_not_show(
         "/dev/fd/../cwd/x",
         "/DEV/FD/..",
         "/dev/f?/../root/c/x",
+        # Brackets that Python's fnmatch reads otherwise than the shell
+        "/pro[[:alpha:]]/self/cwd/..",
+        "/pro[^x]/cygdrive/c/x",
+        "/pro[[=c=]]/self/cwd/x",
+        "/PRO[[:alpha:]]/self/cwd/..",
+        "/de[[:alpha:]]/fd/3/x",
+        "/dev/f[[:alpha:]]/3/x",
+        "/dev/stdi[[:alpha:]]",
+        "/dev/stdou[^x]/..",
     ],
 )
 def test_other_links_lead_somewhere_the_string_does_not_show(word: str) -> None:
@@ -404,6 +413,10 @@ def test_an_ordinary_deletion_through_proc_self_cwd_still_passes(ws: Path, comma
         "find /proc/self/fd/3 -delete",
         "find /pro?/cygdrive/m/ws -delete",
         "find . -name x -exec rm -rf /proc/1234/cwd/.. ';'",
+        "rm -rf /pro[[:alpha:]]/cygdrive/m/ws",
+        "rm -rf /pro[^x]/self/cwd/..",
+        "find /pro[[:alpha:]]/cygdrive/m/ws -delete",
+        "rm -rf /de[[:alpha:]]/fd/3/ws",
     ],
 )
 def test_a_deletion_through_a_link_that_cannot_be_read_is_refused(ws: Path, command: str) -> None:
@@ -487,6 +500,8 @@ def test_a_relative_word_from_the_workspace_is_not_read_through_a_link(ws: Path)
         "cd /proc/self/fd/3 && rm -rf .",
         "cd /pro?/cygdrive/m/ws && rm -rf .satsuma",
         "cd /pro?/cygdrive/m && rm -rf ws/..",
+        "cd /pro[[:alpha:]]/cygdrive/m && rm -rf ws/..",
+        "cd /pro[^x]/cygdrive/m/ws && rm -rf .satsuma",
     ],
 )
 def test_a_deletion_after_a_cd_through_a_link_is_refused(ws: Path, command: str) -> None:
@@ -664,6 +679,9 @@ def test_posix_deletions_are_read_as_before(
         "cp x /proc/sys/Device/HarddiskVolume3/Users/me/ws/.satsuma/policy.md",
         "cp x /pro?/cygdrive/m/ws/.satsuma/policy.md",
         "cp x /pro?/cygdrive/m/ws/.sat*/policy.md",
+        "cp x /pro[[:alpha:]]/cygdrive/m/ws/.satsuma/policy.md",
+        "cp x /pro[^x]/cygdrive/m/ws/.satsum[[:alpha:]]/policy.md",
+        "cp x /de[[:alpha:]]/fd/../cwd/.satsuma/policy.md",
         "cd / && cp x proc/cygdrive/m/ws/.satsuma/policy.md",
         "cd / && cp x proc/self/root/m/ws/.satsuma/policy.md",
         "cp x /dev/fd/../root/m/ws/.satsuma/policy.md",
