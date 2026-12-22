@@ -6,6 +6,7 @@ import fnmatch
 import glob
 import os
 import re
+import shlex
 import stat
 from collections.abc import Callable, Generator, Iterator
 from pathlib import Path, PurePath
@@ -32,6 +33,7 @@ from satsumaestro.osdep.shell import (
     shell_root,
     shell_temp,
 )
+from satsumaestro.osdep.shell_glob import may_match
 from satsumaestro.security import command_words
 from satsumaestro.security.find_expr import FindExpression, exec_actions
 from satsumaestro.util.paths import AGENT_DIRNAME, default_config_home, in_state_dir, inside_entry
@@ -112,6 +114,11 @@ _PRIVILEGE_VALUE_LONG = frozenset(
     }
 )
 _GLOB_CHARS = frozenset("*?[")
+# The builtins a glob command name is read as when it may expand to them, besides the wrappers,
+# shells and deleters (the shell runs a builtin such as eval or cd that a glob expands to)
+_GLOB_READ_AS = frozenset({"eval", "alias", "find", "cd", "pushd", "popd"})
+# The most readings of glob command names in one command, so that globs in a row stay cheap
+_MAX_GLOB_READINGS = 64
 _ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=")
 # 起点の前に置ける find のオプション（GNU と BSD）と、-f で始まる式の語
 _FIND_FLAGS = frozenset("EHLPXdsx")
@@ -152,6 +159,28 @@ class _Deletion(NamedTuple):
     base: _Place
     targets: list[Path]
     unplaced: str = ""
+
+
+class _GlobReadings:
+    """1 つのコマンドを読む間に、グロブで書いたコマンド名を、展開されうる名前で読み直した文。"""
+
+    def __init__(self) -> None:
+        self.count = 0
+
+    def texts(self, name: str, args: list[str], inputs: list[str]) -> list[str]:
+        """``name`` を、展開されうる包み・シェル・削除・cd などの名前に替えた文（入力も渡す）。"""
+        if not any(c in name for c in _GLOB_CHARS):
+            return []
+        # The reading follows the options of these wrappers, which include each of _WRAPPERS
+        wrappers = _PRIVILEGE_COMMANDS | frozenset(_WRAPPER_OPTIONS) | extra_wrappers()
+        known = wrappers | _SHELLS | _DELETE_COMMANDS | _GLOB_READ_AS
+        found = sorted(k for k in known if may_match(k, name))
+        self.count += len(found)
+        if self.count > _MAX_GLOB_READINGS:
+            limit = _MAX_GLOB_READINGS
+            raise command_words.CommandTooComplex(f"glob command names have over {limit} readings")
+        given = "".join(f" <<< {shlex.quote(text)}" for text in inputs)
+        return [shlex.join([known, *args]) + given for known in found]
 
 
 class _FindParts(NamedTuple):
@@ -334,7 +363,8 @@ _Located = Generator[tuple[bool, str, list[str], _Place, list[str]], None, list[
 
 def _located_commands(command: str, workspace: Path) -> _Located:
     """単純コマンドごとの (特権付きか, 名前, 引数, 基準の場所, ``<<`` と ``<<<`` の入力)。"""
-    return (yield from _located_script(command, start_places(workspace), 0, False, None, False))
+    starts = start_places(workspace)
+    return (yield from _located_script(command, starts, 0, False, None, False, _GlobReadings()))
 
 
 def start_places(workspace: Path) -> list[_Here]:
@@ -356,12 +386,13 @@ def _located_script(
     privileged: bool,
     functions: command_words.Functions | None,
     cdpath: bool,
+    globs: _GlobReadings,
 ) -> _Located:
     """文の中の単純コマンド。読み終えた場所の候補を返す。"""
     tokens = command_words.tokenize(script, complete_lines=True)
     if tokens is None:
         return starts
-    return (yield from _located_tokens(tokens, starts, depth, privileged, functions, cdpath))
+    return (yield from _located_tokens(tokens, starts, depth, privileged, functions, cdpath, globs))
 
 
 def _located_tokens(
@@ -371,6 +402,7 @@ def _located_tokens(
     privileged: bool,
     functions: command_words.Functions | None,
     cdpath: bool,
+    globs: _GlobReadings,
 ) -> _Located:
     """字句の並びの :func:`_located_script`。"""
     # cd・pushd・popd・env -C・eval の中の cd・呼んだ関数の中の cd をたどる。( … ) と置き換えの
@@ -397,17 +429,21 @@ def _located_tokens(
             bases,
             found.inputs,
             depth,
+            globs,
             found.functions,
             cdpath,
         )
         if body is not None:
             _deeper(depth)
             ends = yield from _located_tokens(
-                body, heres, depth + 1, privileged, found.functions, cdpath
+                body, heres, depth + 1, privileged, found.functions, cdpath, globs
             )
         # 関数は定義が動いていないかもしれないので、呼ぶ前の場所も残す
         if own == "eval" or body is not None:
             places[found.scope] = _settled(heres, ends, found.conditional or body is not None)
+        elif any(c in own for c in _GLOB_CHARS):
+            # A glob may expand to cd or eval and move the shell, or to neither
+            places[found.scope] = _settled(heres, ends, True)
     return places[None]
 
 
@@ -519,6 +555,7 @@ def _with_inner(
     bases: list[_Here],
     inputs: list[str],
     depth: int,
+    globs: _GlobReadings,
     functions: command_words.Functions | None = None,
     cdpath: bool = False,
 ) -> _Located:
@@ -527,12 +564,15 @@ def _with_inner(
         yield privileged, name, args, place, inputs
     scripts = _scripts(name, args, inputs)
     actions = _find_actions(args) if name == "find" else []
-    if scripts or actions:
+    readings = globs.texts(name, args, inputs)
+    if scripts or actions or readings:
         _deeper(depth)
     end = bases
     for script in scripts:
         places = script_places(name, bases)
-        end = yield from _located_script(script, places, depth + 1, privileged, functions, cdpath)
+        end = yield from _located_script(
+            script, places, depth + 1, privileged, functions, cdpath, globs
+        )
     for action, words in actions:
         moves: list[str] = []
         inner_privileged, inner, inner_args = _unwrap(words, moves=moves)
@@ -546,8 +586,15 @@ def _with_inner(
             inner_bases,
             [],
             depth + 1,
+            globs,
             cdpath=cdpath,
         )
+    # The places after a reading as cd or eval; a reading as another program leaves them
+    for text in readings:
+        moved = yield from _located_script(
+            text, bases, depth + 1, privileged, functions, cdpath, globs
+        )
+        end = list(dict.fromkeys([*end, *moved]))
     return end
 
 
@@ -586,13 +633,6 @@ def _scripts(name: str, args: list[str], inputs: list[str]) -> list[str]:
     scripts, reads = _shell_scripts(args)
     # The shell uses its last input, but every one is read so that none is missed
     return scripts + inputs if reads else scripts
-
-
-def followed_programs() -> frozenset[str]:
-    """引数か入力に書いたコマンドまで読み進めるプログラムの名前（包み・シェル・eval・alias・find）。"""
-    # The reading follows the options of these wrappers, which include each of _WRAPPERS
-    wrappers = _PRIVILEGE_COMMANDS | frozenset(_WRAPPER_OPTIONS) | extra_wrappers()
-    return wrappers | _SHELLS | frozenset({"eval", "alias", "find"})
 
 
 def reads_input(name: str, args: list[str]) -> bool:

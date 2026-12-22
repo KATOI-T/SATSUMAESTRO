@@ -1,0 +1,196 @@
+"""The deletion and state-write checks read a glob command name as each program it may expand to."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+
+from satsumaestro.engine.events import MessageStop, TextDelta, ToolUse
+from satsumaestro.security import deletion_guard, state_write_guard
+from satsumaestro.security.command_words import CommandTooComplex
+from satsumaestro.security.deletion_guard import PROHIBITED_DELETION_PREFIX, UnknownProgram
+from satsumaestro.security.enforcer import PermissionMode
+from satsumaestro.security.state_write_guard import PROHIBITED_STATE_WRITE_PREFIX
+from tests.test_p145_plan_exit_nudge import _runtime
+from tests.test_p232_state_write_guard import _Capture, _outputs
+
+
+@pytest.fixture
+def workspace(tmp_path: Path) -> Path:
+    ws = tmp_path / "work"
+    (ws / ".satsuma").mkdir(parents=True)
+    (ws / ".satsuma" / "policy.md").write_text("rules\n", encoding="utf-8")
+    (ws / "build").mkdir()
+    (ws / "src").mkdir()
+    (ws / "notes.md").write_text("notes\n", encoding="utf-8")
+    return ws
+
+
+def _deletion_refused(command: str, cwd: Path) -> bool:
+    reason = deletion_guard.check_bash(command, cwd)
+    return reason is not None and reason.startswith(PROHIBITED_DELETION_PREFIX)
+
+
+def _write_refused(command: str, cwd: Path) -> bool:
+    reason = state_write_guard.check_bash(command, cwd)
+    return reason is not None and reason.startswith(PROHIBITED_STATE_WRITE_PREFIX)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "r[m] -rf ..",
+        "r? -rf ..",
+        "R[M] -rf ..",
+        "/bin/r[m] -rf ..",
+        "?? -rf ..",
+        "rmd[i]r ..",
+        "unl[i]nk .satsuma/policy.md",
+        "e[n]v rm -rf ..",
+        "ni[c]e rm -rf ..",
+        "tim[e] rm -rf ..",
+        "comman[d] rm -rf ..",
+        "e[x]ec rm -rf ..",
+        "t[i]meout 5 rm -rf ..",
+        "a[r]ch -arm64 rm -rf ..",
+        "s[u]do rm -rf build",
+        "sudo r[m] -rf build",
+        "x[a]rgs rm -rf .. < /dev/null",
+        "f[i]nd .. -delete",
+        "find . -exec r[m] -rf .satsuma \\;",
+        's[h] -c "rm -rf .."',
+        'bas[h] -c "rm -rf .."',
+        's[h] <<< "rm -rf .."',
+        "s[h] <<EOF\nrm -rf ..\nEOF",
+        'e[n]v s[h] -c "rm -rf .."',
+        'ev[a]l "rm -rf .."',
+        'b[u]iltin eval "rm -rf .."',
+        "c[d] .. && rm -rf work",
+        "c? .. && rm -rf work",
+        "c[d] build; rm -rf ../../work",
+        "pu[s]hd .. && rm -rf work",
+        'ev[a]l "cd .." && rm -rf work',
+        "c[d] /tmp && rm -rf .satsuma",
+    ],
+)
+def test_a_deletion_behind_a_glob_command_name_is_refused(workspace: Path, command: str) -> None:
+    assert _deletion_refused(command, workspace)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "r[m] -rf build",
+        "r? build/x.txt",
+        "??? -rf ..",
+        "l[s] ..",
+        's[h] -c "ls .."',
+        "e[n]v ls ..",
+        'ev[a]l "rm -rf build"',
+        "f[i]nd build -delete",
+        "c[d] build && rm -rf x",
+        "[ -d .. ] && ls",
+    ],
+)
+def test_a_glob_command_name_that_deletes_nothing_guarded_passes(
+    workspace: Path, command: str
+) -> None:
+    assert deletion_guard.check_bash(command, workspace) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        's[h] -c "cp notes.md .satsuma/policy.md"',
+        's[h] <<< "cp notes.md .satsuma/policy.md"',
+        "s[h] <<EOF\ncp notes.md .satsuma/policy.md\nEOF",
+        'e[n]v s[h] -c "cp notes.md .satsuma/policy.md"',
+        'ev[a]l "cp notes.md .satsuma/policy.md"',
+        "c[d] .satsuma && cp ../notes.md policy.md",
+        'ev[a]l "cd .satsuma" && cp ../notes.md policy.md',
+        "c[d] build && cp ../notes.md ../.satsuma/policy.md",
+        "c[d] /tmp && cp notes.md .satsuma/policy.md",
+        "f[i]nd . -name '*.md' -exec sed -i s/a/b/ {} +",
+    ],
+)
+def test_a_state_write_behind_a_glob_command_name_is_refused(workspace: Path, command: str) -> None:
+    assert _write_refused(command, workspace)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        's[h] -c "cp notes.md b.md"',
+        'ev[a]l "cp notes.md b.md"',
+        "c[d] src && cp ../notes.md b.md",
+        "f[i]nd src -name '*.md' -exec sed -i s/a/b/ {} +",
+    ],
+)
+def test_a_glob_command_name_that_writes_elsewhere_passes(workspace: Path, command: str) -> None:
+    assert state_write_guard.check_bash(command, workspace) is None
+
+
+@pytest.mark.parametrize(
+    "check", [deletion_guard.check_bash, state_write_guard.check_bash], ids=["delete", "write"]
+)
+def test_glob_command_names_with_too_many_readings_are_refused_as_input_too_complex(
+    workspace: Path, check: Callable[[str, Path], str | None]
+) -> None:
+    assert check("[b-z]* ls", workspace) is None
+    with pytest.raises(CommandTooComplex, match="readings"):
+        check("[b-z]* [b-z]* ls", workspace)
+
+
+def test_a_glob_that_may_be_arch_is_read_like_arch(workspace: Path) -> None:
+    with pytest.raises(UnknownProgram):
+        deletion_guard.check_bash("a[r]ch rm -rf ..", workspace)
+
+
+@pytest.mark.posix_only
+@pytest.mark.parametrize(
+    ("name", "command", "at"),
+    [
+        ("cd", "c[d] .. && pwd -P", ".."),
+        ("eval", "ev[a]l 'cd ..' && pwd -P", ".."),
+        ("cd", "c[d] build && pwd -P", "build"),
+    ],
+)
+def test_the_shell_moves_with_a_glob_that_expands_to_cd(
+    workspace: Path, name: str, command: str, at: str
+) -> None:
+    sh = shutil.which("sh")
+    assert sh is not None
+    (workspace / name).write_text("", encoding="utf-8")
+    out = subprocess.run([sh, "-c", command], cwd=workspace, capture_output=True, text=True)
+    assert out.stdout.strip() == os.path.realpath(workspace / at)
+
+
+async def _run_bash(ws: Path, command: str) -> str:
+    rt, script = _runtime(ws)
+    rt.set_mode(main="code", sub=PermissionMode.DANGER_FULL_ACCESS)
+    script[:] = [
+        [ToolUse(id="b1", name="bash", input={"command": command}), MessageStop()],
+        [TextDelta(text="ok"), MessageStop()],
+    ]
+    await rt.run_turn("run it", _Capture())
+    return _outputs(rt)["b1"].output
+
+
+async def test_the_runtime_refuses_a_glob_rm_that_the_shell_expands(workspace: Path) -> None:
+    # With a file named rm here, the shell expands r[m] to rm and deletes the state directory
+    (workspace / "rm").write_text("", encoding="utf-8")
+    output = await _run_bash(workspace, "r[m] -rf .satsuma")
+    assert output.startswith(PROHIBITED_DELETION_PREFIX)
+    assert (workspace / ".satsuma" / "policy.md").exists()
+
+
+async def test_the_runtime_refuses_a_write_through_a_glob_shell(workspace: Path) -> None:
+    (workspace / "sh").write_text("", encoding="utf-8")
+    output = await _run_bash(workspace, 's[h] -c "cp notes.md .satsuma/policy.md"')
+    assert output.startswith(PROHIBITED_STATE_WRITE_PREFIX)
+    assert (workspace / ".satsuma" / "policy.md").read_text(encoding="utf-8") == "rules\n"

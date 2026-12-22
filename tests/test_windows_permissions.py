@@ -137,6 +137,7 @@ def test_the_guards_keep_posix_program_names() -> None:
         "C:rm.exe -rf ..",
         "winpty rm -rf ..",
         "winpty -Xallow-non-tty RM.EXE -rf ..",
+        "w[i]npty rm -rf ..",
         "BASH.EXE -c 'rm -rf ..'",
         "find . -exec RM.exe -rf .. \\;",
         "RMDIR.exe ..",

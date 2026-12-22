@@ -11,12 +11,7 @@ from typing import Literal, NamedTuple
 from satsumaestro.osdep.process import process_alive
 from satsumaestro.osdep.shell_glob import may_match
 from satsumaestro.security import command_words
-from satsumaestro.security.deletion_guard import (
-    _located_commands,
-    command_name,
-    followed_programs,
-    reads_input,
-)
+from satsumaestro.security.deletion_guard import _located_commands, command_name, reads_input
 from satsumaestro.security.sandbox import AGENT_PID_VAR
 
 PROHIBITED_SELF_INVOCATION_PREFIX = "self-invocation prohibited:"
@@ -239,8 +234,7 @@ def _refusal(command: str, depth: int, stdin: tuple[str, ...], read: set[_Handed
     for _privileged, name, args, _base, inputs in _located_commands(command, Path("/")):
         found = _self_invocation(name, args)
         if found is None:
-            fed = (*inputs, *stdin)
-            for handed in [*_carried(name, args, inputs, stdin), *_glob_readings(name, args, fed)]:
+            for handed in _carried(name, args, inputs, stdin):
                 if handed in read:
                     continue
                 if depth >= _MAX_CARRIED:
@@ -314,15 +308,6 @@ def _carried(
         return list(dict.fromkeys(found))
     found += [handed for carrier in carriers for handed in _carried_by(carrier, args, fed)]
     return list(dict.fromkeys(found))
-
-
-def _glob_readings(name: str, args: list[str], fed: tuple[str, ...]) -> list[_Handed]:
-    """グロブの名前が、中のコマンドまで読むプログラムになりうるなら、その名前で書き直した文。"""
-    if not _expands(name):
-        return []
-    # The shell runs what the glob expands to, so s[h] may be sh and ev[a]l the builtin eval
-    readers = sorted(known for known in followed_programs() if may_match(known, name))
-    return [(shlex.join([known, *args]), fed) for known in readers]
 
 
 def _run_by_runner(name: str, args: list[str], fed: tuple[str, ...]) -> list[_Handed]:
