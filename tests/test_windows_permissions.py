@@ -165,6 +165,7 @@ def test_posix_does_not_read_windows_names(ws: Path, command: str) -> None:
         "PYTHON.EXE -m satsumaestro",
         "py.exe -3 -m satsumaestro",
         "winpty stro repl",
+        "w[i]npty stro repl",
         "winpty -Xallow-non-tty python.exe -m satsumaestro",
         "uv.exe run satsumaestro",
         "bash.exe -c 'stro.exe repl'",

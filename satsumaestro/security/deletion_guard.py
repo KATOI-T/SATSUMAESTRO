@@ -588,6 +588,13 @@ def _scripts(name: str, args: list[str], inputs: list[str]) -> list[str]:
     return scripts + inputs if reads else scripts
 
 
+def followed_programs() -> frozenset[str]:
+    """引数か入力に書いたコマンドまで読み進めるプログラムの名前（包み・シェル・eval・alias・find）。"""
+    # The reading follows the options of these wrappers, which include each of _WRAPPERS
+    wrappers = _PRIVILEGE_COMMANDS | frozenset(_WRAPPER_OPTIONS) | extra_wrappers()
+    return wrappers | _SHELLS | frozenset({"eval", "alias", "find"})
+
+
 def reads_input(name: str, args: list[str]) -> bool:
     """``name args`` が、標準入力をシェルの文として読むシェルか。"""
     return name in _SHELLS and _shell_scripts(args)[1]

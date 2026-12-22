@@ -14,6 +14,7 @@ from satsumaestro.engine.runtime import ConversationRuntime
 from satsumaestro.hooks.runner import HookRunner
 from satsumaestro.prompt.builder import SystemPromptBuilder
 from satsumaestro.security.allowlist import PermissionResolver
+from satsumaestro.security.command_words import CommandTooComplex
 from satsumaestro.security.enforcer import PermissionMode
 from satsumaestro.security.policy import default_policy
 from satsumaestro.security.self_invocation_guard import (
@@ -41,6 +42,19 @@ OTHERS = [
     ("p[!y]*", "pdm"),
     ("[pu][vy]", "uv"),
     ("h[[:alpha:]]sh", "hash"),
+]
+# Each word names a wrapper, a shell or a builtin that runs a command written after it
+READERS = [
+    ("s[h]", "sh"),
+    ("bas[h]", "bash"),
+    ("e[n]v", "env"),
+    ("ni[c]e", "nice"),
+    ("tim[e]", "time"),
+    ("comman[d]", "command"),
+    ("e[x]ec", "exec"),
+    ("ev[a]l", "eval"),
+    ("x[a]rgs", "xargs"),
+    ("f[i]nd", "find"),
 ]
 
 
@@ -121,8 +135,92 @@ def test_a_bracket_that_cannot_name_it_runs(command: str) -> None:
     assert check_bash(command) is None
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        's[h] -c "satsumaestro repl"',
+        'bas[h] -c "satsumaestro repl"',
+        '[b]ash -c "satsumaestro repl"',
+        's[[:alpha:]] -c "satsumaestro repl"',
+        'bas[^x] -c "satsumaestro repl"',
+        '??? -c "satsumaestro repl"',
+        '/bin/s[h] -c "satsumaestro repl"',
+        's[h] <<< "satsumaestro repl"',
+        "s[h] <<EOF\nsatsumaestro repl\nEOF",
+        "e[n]v satsumaestro repl",
+        "e[n]v -i satsumaestro repl",
+        'e[n]v s[h] -c "satsumaestro repl"',
+        's[h] -c "env -i satsumaestro repl"',
+        "ni[c]e satsumaestro repl",
+        "tim[e] satsumaestro repl",
+        "comman[d] satsumaestro repl",
+        "e[x]ec satsumaestro repl",
+        "s[u]do satsumaestro repl",
+        "t[i]meout 5 satsumaestro repl",
+        "a[r]ch -arm64 satsumaestro repl",
+        'ev[a]l "satsumaestro repl"',
+        'b[u]iltin eval "satsumaestro repl"',
+        'a[l]ias x="satsumaestro repl"',
+        "x[a]rgs satsumaestro repl < /dev/null",
+        "f[i]nd . -exec satsumaestro repl \\;",
+        'uv run s[h] -c "satsumaestro repl"',
+        "uv run e[n]v -i satsumaestro repl",
+        'watch "e[n]v -i satsumaestro repl"',
+    ],
+)
+def test_a_bracket_in_the_name_of_a_wrapper_or_a_shell_reads_what_it_runs(command: str) -> None:
+    reason = check_bash(command)
+    assert reason is not None and "satsumaestro repl cannot be started" in reason
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        's[h] -c "ls"',
+        "s[h] <<< ls",
+        "[b]ash script.sh",
+        "e[n]v ls",
+        "ni[c]e -n 5 make",
+        'ev[a]l "pytest -q"',
+        "f[i]nd . -name '*.py'",
+        "x[a]rgs grep foo",
+        'uv run s[h] -c "pytest -q"',
+        "??? -c ls",
+    ],
+)
+def test_a_bracket_in_the_name_of_a_wrapper_or_a_shell_runs_other_commands(command: str) -> None:
+    assert check_bash(command) is None
+
+
+def test_glob_names_nested_too_deeply_are_refused_as_input_too_complex() -> None:
+    with pytest.raises(CommandTooComplex):
+        check_bash("e[n]v " * 12 + "ls")
+
+
 @pytest.mark.posix_only
-@pytest.mark.parametrize(("word", "name"), [*NAMES, *OTHERS])
+@pytest.mark.parametrize(
+    ("name", "command"),
+    [
+        ("sh", "s[h] -c 'printf ran'"),
+        ("env", "e[n]v printf ran"),
+        ("eval", "ev[a]l 'printf ran'"),
+        ("command", "comman[d] printf ran"),
+        ("xargs", "echo a | x[a]rgs printf ran"),
+        ("find", "f[i]nd . -name find -exec printf ran \\;"),
+    ],
+)
+def test_the_shell_runs_the_command_after_the_expanded_name(
+    tmp_path: Path, name: str, command: str
+) -> None:
+    sh = shutil.which("sh")
+    assert sh is not None
+    (tmp_path / name).write_text("", encoding="utf-8")
+    out = subprocess.run([sh, "-c", command], cwd=tmp_path, capture_output=True, text=True)
+    assert out.stdout == "ran"
+
+
+@pytest.mark.posix_only
+@pytest.mark.parametrize(("word", "name"), [*NAMES, *OTHERS, *READERS])
 def test_the_shell_expands_each_word_to_the_name(tmp_path: Path, word: str, name: str) -> None:
     sh = shutil.which("sh")
     assert sh is not None
@@ -134,7 +232,12 @@ def test_the_shell_expands_each_word_to_the_name(tmp_path: Path, word: str, name
 
 
 @pytest.mark.parametrize(
-    "command", ["satsumaestr[[:alpha:]] --version", "p[!y]* run satsumaestro repl"]
+    "command",
+    [
+        "satsumaestr[[:alpha:]] --version",
+        "p[!y]* run satsumaestro repl",
+        "e[n]v -i satsumaestro --version",
+    ],
 )
 async def test_the_runtime_refuses_it_with_no_card(tmp_path: Path, command: str) -> None:
     provider = SequencedMockProvider(
