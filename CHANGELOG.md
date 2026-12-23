@@ -9,6 +9,39 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- The guards that refuse starting SATSUMAESTRO from inside itself, deleting the working directory
+  or the state directory, and changing the state directory read a glob the way the shell may
+  expand it. They read globs with Python's `fnmatch` and `glob`, which do not know the POSIX
+  classes `[[:alpha:]]`, `[[=a=]]` and `[[.a.]]`, take the `^` of `[^x]` as a member, close a
+  bracket at a quoted `]`, and never match `.` or `..`. So `rm -rf .?/work` and
+  `cd .? && rm -rf work` got through, though sh and dash match `.?` to `..`, and with a file or
+  folder of the matching name in the working directory, so did `satsumaestr[[:alpha:]] repl`,
+  `python -m satsumaestr[^x] repl`, `rm -rf .satsum[[:alpha:]]` and
+  `cp notes.md .satsum[[:alpha:]]/policy.md`. A command name written as a glob is now read as each
+  wrapper, shell, deleter or builtin it may name, so `s[h] -c "rm -rf .."`, `e[n]v rm -rf ..`,
+  `ev[a]l "satsumaestro repl"` and `s[h] -c "cp notes.md .satsuma/policy.md"` are refused as they
+  are with the name written out. A `rm -rf .*` in a folder below the working directory is refused,
+  as sh and dash match `.*` to `..`, while `rm -rf .??*` still runs. A glob that stands for more
+  than 64 paths or command names is refused as input the guards cannot read.
+- The self-start guard reads what a runner such as `uv run`, `uvx`, `pipx run` or `poetry run`
+  starts as a command of its own, so `uv run env satsumaestro repl`,
+  `uv run sh -c "satsumaestro repl"` and `uv run uv run satsumaestro repl` are refused as
+  `uv run satsumaestro repl` was. A name that may be a python, a runner and `hash` at once, such as
+  the `??` of `?? run satsumaestro repl`, is checked as each of them, and the module of
+  `python -m` counts only up to its first glob or dot.
+- The deletion and state-directory guards read the patterns of `find -name`, `-iname`, `-path` and
+  `-ipath` the way `find` may: a POSIX class, `[^x]`, an equivalence class and a backslash escape
+  such as `\a` now match as in `find`, so `find . -name '.satsum[[:alpha:]]' -exec rm -rf {} +`
+  and `find . -path './.satsum[^x]/*' -delete` are refused, and
+  `find . -name '*.md' ! -path './.satsum[[:alpha:]]/*' -delete` leaves the state directory out. A
+  pattern that matches differently in another `find` or locale counts as one that may match: a
+  range such as `[A-Z]` matches lower-case letters too in a UTF-8 locale on macOS, so
+  `find . -name '[A-Z]*' -delete` is refused.
+
+## [0.5.7] - 2026-12-21
+
+### Fixed
+
 - The bash tool can no longer start another copy of SATSUMAESTRO through a pipe, a script file,
   `watch`, `su -c`, `ssh` or another program such as `python -c`. Commands that the bash tool runs
   now get `SATSUMA_AGENT_PID`, and SATSUMAESTRO stops at start with exit code 2 while the
@@ -778,6 +811,7 @@ First public release.
 - `satsumaestro doctor`, `config`, `session`, `trust`, `models`, `mcp`, `rag` and `eval` commands.
 - On native Windows, the CLI stops at startup and points to WSL2.
 
+[0.5.7]: https://github.com/KATOI-T/SATSUMAESTRO/releases/tag/v0.5.7
 [0.5.6]: https://github.com/KATOI-T/SATSUMAESTRO/releases/tag/v0.5.6
 [0.5.5.2]: https://github.com/KATOI-T/SATSUMAESTRO/releases/tag/v0.5.5.2
 [0.5.5.1]: https://github.com/KATOI-T/SATSUMAESTRO/releases/tag/v0.5.5.1
