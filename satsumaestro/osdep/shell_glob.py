@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fnmatch
+import itertools
 from collections.abc import Iterator
 
 # The most globs one pattern is widened to before its brackets widen to the rest of the name
@@ -97,16 +98,25 @@ def _closed(glob: str) -> str:
 
 def _dot_globs(pat: str) -> list[str] | None:
     """``pat`` と、``.`` で始まる段を、その段が合いうる ``.`` か ``..`` に替えた glob。"""
-    found: list[list[str]] = [[]]
-    for part in pat.split("/"):
-        names = [part]
+    parts = pat.split("/")
+    slots: list[tuple[int, list[str]]] = []
+    count = 1
+    for k, part in enumerate(parts):
         # sh and dash match a glob that starts with a dot to . and .., which Python's glob skips
         if part[:1] == "." and any(c in part for c in "*?["):
-            names += [dot for dot in (".", "..") if fnmatch.fnmatchcase(dot, part)]
-        found = [f + [name] for f in found for name in names]
-        if len(found) > MAX_GLOBS:
-            return None
-    return ["/".join(f) for f in found]
+            dots = [dot for dot in (".", "..") if fnmatch.fnmatchcase(dot, part)]
+            if dots:
+                slots.append((k, [part, *dots]))
+                count *= 1 + len(dots)
+                if count > MAX_GLOBS:
+                    return None
+    found = []
+    # Only the parts that may be . or .. change, so each glob is joined once
+    for names in itertools.product(*(names for _, names in slots)):
+        for (k, _), name in zip(slots, names, strict=True):
+            parts[k] = name
+        found.append("/".join(parts))
+    return found
 
 
 def path_globs(pat: str) -> list[str] | None:

@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import fnmatch
+import itertools
+import math
 import random
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -325,3 +328,41 @@ def test_an_open_bracket_is_looked_at_once_in_its_part(monkeypatch: pytest.Monke
     word = "a" + "[" * 5000 + "/b" + "[" * 5000
     assert wide_globs(word) == [word]
     assert len(calls) == 2
+
+
+def _dot_readings(pat: str) -> list[str] | None:
+    """各段の読み（その段と、合いうる ``.`` か ``..``）を掛け合わせた glob（多すぎれば None）。"""
+    names = [
+        [part, *(d for d in (".", "..") if _may_be_dots(part) and fnmatch.fnmatchcase(d, part))]
+        for part in pat.split("/")
+    ]
+    if math.prod(len(n) for n in names) > MAX_GLOBS:
+        return None
+    return ["/".join(p) for p in itertools.product(*names)]
+
+
+def _may_be_dots(part: str) -> bool:
+    """``part`` が、シェルが ``.`` か ``..`` に合わせうる形（``.`` で始まるグロブ）か。"""
+    return part[:1] == "." and any(c in part for c in "*?[")
+
+
+def test_the_dot_readings_are_every_reading_of_each_part() -> None:
+    rng = random.Random(1223)
+    parts = ["a", ".", "..", ".*", ".?", ".[!.]", ".[ab]", "*", "?", "[", "]", ".x*", ""]
+    for _ in range(5000):
+        word = "/".join(rng.choice(parts) for _ in range(rng.randint(1, 8)))
+        assert shell_glob._dot_globs(word) == _dot_readings(word), word
+
+
+def test_a_path_with_many_parts_is_read_quickly() -> None:
+    # Copying the globs read so far at each part took 1.6 seconds at 65536 parts
+    middle = "a/" * 200_000
+    start = time.perf_counter()
+    globs = shell_glob.path_globs(".*/" + middle + ".?")
+    assert time.perf_counter() - start < 1.0
+    assert globs == [f"{top}/{middle}{end}" for top in (".*", ".", "..") for end in (".?", "..")]
+
+
+def test_the_dot_readings_stop_past_the_limit() -> None:
+    assert len(shell_glob._dot_globs("/".join([".?"] * 6)) or []) == MAX_GLOBS
+    assert shell_glob._dot_globs("/".join([".?"] * 7)) is None
