@@ -106,6 +106,73 @@ def test_a_glob_command_name_that_deletes_nothing_guarded_passes(
 @pytest.mark.parametrize(
     "command",
     [
+        "find .. -maxdepth 0 -exec r[m] -rf {} +",
+        "find .. -maxdepth 0 -exec R[M] -rf {} +",
+        "find .. -maxdepth 0 -exec r? -rf {} +",
+        "find .. -maxdepth 0 -execdir r[m] -rf {} +",
+        "find .. -maxdepth 0 -ok r[m] -rf {} \\;",
+        "find .. -maxdepth 0 -exec e[n]v rm -rf {} +",
+        "find .. -maxdepth 0 -exec env r[m] -rf {} +",
+        "find .. -maxdepth 0 -exec ni[c]e r[m] -rf {} +",
+        "find .. -maxdepth 0 -exec rmd[i]r {} +",
+    ],
+)
+def test_a_glob_deleter_that_find_runs_is_read_as_a_deleter(
+    workspace: Path, tmp_path: Path, command: str
+) -> None:
+    # Without a state directory the state-write check guards nothing, so this check stands alone
+    bare = tmp_path / "bare"
+    bare.mkdir()
+    assert _deletion_refused(command, workspace)
+    assert _deletion_refused(command, bare)
+    assert state_write_guard.check_bash(command, bare) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "find .satsuma -exec r[m] -rf {} +",
+        "find . -name .satsuma -exec r[m] -rf {} +",
+        "find . -name policy.md -exec unl[i]nk {} \\;",
+        "find . -exec r? -f {} +",
+    ],
+)
+def test_a_glob_deleter_that_find_runs_in_the_state_directory_is_refused(
+    workspace: Path, command: str
+) -> None:
+    assert _deletion_refused(command, workspace)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "find build -exec r[m] -rf {} +",
+        "find src -name '*.tmp' -exec r? {} +",
+        "find . -name '*.md' -exec gr[e]p x {} +",
+        "find . -exec l[s] {} +",
+    ],
+)
+def test_find_running_a_glob_name_that_deletes_nothing_guarded_passes(
+    workspace: Path, command: str
+) -> None:
+    assert deletion_guard.check_bash(command, workspace) is None
+
+
+def test_the_state_write_check_still_reads_a_glob_find_action_as_a_write(workspace: Path) -> None:
+    # r? may be rm, but may as well be a program that writes, so the write check keeps it
+    assert _write_refused("find . -exec r? -i s/a/b/ {} +", workspace)
+
+
+def test_readings_of_glob_names_in_a_find_action_are_counted() -> None:
+    assert deletion_guard._may_run_deleter(["e[n]v", "r[m]", "x"])
+    assert not deletion_guard._may_run_deleter(["e[n]v", "l[s]", "x"])
+    with pytest.raises(CommandTooComplex, match="readings"):
+        deletion_guard._may_run_deleter(["[a-q]*", "[a-q]*", "x"])
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
         's[h] -c "cp notes.md .satsuma/policy.md"',
         's[h] <<< "cp notes.md .satsuma/policy.md"',
         "s[h] <<EOF\ncp notes.md .satsuma/policy.md\nEOF",
@@ -185,6 +252,13 @@ async def test_the_runtime_refuses_a_glob_rm_that_the_shell_expands(workspace: P
     # With a file named rm here, the shell expands r[m] to rm and deletes the state directory
     (workspace / "rm").write_text("", encoding="utf-8")
     output = await _run_bash(workspace, "r[m] -rf .satsuma")
+    assert output.startswith(PROHIBITED_DELETION_PREFIX)
+    assert (workspace / ".satsuma" / "policy.md").exists()
+
+
+async def test_the_runtime_refuses_a_glob_rm_that_find_runs(workspace: Path) -> None:
+    (workspace / "rm").write_text("", encoding="utf-8")
+    output = await _run_bash(workspace, "find .. -maxdepth 0 -exec r[m] -rf {} +")
     assert output.startswith(PROHIBITED_DELETION_PREFIX)
     assert (workspace / ".satsuma" / "policy.md").exists()
 

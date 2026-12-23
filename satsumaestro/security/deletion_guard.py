@@ -166,8 +166,8 @@ class _GlobReadings:
     def __init__(self) -> None:
         self.count = 0
 
-    def texts(self, name: str, args: list[str], inputs: list[str]) -> list[str]:
-        """``name`` を、展開されうる包み・シェル・削除・cd などの名前に替えた文（入力も渡す）。"""
+    def names(self, name: str) -> list[str]:
+        """グロブの ``name`` が展開されうる、包み・シェル・削除・cd などの名前。"""
         if not any(c in name for c in _GLOB_CHARS):
             return []
         # The reading follows the options of these wrappers, which include each of _WRAPPERS
@@ -178,8 +178,12 @@ class _GlobReadings:
         if self.count > _MAX_GLOB_READINGS:
             limit = _MAX_GLOB_READINGS
             raise command_words.CommandTooComplex(f"glob command names have over {limit} readings")
+        return found
+
+    def texts(self, name: str, args: list[str], inputs: list[str]) -> list[str]:
+        """``name`` を、展開されうる包み・シェル・削除・cd などの名前に替えた文（入力も渡す）。"""
         given = "".join(f" <<< {shlex.quote(text)}" for text in inputs)
-        return [shlex.join([known, *args]) + given for known in found]
+        return [shlex.join([known, *args]) + given for known in self.names(name)]
 
 
 class _FindParts(NamedTuple):
@@ -709,7 +713,7 @@ def _find_reaches_state(
     parts = _find_parts(args)
     expression = FindExpression(
         parts.expression,
-        exec_changes or _runs_deleter,
+        exec_changes or _may_run_deleter,
         follow=parts.follow,
         depth=parts.depth,
         deleting=exec_changes is None,
@@ -1172,15 +1176,28 @@ def _deletion_targets(name: str, args: list[str]) -> list[str] | None:
 
 def _exec_deletes(args: list[str]) -> bool:
     """``find … -exec rm …`` か（``-execdir``・``-ok``・``-okdir`` と、包みの語を挟んでも）。"""
-    return any(_runs_deleter(words) for _, words in _find_actions(args))
+    return any(_may_run_deleter(words) for _, words in _find_actions(args))
 
 
 def _runs_deleter(words: list[str]) -> bool:
+    """find の動作のコマンドが、書いた名前のとおり rm などを動かすか。"""
     try:
         return _unwrap(words, moves=[])[1] in _DELETE_COMMANDS
     except UnknownProgram:
         # the callers read the find actions themselves and refuse that arch there
         return False
+
+
+def _may_run_deleter(words: list[str], globs: _GlobReadings | None = None) -> bool:
+    """find の動作のコマンドが rm などを動かしうるか（グロブの名前は展開されうる名前で読む）。"""
+    globs = _GlobReadings() if globs is None else globs
+    try:
+        _, name, args = _unwrap(words, moves=[])
+    except UnknownProgram:
+        return False
+    if name in _DELETE_COMMANDS:
+        return True
+    return any(_may_run_deleter([known, *args], globs) for known in globs.names(name))
 
 
 def _find_parts(args: list[str]) -> _FindParts:
