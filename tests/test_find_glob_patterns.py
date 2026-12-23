@@ -11,7 +11,7 @@ import pytest
 
 from satsumaestro.security import deletion_guard, state_write_guard
 from satsumaestro.security.deletion_guard import PROHIBITED_DELETION_PREFIX
-from satsumaestro.security.find_expr import _matches
+from satsumaestro.security.find_expr import _matches, _matches_below
 from satsumaestro.security.state_write_guard import PROHIBITED_STATE_WRITE_PREFIX
 from tests.test_glob_program_names import _run_bash
 
@@ -59,6 +59,13 @@ MATCHES = [
     ("A", "[[.a.]]", False, False),
     ("a", "[[.a.]]", True, True),
     ("A", "[![=a=]]", True, None),
+    # macOS takes i and y as equivalent in Lithuanian and Latvian, and in Turkish folds I out of
+    # its own class
+    ("y", "[[=i=]]", False, None),
+    ("i", "[[=Y=]]", False, None),
+    ("I", "[[=I=]]", True, None),
+    ("I", "[[=I=]]", False, True),
+    ("i", "[[=i=]]", True, True),
     # A leading ^ negates, but not with POSIXLY_CORRECT in glibc
     (".satsuma", ".satsum[^x]", False, None),
     (".satsumx", ".satsum[^x]", False, None),
@@ -74,7 +81,23 @@ MATCHES = [
     ("_", "[A-z]", False, None),
     (".", "[a-z]", False, False),
     ("5", "[0-9]", False, True),
-    ("z", "[!A-Y]", False, True),
+    # glibc puts the small letters before the capitals in most UTF-8 locales
+    ("a", "[0-A]", False, None),
+    ("Q", "[A-z]", False, None),
+    ("y", "[0-I]", False, None),
+    ("A", "[!A-z]", False, None),
+    # Turkish and Kurdish glibc put i and I below all, Latvian y; macOS puts y after i in
+    # Lithuanian and Latvian, z after s in Estonian and I before i in Turkish
+    ("i", "[a-z]", False, None),
+    (".", "[i-z]", False, None),
+    ("5", "[y-z]", False, None),
+    ("y", "[a-j]", False, None),
+    ("z", "[a-t]", False, None),
+    ("I", "[h-i]", False, None),
+    ("i", "[I-0]", False, None),
+    ("I", "[i-0]", False, None),
+    ("z", "[!A-Y]", False, None),
+    ("k", "[a-t]", False, True),
     # Forms find versions read in different ways
     ("b", "[[:digit:]a-z]", False, None),
     ("5", "[[:digit:]-Z]", False, None),
@@ -98,6 +121,14 @@ MATCHES = [
     ("\u212a", "k", True, None),
     ("k", "\u212a", True, None),
     ("k", "[\u212a]", True, None),
+    # A Turkish locale folds I to a dotless i and i to itself
+    ("policy.md", "polIcy.md", True, None),
+    ("POLICY.MD", "policy.md", True, None),
+    ("policy.md", "pol\\Icy.md", True, None),
+    ("policy.md", "pol[I]cy.md", True, None),
+    ("policy.md", "pol[i]cy.md", True, True),
+    ("Policy.md", "policy.md", True, True),
+    ("x", "polIcy.md", True, False),
     # In the C locale ? and a bracket stand for one byte of a character
     ("é", "é", False, True),
     ("é", "*", False, True),
@@ -120,8 +151,32 @@ def test_a_pattern_matches_as_every_find_does_or_is_undecided(
     assert _matches(name, pattern, fold=fold) is expected
 
 
-NAMES = [*"aAbzMQeEkK_^][-:1é", "ab", "a[", "a\\"]
+@pytest.mark.parametrize(
+    ("shown", "pattern", "expected"),
+    [
+        ("./dir/.satsuma", "./DIR/.SATSUMA/*", None),
+        ("./dir/.satsuma", "./dir/.SATSUMA/*", True),
+        ("./dir/.satsuma", "./BUILD/*", False),
+        ("./i/.satsuma", "./\u0130/.SATSUMA/*", None),
+    ],
+)
+def test_a_folded_path_pattern_holds_in_every_locale_or_is_undecided(
+    shown: str, pattern: str, expected: bool | None
+) -> None:
+    assert _matches_below(shown, pattern, fold=True) is expected
+
+
+NAMES = [*"aAbzMQeEkK_^][-:1éiIyt", "ab", "a[", "a\\"]
 PATTERNS = [
+    "[0-A]",
+    "[y-z]",
+    "[a-j]",
+    "[a-t]",
+    "[!A-Y]",
+    "i",
+    "I",
+    "[i]",
+    "[I]",
     "[a-z]",
     "[!a-z]",
     "[^a-z]",
@@ -143,6 +198,8 @@ PATTERNS = [
     "[[.A.]]",
     "[![.A.]]",
     "[[.-.]]",
+    "[[=y=]]",
+    "[[=I=]]",
     "[[:foo:]]",
     "[\\]a]",
     "[a\\]",
@@ -168,7 +225,10 @@ def _find() -> str | None:
 
 @pytest.mark.posix_only
 @pytest.mark.skipif(_find() is None, reason="needs find")
-@pytest.mark.parametrize("locale", ["C", "C.UTF-8", "en_US.UTF-8"])
+@pytest.mark.parametrize(
+    "locale",
+    ["C", "C.UTF-8", "en_US.UTF-8", "tr_TR.UTF-8", "lv_LV.UTF-8", "lt_LT.UTF-8", "et_EE.UTF-8"],
+)
 def test_the_real_find_never_contradicts_the_reading(tmp_path: Path, locale: str) -> None:
     find = _find()
     assert find is not None
@@ -211,6 +271,19 @@ def test_the_real_find_never_contradicts_the_reading(tmp_path: Path, locale: str
         "find . -name 's[[:digit:]].jsonl' -delete",
         # A UTF-8 locale on macOS takes [A-Z] as all the letters from A to Z, small ones too
         "find . -name '[A-Z]*' -delete",
+        # Most glibc UTF-8 locales put the small letters first, so [0-A] holds them and [A-z] none
+        "find . -name '[0-A]*' -delete",
+        "find . -type f ! -name '[A-z]*' -delete",
+        # Latvian puts y below the rest in glibc and after i on macOS
+        "find . -name '[y-z]*' -delete",
+        # Turkish glibc puts i below the rest and folds I to a dotless i
+        "find . -name 'pol[!a-z]cy.md' -delete",
+        "find . -name '*.md' ! -path './.satsuma/pol[a-z]cy.md' -delete",
+        "find . -name policy.md ! -iname 'polIcy.md' -delete",
+        "find . -name policy.md ! -iname 'pol\\Icy.md' -delete",
+        "find . -name '*.md' ! -ipath './.satsuma/polIcy.md' -delete",
+        "find . -name 'pol[[=y=]]cy.md' -delete",
+        "find build/.. ! -ipath 'BUILD/../.SATSUMA*' ! -ipath 'BUILD/..' -delete",
         # find versions differ on these, so the files in the state directory may match
         "find . -name '.satsum[\\]a]' -delete",
         "find . -name '.satsum[[:foo:]]' -delete",
@@ -227,6 +300,8 @@ def test_a_deletion_through_a_find_pattern_is_refused(workspace: Path, command: 
         "find . -name '*.tmp[^x]' -delete",
         "find . -name '[[:digit:]]*.log' -delete",
         "find . -name '[0-9]*.log' -delete",
+        "find . -name '[a-z]*.tmp' -delete",
+        "find . -name policy.md ! -iname 'policy.md' -delete",
         "find . -ipath './.SATSUM[[:upper:]]/*' -delete",
         "find . -name '*.md' ! -path './.satsum[[:alpha:]]/*' -delete",
         "find . -name '*.md' ! -path './.satsum\\a/*' -delete",
@@ -243,6 +318,9 @@ def test_a_find_pattern_that_deletes_nothing_guarded_passes(workspace: Path, com
         "find . -path './.satsum[^x]' -exec cp notes.md {}/policy.md \\;",
         "find . -name '.satsum\\a' -exec cp notes.md {}/policy.md \\;",
         "find . -name 's[[:digit:]].jsonl' -exec cp notes.md {} \\;",
+        "find . -name '[0-A]*' -exec cp notes.md {} \\;",
+        "find . -name policy.md ! -iname 'polIcy.md' -exec cp notes.md {} \\;",
+        "find . -name '*.md' ! -path './.satsuma/pol[a-z]cy.md' -exec cp notes.md {} \\;",
     ],
 )
 def test_a_state_write_through_a_find_pattern_is_refused(workspace: Path, command: str) -> None:

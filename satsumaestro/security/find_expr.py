@@ -494,8 +494,9 @@ def _literal(char: str, fold: bool) -> _Part:
         return (own, False), (own, False)
     if char.isascii():
         cases = frozenset((char.lower(), char.upper()))
-        # A non-ASCII letter such as the Kelvin sign may fold to an ASCII one
-        return (cases, False), (cases, True)
+        # A Turkish locale folds I to a dotless i, so i and I may not match there; a non-ASCII
+        # letter such as the Kelvin sign may fold to an ASCII one
+        return (own if char in "iI" else cases, False), (cases, True)
     return (own, False), (own | frozenset(string.ascii_letters), True)
 
 
@@ -569,21 +570,24 @@ def _item_level(item: tuple[str, ...], char: str, fold: bool) -> int:
     kind, value = item[0], item[1]
     folded = char.lower() if fold else char
     if kind == "c":
+        if fold and char != value and char.lower() == value.lower() == "i":
+            # A Turkish locale folds I to a dotless i, so i and I may not match there
+            return 1
         if value.isascii():
             return 2 if folded == (value.lower() if fold else value) else 0
         return 1 if fold and char.isalpha() and value.lower() != value.upper() else 0
     if kind == "r":
-        low, high = (value.lower(), item[2].lower()) if fold else (value, item[2])
-        coded = low <= folded <= high
-        # A UTF-8 locale may order a range as a dictionary does, as macOS does
-        ordered = _in_dictionary(folded, low, high)
-        return 2 if coded and ordered == 2 else 0 if not coded and ordered == 0 else 1
+        return _range_level(value, item[2], char, fold)
     if kind == ":":
         # FreeBSD tests the folded character against the class, glibc the one in the name
         members = _CLASSES[value]
         here, there = char in members, folded in members
         return 2 if here and there else 1 if here or there else 0
     if kind in ("=", ".") and value.isascii():
+        if kind == "=" and {char, value} <= set("iIyY") and (char != value or fold and char == "I"):
+            # macOS takes i and y as equivalent in Lithuanian and Latvian, and folds I out of its
+            # own class in Turkish
+            return 1
         if char == value:
             return 2
         # glibc compares these to the character as written, a BSD find to the folded one,
@@ -592,18 +596,48 @@ def _item_level(item: tuple[str, ...], char: str, fold: bool) -> int:
     return 1
 
 
-def _in_dictionary(char: str, low: str, high: str) -> int:
-    """辞書の順の範囲 ``low``〜``high`` に ``char`` が入るか（0・1・2。大小の順は見ない）。"""
+def _range_level(low: str, high: str, char: str, fold: bool) -> int:
+    """ASCII の字 ``char`` が範囲 ``low``〜``high`` に入るか（0・1・2。端が英数字でなければ 1）。"""
     if not (low + high).isalnum() or not (low + high).isascii():
         return 1
-    if not char.isalnum():
-        return 0
-    key, start, end = char.lower(), low.lower(), high.lower()
-    if start < key < end:
-        return 2
-    if key < start or key > end:
-        return 0
-    return 2 if char in (low, high) else 1
+    seen = set()
+    for ranks in _range_orders(fold):
+        rank = ranks.get(char)
+        seen.add(rank is not None and ranks[low] <= rank <= ranks[high])
+    return 2 if seen == {True} else 0 if seen == {False} else 1
+
+
+@lru_cache(maxsize=2)
+def _range_orders(fold: bool) -> tuple[dict[str, int], ...]:
+    """macOS と GNU の find が C と UTF-8 の言語の設定で範囲に使う字の順。"""
+    # Each ranks the ASCII characters from low to high (ties share a rank), and a character with
+    # no rank is in no range whose ends are letters or digits; fold folds the ends and the character
+    lower = string.ascii_lowercase
+    other = "".join(c for c in sorted(_ASCII) if not c.isalnum())
+    code = {c: ord(c.lower() if fold else c) for c in _ASCII}
+    iso = [*string.digits, *([c + c.upper() for c in lower] if fold else [*lower, *lower.upper()])]
+    orders = [code, _ranks(iso)]
+    # GNU puts I and i below every other character in Turkish and Kurdish, and y in Latvian
+    for plain, folded in ((("I", "i"), ("I", "i")), (("i", "I"), ("Ii",)), (("y", "Y"), ("Yy",))):
+        rest = [group for group in iso if not set(group) & set("".join(plain))]
+        orders.append(_ranks([*(folded if fold else plain), other, *rest]))
+    # macOS orders letters as a dictionary does, Lithuanian and Latvian put y after i, Estonian z
+    # after s, and Turkish I before i
+    for seq, upper_first in (
+        (lower, ""),
+        ("abcdefghiyjklmnopqrstuvwxz", ""),
+        ("abcdefghijklmnopqrsztuvwxy", ""),
+        (lower, "i"),
+    ):
+        cases = [(c.upper(), c) if c in upper_first else (c, c.upper()) for c in seq]
+        letters = [a + b for a, b in cases] if fold else [k for pair in cases for k in pair]
+        orders.append(_ranks([*string.digits, *letters]))
+    return tuple(orders)
+
+
+def _ranks(groups: Sequence[str]) -> dict[str, int]:
+    """字の組の並びを、組ごとの順位にする（同じ組の字は同じ順位）。"""
+    return {char: rank for rank, group in enumerate(groups) for char in group}
 
 
 def _char_regex(chars: _Chars) -> str:
@@ -647,12 +681,32 @@ def _matches_below(shown: str, pattern: str, *, fold: bool) -> bool | None:
     """``shown`` の中のパスすべてについて、``pattern`` に当たるか（決まらなければ ``None``）。"""
     prefix = shown if shown.endswith("/") else shown + "/"
     if fold:
-        prefix, pattern = prefix.casefold(), pattern.casefold()
+        # The answer holds only when every locale's case folding gives it
+        pairs = zip(_case_folds(prefix), _case_folds(pattern), strict=True)
+        answers = {_matches_below(name, written, fold=False) for name, written in pairs}
+        return answers.pop() if len(answers) == 1 else None
     head = next((pattern[:i] for i, ch in enumerate(pattern) if ch in _GLOB), pattern)
     if not (prefix.startswith(head) or head.startswith(prefix)):
         return False
     # 中のパスは prefix の後に何かが続くので、head の後が * だけなら必ず当たる
     return True if pattern == head + "*" and prefix.startswith(head) else None
+
+
+def _case_folds(text: str) -> list[str]:
+    """``text`` を、C・トルコ語・ほかの UTF-8 の言語の設定の大小の畳み方で畳んだもの。"""
+    # The C locale folds ASCII letters only, and a Turkish locale folds I to a dotless i
+
+    def one(char: str, turkish: bool) -> str:
+        if turkish and char == "I":
+            return "ı"
+        low = "i" if char == "İ" else char.lower()
+        return low if len(low) == 1 else char
+
+    ascii_only = "".join(char.lower() if char.isascii() else char for char in text)
+    return [
+        ascii_only,
+        *("".join(one(char, turkish) for char in text) for turkish in (False, True)),
+    ]
 
 
 def _type_is(entry: FindEntry, letters: str, *, follow: bool) -> bool | None:
