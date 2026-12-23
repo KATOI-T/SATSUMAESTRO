@@ -36,6 +36,7 @@ from satsumaestro.security.deletion_guard import (
     _scripts,
     _sets_cdpath,
     _settled,
+    _target,
     _unwrap,
     _where,
     arch_command_start,
@@ -98,10 +99,16 @@ def check_tool(name: str, path: str, cwd: Path, *, visible: Iterable[Path] = ())
     if name not in _WRITE_TOOL_PATH_FIELDS or not path:
         return None
     workspace = cwd.resolve()
-    for target in _expand(path, workspace):
+    for target in _tool_targets(path, workspace):
         if _guarded(target, workspace, visible):
             return _reason(target)
     return None
+
+
+def _tool_targets(path: str, workspace: Path) -> list[Path]:
+    """書き込みツールが書く対象（ツールはグロブを展開しないので、書いたとおりのパス）。"""
+    target = _target(path, workspace)
+    return [] if target is None else [target]
 
 
 def plan_dir_guidance(name: str, path: str, cwd: Path, plan_file: str) -> str | None:
@@ -111,7 +118,7 @@ def plan_dir_guidance(name: str, path: str, cwd: Path, plan_file: str) -> str | 
     workspace = cwd.resolve()
     plan_dir = Path(plan_file).parent
     resolved = (workspace / plan_dir).resolve()
-    if not any(target.parent == resolved for target in _expand(path, workspace)):
+    if not any(target.parent == resolved for target in _tool_targets(path, workspace)):
         return None
     return PLAN_DIR_WRITE_GUIDANCE.format(plan_dir=plan_dir.as_posix(), plan_file=plan_file)
 
@@ -140,7 +147,7 @@ def config_file_tool(name: str, path: str, cwd: Path) -> Path | None:
     if name not in _WRITE_TOOL_PATH_FIELDS or not path:
         return None
     workspace = cwd.resolve()
-    return next((t for t in _expand(path, workspace) if is_config_file(t, workspace)), None)
+    return next((t for t in _tool_targets(path, workspace) if is_config_file(t, workspace)), None)
 
 
 def config_file_bash(command: str, cwd: Path) -> Path | None:

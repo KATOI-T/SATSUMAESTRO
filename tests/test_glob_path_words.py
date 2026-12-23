@@ -9,12 +9,16 @@ from pathlib import Path
 
 import pytest
 
+from satsumaestro.engine.events import MessageStop, TextDelta, ToolUse
 from satsumaestro.osdep.shell_glob import MAX_GLOBS, path_globs
 from satsumaestro.security import command_words, deletion_guard, state_write_guard
 from satsumaestro.security.command_words import CommandTooComplex
 from satsumaestro.security.deletion_guard import PROHIBITED_DELETION_PREFIX, _shell_matches
+from satsumaestro.security.enforcer import PermissionMode
 from satsumaestro.security.state_write_guard import PROHIBITED_STATE_WRITE_PREFIX
 from tests.test_glob_program_names import _run_bash
+from tests.test_p145_plan_exit_nudge import _runtime
+from tests.test_p232_state_write_guard import _Capture, _outputs
 
 
 @pytest.fixture
@@ -255,4 +259,67 @@ async def test_the_runtime_refuses_a_deletion_through_a_class_glob(workspace: Pa
 async def test_the_runtime_refuses_a_write_through_a_class_glob(workspace: Path) -> None:
     output = await _run_bash(workspace, "cp notes.md .satsum[[:alpha:]]/policy.md")
     assert output.startswith(PROHIBITED_STATE_WRITE_PREFIX)
+    assert (workspace / ".satsuma" / "policy.md").read_text(encoding="utf-8") == "rules\n"
+
+
+_WRITE_TOOLS = ["write_file", "edit_file", "append_file", "notebook_edit"]
+
+
+@pytest.mark.parametrize("tool", _WRITE_TOOLS)
+@pytest.mark.parametrize(
+    "path",
+    [
+        ".satsum*/policy.md",
+        ".satsum?/policy.md",
+        ".satsum[[:alpha:]]/policy.md",
+        ".satsum[^x]/policy.md",
+        "/".join([".*"] * 4) + "/x.txt",
+        "/".join([".?"] * 7) + "/x.txt",
+        ".en?",
+        ".e[[:alpha:]]v",
+    ],
+)
+def test_a_write_tool_writes_the_path_as_written(workspace: Path, tool: str, path: str) -> None:
+    # The file tools do not expand globs, so a glob in their path names only itself
+    assert state_write_guard.check_tool(tool, path, workspace) is None
+    assert state_write_guard.config_file_tool(tool, path, workspace) is None
+
+
+@pytest.mark.parametrize("tool", _WRITE_TOOLS)
+def test_a_write_tool_path_into_the_state_directory_is_still_refused(
+    workspace: Path, tool: str
+) -> None:
+    reason = state_write_guard.check_tool(tool, ".satsuma/policy.md", workspace)
+    assert reason is not None and reason.startswith(PROHIBITED_STATE_WRITE_PREFIX)
+    settings = state_write_guard.config_file_tool(tool, ".env", workspace)
+    assert settings == workspace.resolve() / ".env"
+
+
+def test_a_write_tool_path_like_the_plan_folder_gets_no_plan_guidance(workspace: Path) -> None:
+    plan = ".satsuma/plans/x.md"
+    (workspace / ".satsuma" / "plans").mkdir()
+    (workspace / ".satsuma" / "plans" / "y.md").write_text("plan\n", encoding="utf-8")
+    guidance = state_write_guard.plan_dir_guidance
+    assert guidance("write_file", ".satsuma/plans/y.md", workspace, plan) is not None
+    assert guidance("write_file", ".satsum*/plans/y.md", workspace, plan) is None
+
+
+@pytest.mark.posix_only
+@pytest.mark.parametrize("folder", ["/".join([".*"] * 4), ".satsum*"])
+async def test_the_runtime_writes_a_glob_path_as_written(workspace: Path, folder: str) -> None:
+    # Windows does not take * in a file name
+    (workspace / folder).mkdir(parents=True)
+    rt, script = _runtime(workspace)
+    rt.set_mode(main="code", sub=PermissionMode.DANGER_FULL_ACCESS)
+    path = f"{folder}/policy.md"
+    script[:] = [
+        [
+            ToolUse(id="w1", name="write_file", input={"path": path, "content": "x\n"}),
+            MessageStop(),
+        ],
+        [TextDelta(text="ok"), MessageStop()],
+    ]
+    await rt.run_turn("write it", _Capture())
+    assert not _outputs(rt)["w1"].is_error
+    assert (workspace / path).read_text(encoding="utf-8") == "x\n"
     assert (workspace / ".satsuma" / "policy.md").read_text(encoding="utf-8") == "rules\n"
