@@ -20,23 +20,30 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `cp notes.md .satsum[[:alpha:]]/policy.md`. A command name written as a glob is now read as each
   wrapper, shell, deleter or builtin it may name, so `s[h] -c "rm -rf .."`, `e[n]v rm -rf ..`,
   `ev[a]l "satsumaestro repl"` and `s[h] -c "cp notes.md .satsuma/policy.md"` are refused as they
-  are with the name written out. A `rm -rf .*` in a folder below the working directory is refused,
-  as sh and dash match `.*` to `..`, while `rm -rf .??*` still runs. A glob that stands for more
-  than 64 paths or command names is refused as input the guards cannot read.
+  are with the name written out, and so is the program of a `find -exec`, `-execdir`, `-ok` or
+  `-okdir` action, as in `find .. -maxdepth 0 -exec r[m] -rf {} +`. A `rm -rf .*` in a folder
+  below the working directory is refused, as sh and dash match `.*` to `..`, while `rm -rf .??*`
+  still runs. A glob that stands for more than 64 paths or command names is refused as input the
+  guards cannot read.
 - The self-start guard reads what a runner such as `uv run`, `uvx`, `pipx run` or `poetry run`
   starts as a command of its own, so `uv run env satsumaestro repl`,
   `uv run sh -c "satsumaestro repl"` and `uv run uv run satsumaestro repl` are refused as
   `uv run satsumaestro repl` was. A name that may be a python, a runner and `hash` at once, such as
-  the `??` of `?? run satsumaestro repl`, is checked as each of them, and the module of
-  `python -m` counts only up to its first glob or dot.
+  the `??` of `?? run satsumaestro repl`, is checked as each of them. A glob after `python -m` is
+  refused when it may expand to one of the names of SATSUMAESTRO or to one of them and a dot, so
+  `python -m sats*cli repl` is refused and `python -m [p]ytest` is not.
 - The deletion and state-directory guards read the patterns of `find -name`, `-iname`, `-path` and
   `-ipath` the way `find` may: a POSIX class, `[^x]`, an equivalence class and a backslash escape
   such as `\a` now match as in `find`, so `find . -name '.satsum[[:alpha:]]' -exec rm -rf {} +`
   and `find . -path './.satsum[^x]/*' -delete` are refused, and
   `find . -name '*.md' ! -path './.satsum[[:alpha:]]/*' -delete` leaves the state directory out. A
-  pattern that matches differently in another `find` or locale counts as one that may match: a
-  range such as `[A-Z]` matches lower-case letters too in a UTF-8 locale on macOS, so
-  `find . -name '[A-Z]*' -delete` is refused.
+  pattern that matches differently in another `find` or locale counts as one that may match. A
+  range follows the order of each locale measured with glibc and macOS: most glibc UTF-8 locales
+  put the lower-case letters before the capitals, so `[0-A]` holds the lower-case letters and
+  `[A-z]` none, and macOS orders letters as a dictionary does. A Turkish locale folds `I` to a
+  dotless `i` under `-iname` and `-ipath`. So `find . -name '[A-Z]*' -delete`,
+  `find . -type f ! -name '[A-z]*' -delete` and
+  `find . -name policy.md ! -iname 'polIcy.md' -delete` are refused.
 
 ## [0.5.7] - 2026-12-21
 
