@@ -176,8 +176,10 @@ class _GlobReadings:
         found = sorted(k for k in known if may_match(k, name))
         self.count += len(found)
         if self.count > _MAX_GLOB_READINGS:
-            limit = _MAX_GLOB_READINGS
-            raise command_words.CommandTooComplex(f"glob command names have over {limit} readings")
+            raise command_words.CommandTooComplex(
+                f"the glob command names of this command have over {_MAX_GLOB_READINGS} readings"
+                " in all; write the names out or split the command"
+            )
         return found
 
     def texts(self, name: str, args: list[str], inputs: list[str]) -> list[str]:

@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from satsumaestro.engine.events import MessageStop, TextDelta, ToolUse
-from satsumaestro.security import deletion_guard, state_write_guard
+from satsumaestro.security import deletion_guard, self_invocation_guard, state_write_guard
 from satsumaestro.security.command_words import CommandTooComplex
 from satsumaestro.security.deletion_guard import PROHIBITED_DELETION_PREFIX, UnknownProgram
 from satsumaestro.security.enforcer import PermissionMode
@@ -268,3 +268,27 @@ async def test_the_runtime_refuses_a_write_through_a_glob_shell(workspace: Path)
     output = await _run_bash(workspace, 's[h] -c "cp notes.md .satsuma/policy.md"')
     assert output.startswith(PROHIBITED_STATE_WRITE_PREFIX)
     assert (workspace / ".satsuma" / "policy.md").read_text(encoding="utf-8") == "rules\n"
+
+
+def _self_start(command: str, _cwd: Path) -> str | None:
+    return self_invocation_guard.check_bash(command)
+
+
+@pytest.mark.parametrize(
+    "check",
+    [deletion_guard.check_bash, state_write_guard.check_bash, _self_start],
+    ids=["delete", "write", "self-start"],
+)
+def test_the_readings_of_glob_command_names_add_up_over_a_command(
+    workspace: Path, check: Callable[[str, Path], str | None]
+) -> None:
+    # Each r[m] has one reading, so 64 of them pass and the 65th goes past the limit
+    assert check("; ".join(["r[m] x"] * 64), workspace) is None
+    with pytest.raises(CommandTooComplex, match="in all; write the names out or split"):
+        check("; ".join(["r[m] x"] * 65), workspace)
+
+
+async def test_the_runtime_says_how_to_go_past_the_reading_limit(workspace: Path) -> None:
+    output = await _run_bash(workspace, "; ".join(["r[m] x"] * 65))
+    assert output.startswith("invalid input: the deletion check could not interpret")
+    assert "write the names out or split the command" in output

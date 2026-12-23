@@ -23,8 +23,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   are with the name written out, and so is the program of a `find -exec`, `-execdir`, `-ok` or
   `-okdir` action, as in `find .. -maxdepth 0 -exec r[m] -rf {} +`. A `rm -rf .*` in a folder
   below the working directory is refused, as sh and dash match `.*` to `..`, while `rm -rf .??*`
-  still runs. A glob that stands for more than 64 paths or command names is refused as input the
-  guards cannot read.
+  still runs. A path glob that a guard reads and that stands for more than 64 paths is refused as
+  input the guards cannot read, and so is a command whose glob command names may name more than
+  64 of these commands in all, as in 65 of `r[m] x` in a row.
 - The self-start guard reads what a runner such as `uv run`, `uvx`, `pipx run` or `poetry run`
   starts as a command of its own, so `uv run env satsumaestro repl`,
   `uv run sh -c "satsumaestro repl"` and `uv run uv run satsumaestro repl` are refused as
