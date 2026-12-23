@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fnmatch
+from collections.abc import Iterator
 
 # The most globs one pattern is widened to before its brackets widen to the rest of the name
 MAX_GLOBS = 64
@@ -48,7 +49,8 @@ def wide_globs(pat: str) -> list[str] | None:
             close = _bracket_end(pat, i, end)
             reads = None if close < 0 else _bracket_reads(pat, i, close, end)
             if reads is None:
-                i = pat.find("[", i + 1 if close < 0 else close + 1)
+                # No [ that is left open closes later in the same part
+                i = pat.find("[", end if close < 0 else close + 1)
                 continue
             found = []
             for one, stop in reads:
@@ -75,6 +77,24 @@ def _wide_or_any(pat: str) -> list[str]:
     return globs
 
 
+def _closed(glob: str) -> str:
+    """``glob`` の閉じない ``[`` を ``[[]`` と書いた形（Python は同じに読み、速く読める）。"""
+    # fnmatch reads on to the end of the pattern from each [ that does not close
+    out, i = [], 0
+    while (k := glob.find("[", i)) >= 0:
+        end = glob.find("/", k)
+        end = len(glob) if end < 0 else end
+        close = _bracket_end(glob, k, end)
+        out.append(glob[i:k])
+        if close < 0:
+            out.append(glob[k:end].replace("[", "[[]"))
+            i = end
+        else:
+            out.append(glob[k : close + 1])
+            i = close + 1
+    return "".join(out) + glob[i:]
+
+
 def _dot_globs(pat: str) -> list[str] | None:
     """``pat`` と、``.`` で始まる段を、その段が合いうる ``.`` か ``..`` に替えた glob。"""
     found: list[list[str]] = [[]]
@@ -93,7 +113,7 @@ def path_globs(pat: str) -> list[str] | None:
     """シェルが ``pat`` を展開しうるパスを拾う glob（``.`` と ``..`` も。多すぎれば None）。"""
     found: list[str] = []
     for glob in _wide_or_any(pat):
-        dotted = _dot_globs(glob)
+        dotted = _dot_globs(_closed(glob))
         if dotted is None or len(found) + len(dotted) > MAX_GLOBS:
             return None
         found.extend(dotted)
@@ -102,19 +122,34 @@ def path_globs(pat: str) -> list[str] | None:
 
 def may_match(name: str, pattern: str) -> bool:
     """シェルの型 ``pattern``（/ を含まない）が、名前 ``name`` に合いうるか。"""
-    return any(fnmatch.fnmatchcase(name, glob) for glob in _wide_or_any(pattern))
+    return any(fnmatch.fnmatchcase(name, _closed(glob)) for glob in _wide_or_any(pattern))
 
 
 def may_begin(start: str, pattern: str) -> bool:
     """シェルの型 ``pattern``（/ を含まない）が、``start`` で始まる名前に合いうるか。"""
     for glob in _wide_or_any(pattern):
-        # The glob matches such a name when the part before one of its items matches start
-        cut = 0
-        while not fnmatch.fnmatchcase(start, glob[:cut]):
-            if cut == len(glob):
+        # The glob matches such a name when the part before one of its items matches start;
+        # each item but * takes one character, so no part with more of them than start can
+        items = _items(glob)
+        part, chars = "", 0
+        while chars <= len(start):
+            if fnmatch.fnmatchcase(start, part):
+                return True
+            item = next(items, None)
+            if item is None:
                 break
-            close = _bracket_end(glob, cut, len(glob)) if glob[cut] == "[" else -1
-            cut = close + 1 if close >= 0 else cut + 1
-        else:
-            return True
+            chars += item != "*"
+            part += item
     return False
+
+
+def _items(glob: str) -> Iterator[str]:
+    """``glob``（/ を含まない）の要素（1 字・ブラケット・``*``。続く ``*`` は 1 つに数える）。"""
+    cut = 0
+    while cut < len(glob):
+        close = _bracket_end(glob, cut, len(glob)) if glob[cut] == "[" else -1
+        item = glob[cut : close + 1] if close >= 0 else glob[cut]
+        # Only a * item ends in *, as a bracket ends in ]
+        if item != "*" or glob[cut - 1 : cut] != "*":
+            yield item
+        cut += len(item)

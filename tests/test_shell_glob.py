@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import fnmatch
+import random
 import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
 
+from satsumaestro.osdep import shell_glob
 from satsumaestro.osdep.shell_glob import MAX_GLOBS, may_begin, may_match, wide_globs
 from satsumaestro.security import command_words
 
@@ -211,3 +214,114 @@ def test_the_largest_tree_within_the_limit_is_read_whole() -> None:
     # Each bracket has two readings, so these 64 globs take the most calls a list can
     assert len(wide_globs("[^a]/" * 6) or []) == MAX_GLOBS
     assert wide_globs("[^a]/" * 7) is None
+
+
+LONG_WORDS = [
+    "p" + "?" * 4096,
+    "p" + "[" * 4096,
+    "p" + "*?" * 4096,
+    "p" + "*" * 4096 + "x",
+    "[p]" + "?" * 4096,
+]
+
+
+@pytest.mark.parametrize("word", LONG_WORDS, ids=["any", "open", "star-any", "stars", "bracket"])
+def test_the_start_of_a_long_glob_takes_few_matches(
+    monkeypatch: pytest.MonkeyPatch, word: str
+) -> None:
+    # Each item but * takes one character, so the parts past the start are never matched
+    calls: list[str] = []
+    real = fnmatch.fnmatchcase
+
+    def counted(name: str, pat: str) -> bool:
+        calls.append(pat)
+        return real(name, pat)
+
+    monkeypatch.setattr(shell_glob.fnmatch, "fnmatchcase", counted)
+    start = "satsumaestro."
+    assert may_begin(start, word) is False
+    assert len(calls) <= 2 * len(start) + 3
+
+
+@pytest.mark.parametrize(
+    ("start", "word", "expected"),
+    [
+        ("ab", "a***b", True),
+        ("ab", "x**b", False),
+        ("a", "*" * 10000, True),
+        ("ab", "a*" * 99, True),
+    ],
+)
+def test_a_run_of_stars_reads_as_one_star(start: str, word: str, expected: bool) -> None:
+    assert may_begin(start, word) is expected
+
+
+@pytest.mark.parametrize(
+    ("word", "closed"),
+    [
+        ("[abc", "[[]abc"),
+        ("a[b[c", "a[[]b[[]c"),
+        ("a[]", "a[[]]"),
+        ("a[!]", "a[[]!]"),
+        ("x[/y]z", "x[[]/y]z"),
+        ("[a]", "[a]"),
+        ("a[[b]", "a[[b]"),
+        ("[a][", "[a][[]"),
+        ("a*?", "a*?"),
+    ],
+)
+def test_an_open_bracket_is_written_closed(word: str, closed: str) -> None:
+    assert shell_glob._closed(word) == closed
+
+
+def _all_closed(glob: str) -> bool:
+    """``glob`` の ``[`` がどれも、Python の読み方で閉じるか。"""
+    i = glob.find("[")
+    while i >= 0:
+        end = glob.find("/", i)
+        close = shell_glob._bracket_end(glob, i, len(glob) if end < 0 else end)
+        if close < 0:
+            return False
+        i = glob.find("[", close + 1)
+    return True
+
+
+def test_the_closed_form_reads_as_the_glob_does() -> None:
+    rng = random.Random(1223)
+    for _ in range(5000):
+        word = "".join(rng.choice("ab[]!*?") for _ in range(rng.randint(0, 9)))
+        closed = shell_glob._closed(word)
+        assert _all_closed(closed)
+        for name in ("", "a", "ab", "[", "a[b", "]", "!", "a]", word):
+            assert fnmatch.fnmatchcase(name, word) == fnmatch.fnmatchcase(name, closed)
+
+
+def test_python_gets_globs_whose_brackets_close(monkeypatch: pytest.MonkeyPatch) -> None:
+    # fnmatch reads on to the end of the pattern from each [ that does not close
+    seen: list[str] = []
+    real = fnmatch.fnmatchcase
+
+    def recorded(name: str, pat: str) -> bool:
+        seen.append(pat)
+        return real(name, pat)
+
+    monkeypatch.setattr(shell_glob.fnmatch, "fnmatchcase", recorded)
+    assert not may_match("rm", "r" + "[" * 5000)
+    assert not may_match("satsumaestro", "s" + "[" * 5000 + "x")
+    globs = shell_glob.path_globs(".[" + "[" * 5000 + "/x[") or []
+    assert globs and all(_all_closed(glob) for glob in globs)
+    assert seen and all(_all_closed(pat) for pat in seen)
+
+
+def test_an_open_bracket_is_looked_at_once_in_its_part(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[int] = []
+    real = shell_glob._bracket_end
+
+    def counted(pat: str, start: int, end: int) -> int:
+        calls.append(start)
+        return real(pat, start, end)
+
+    monkeypatch.setattr(shell_glob, "_bracket_end", counted)
+    word = "a" + "[" * 5000 + "/b" + "[" * 5000
+    assert wide_globs(word) == [word]
+    assert len(calls) == 2
