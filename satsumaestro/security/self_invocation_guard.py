@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Literal, NamedTuple
 
 from satsumaestro.osdep.process import process_alive
-from satsumaestro.osdep.shell_glob import may_match
+from satsumaestro.osdep.shell_glob import may_begin, may_match
 from satsumaestro.security import command_words
 from satsumaestro.security.deletion_guard import _located_commands, command_name, reads_input
 from satsumaestro.security.sandbox import AGENT_PID_VAR
@@ -627,11 +627,10 @@ def _module_is_self(module: str) -> bool:
     folded = module.casefold()
     if "$" in folded:
         return True
-    # A glob may become a name with a dot anywhere, so only the part before the first glob is sure
-    cut = next((i for i, c in enumerate(folded) if c in ".*?["), len(folded))
-    if cut == len(folded) or folded[cut] == ".":
-        return folded[:cut] in _SELF_COMMANDS
-    return any(known.startswith(folded[:cut]) for known in _SELF_COMMANDS)
+    if not _expands(folded):
+        return folded.split(".")[0] in _SELF_COMMANDS
+    # Python runs the package before the first dot, and a glob may give that dot at any item
+    return any(may_match(name, folded) or may_begin(name + ".", folded) for name in _SELF_COMMANDS)
 
 
 def _hashed_path(args: list[str]) -> str | None:

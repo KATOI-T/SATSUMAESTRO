@@ -103,3 +103,18 @@ def path_globs(pat: str) -> list[str] | None:
 def may_match(name: str, pattern: str) -> bool:
     """シェルの型 ``pattern``（/ を含まない）が、名前 ``name`` に合いうるか。"""
     return any(fnmatch.fnmatchcase(name, glob) for glob in _wide_or_any(pattern))
+
+
+def may_begin(start: str, pattern: str) -> bool:
+    """シェルの型 ``pattern``（/ を含まない）が、``start`` で始まる名前に合いうるか。"""
+    for glob in _wide_or_any(pattern):
+        # The glob matches such a name when the part before one of its items matches start
+        cut = 0
+        while not fnmatch.fnmatchcase(start, glob[:cut]):
+            if cut == len(glob):
+                break
+            close = _bracket_end(glob, cut, len(glob)) if glob[cut] == "[" else -1
+            cut = close + 1 if close >= 0 else cut + 1
+        else:
+            return True
+    return False

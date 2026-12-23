@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from satsumaestro.osdep.shell_glob import MAX_GLOBS, may_match, wide_globs
+from satsumaestro.osdep.shell_glob import MAX_GLOBS, may_begin, may_match, wide_globs
 from satsumaestro.security import command_words
 
 NAMES = [
@@ -116,6 +116,66 @@ def test_a_bracket_the_shell_may_read_otherwise_matches(word: str) -> None:
 )
 def test_a_glob_no_reading_of_which_fits_does_not_match(name: str, word: str) -> None:
     assert not may_match(name, word)
+
+
+BEGIN_NAMES = ["stro.x", "stro.cli", "satsumaestro.cli", "pytest", "py.test", "sx.y"]
+BEGIN_WORDS = [
+    "s*",
+    "[s]tro?x",
+    "[p]*",
+    "*test",
+    "st[!r]o.x",
+    "s[[:alpha:]]ro.*",
+    "[^p]*",
+    "?tro?cli",
+    "*.cli",
+    "[a-z]tro.[!a]",
+    "satsumaestr[o]?c*",
+]
+
+
+@pytest.mark.posix_only
+@pytest.mark.parametrize("shell", _shells())
+def test_every_name_the_shell_matches_is_found_by_its_start(tmp_path: Path, shell: str) -> None:
+    for name in BEGIN_NAMES:
+        (tmp_path / name).write_text("", encoding="utf-8")
+    script = "; ".join(
+        f"for f in {word}; do printf '%s\\t%s\\n' {i} \"$f\"; done"
+        for i, word in enumerate(BEGIN_WORDS)
+    )
+    out = subprocess.run(
+        [shell, "-c", script], cwd=tmp_path, capture_output=True, text=True, check=True
+    ).stdout
+    missed = []
+    for line in out.splitlines():
+        index, name = line.split("\t")
+        word = _guard_word(BEGIN_WORDS[int(index)])
+        for start in ("stro.", "satsumaestro."):
+            if name in BEGIN_NAMES and name.startswith(start) and not may_begin(start, word):
+                missed.append((BEGIN_WORDS[int(index)], name))
+    assert missed == []
+
+
+@pytest.mark.parametrize(
+    ("start", "word", "expected"),
+    [
+        ("stro.", "s*", True),
+        ("stro.", "[s]tro?x", True),
+        ("stro.", "s[[:alpha:]]ro.x", True),
+        ("stro.", "stro.", True),
+        ("a.", "a[.]", True),
+        ("ab", "a[b]c", True),
+        ("stro.", "[p]*", False),
+        ("stro.", "st[ab]o.x", False),
+        ("stro.", "?tro", False),
+        ("stro.", "stro", False),
+        ("a[b", "a[b]x", False),
+    ],
+)
+def test_a_glob_may_begin_with_a_start_that_a_leading_part_matches(
+    start: str, word: str, expected: bool
+) -> None:
+    assert may_begin(start, word) is expected
 
 
 @pytest.mark.parametrize("word", ["*.txt", "lock/[ab].txt", "a?c", "[abc", "a[bc]d*"])
