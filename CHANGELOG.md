@@ -44,6 +44,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   dotless `i` under `-iname` and `-ipath`. So `find . -name '[A-Z]*' -delete`,
   `find . -type f ! -name '[A-z]*' -delete` and
   `find . -name policy.md ! -iname 'polIcy.md' -delete` are refused.
+- The state-directory guard, the settings-file check and the plan folder hint look at the path
+  of `write_file`, `edit_file`, `append_file` and `notebook_edit` as written, as the deletion guard
+  already did for `delete_path`, since these tools do not expand globs. They read the path as a
+  glob, so `write_file` to `.satsum*/policy.md` was refused, and to `.en?` asked as a settings
+  file, when `.satsuma/policy.md` and `.env` were there, although the tool writes to a folder
+  named `.satsum*` and a file named `.en?`.
 
 ## [0.5.7] - 2026-12-21
 
