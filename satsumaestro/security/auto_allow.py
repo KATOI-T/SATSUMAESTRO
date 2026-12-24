@@ -192,6 +192,8 @@ _SEPARATORS = frozenset({";", "&&", "||", "|"})
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 _BRACE_EXPANSION = re.compile(r"\{[^{}]*(?:,|\.\.)[^{}]*\}")
 _GLOB_CHARS = frozenset("*?[")
+# A glob word that starts with one of these may expand to a file name that begins with a dash
+_OPTION_GLOB_STARTS = frozenset("-*?[")
 
 
 def _forbidden_option(tok: str, prefixes: tuple[str, ...], short: frozenset[str]) -> bool:
@@ -917,6 +919,20 @@ def _start_names(root: Path, env: Mapping[str, str]) -> list[Path]:
     return list(dict.fromkeys(names))
 
 
+def _option_glob(args: list[str], cwd: Path) -> str | None:
+    """シェルが ``cwd`` の ``-`` で始まる名前に展開しうるグロブの語があれば、断る理由を返す。"""
+    words = [a for a in args if a[:1] in _OPTION_GLOB_STARTS and any(c in a for c in _GLOB_CHARS)]
+    if not words:
+        return None
+    # Shells read brackets and ranges differently, so any such name counts, matched or not
+    try:
+        with os.scandir(cwd) as entries:
+            dashed = any(entry.name.startswith("-") for entry in entries)
+    except OSError:
+        dashed = True
+    return f"glob the shell may expand to an option: {words[0]}" if dashed else None
+
+
 _CONTROL = re.compile(r"[\x00-\x08\x0a-\x1f\x7f]")
 
 
@@ -957,6 +973,8 @@ def evaluate_auto_allow(
         args = seg.words[1:]
         rule = _RULES.get(head)
         why = rule.violation(args, cwd) if rule is not None else None
+        if why is None:
+            why = _option_glob(args, cwd)
         if why is not None:
             # A rule refuses the command after its paths are checked, so a secret one is still named
             unresolved = unresolved or f"{head}: {why}"
