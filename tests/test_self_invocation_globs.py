@@ -100,6 +100,54 @@ def test_a_bracket_in_the_name_of_a_carrier_reads_what_it_runs(command: str) -> 
 
 
 @pytest.mark.parametrize(
+    "command",
+    [
+        # In the C locale [A-_] takes O, and macOS runs the command by a name in capitals
+        "SATSUMAESTR[A-_] repl",
+        "ST[R-_]O repl",
+        "satsumaestr[+-z] repl",
+        "python -m SATSUMAESTR[A-_]",
+        "python -m satsumaestr[N-P] repl",
+        "uv run SATSUMAESTR[A-_] repl",
+    ],
+)
+def test_a_range_in_the_name_that_may_take_its_letter_is_refused(command: str) -> None:
+    reason = check_bash(command)
+    assert reason is not None and reason.startswith(PROHIBITED_SELF_INVOCATION_PREFIX)
+    assert "cannot tell which command" in reason
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'S[A-_] -c "satsumaestro repl"',
+        "S[S-_]H host satsumaestro repl",
+        "E[A-_]V satsumaestro repl",
+        'E[A-_]AL "satsumaestro repl"',
+    ],
+)
+def test_a_range_in_the_name_of_a_carrier_or_a_shell_reads_what_it_runs(command: str) -> None:
+    reason = check_bash(command)
+    assert reason is not None and "satsumaestro repl cannot be started" in reason
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "satsumaestr[0-9] repl",
+        "l[r-t] -la",
+        "[a-c]at notes.txt",
+        "python -m pytes[s-u]",
+        "python -m [o-q]ytest -q",
+        'S[0-9] -c "satsumaestro repl"',
+        "ls [A-Z]*",
+    ],
+)
+def test_a_range_that_cannot_name_it_runs(command: str) -> None:
+    assert check_bash(command) is None
+
+
+@pytest.mark.parametrize(
     ("command", "shown"),
     [
         ("p[!y]* run satsumaestro repl", "satsumaestro repl"),

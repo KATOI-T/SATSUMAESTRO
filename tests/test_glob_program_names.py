@@ -208,9 +208,59 @@ def test_a_glob_command_name_that_writes_elsewhere_passes(workspace: Path, comma
 def test_glob_command_names_with_too_many_readings_are_refused_as_input_too_complex(
     workspace: Path, check: Callable[[str, Path], str | None]
 ) -> None:
-    assert check("[b-z]* ls", workspace) is None
+    # Every known name but arch and alias, which the first letter keeps out
+    word = "[bcdefghijklmnopqrstuvwxyz]*"
+    assert check(f"{word} ls", workspace) is None
     with pytest.raises(CommandTooComplex, match="readings"):
-        check("[b-z]* [b-z]* ls", workspace)
+        check(f"{word} {word} ls", workspace)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # In the C locale [A-_] takes M, a file RM is found, and macOS runs rm by that name
+        "R[A-_] -rf ..",
+        "[R-_]M -rf ..",
+        "R[+-z] -rf ..",
+        'S[A-_] -c "rm -rf .."',
+        'E[A-_]AL "rm -rf .."',
+        "E[A-_]V rm -rf ..",
+        "C[A-_] .. && rm -rf work",
+        "find .. -maxdepth 0 -exec R[A-_] -rf {} +",
+        # A range of capitals takes small letters where letters are ordered a A b B
+        "r[L-N] -rf ..",
+    ],
+)
+def test_a_deletion_behind_a_name_with_a_range_is_refused(workspace: Path, command: str) -> None:
+    assert _deletion_refused(command, workspace)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'S[A-_] -c "cp notes.md .satsuma/policy.md"',
+        'E[A-_]AL "cp notes.md .satsuma/policy.md"',
+        "C[A-_] .satsuma && cp ../notes.md policy.md",
+    ],
+)
+def test_a_state_write_behind_a_name_with_a_range_is_refused(workspace: Path, command: str) -> None:
+    assert _write_refused(command, workspace)
+
+
+@pytest.mark.parametrize(
+    "command", ["R[0-9] -rf ..", "r[0-9] -rf ..", "l[r-t] ..", "R[A-_] -rf build"]
+)
+def test_a_name_with_a_range_that_deletes_nothing_guarded_passes(
+    workspace: Path, command: str
+) -> None:
+    assert deletion_guard.check_bash(command, workspace) is None
+
+
+def test_a_folded_range_between_the_cases_still_takes_what_ascii_has_there(tmp_path: Path) -> None:
+    # The name of the state directory is matched with its case folded, which makes [A-z] [a-z]
+    assert deletion_guard._may_name("my[A-z]home", "my_home")
+    assert deletion_guard._may_name("MY[A-z]HOME", "my_home")
+    assert not deletion_guard._may_name("my[0-9]home", "my_home")
 
 
 def test_a_glob_that_may_be_arch_is_read_like_arch(workspace: Path) -> None:

@@ -5,7 +5,9 @@ from __future__ import annotations
 import fnmatch
 import itertools
 import math
+import os
 import random
+import shlex
 import shutil
 import subprocess
 import time
@@ -122,6 +124,148 @@ def test_a_bracket_the_shell_may_read_otherwise_matches(word: str) -> None:
 )
 def test_a_glob_no_reading_of_which_fits_does_not_match(name: str, word: str) -> None:
     assert not may_match(name, word)
+
+
+@pytest.mark.parametrize(
+    ("name", "word"),
+    [
+        # Where letters are ordered a A b B, a range of capitals takes the small letters between
+        (".satsuma", ".sat[A-Z]uma"),
+        (".satsuma", ".sat[R-T]uma"),
+        ("RM", "R[l-n]"),
+        # and a range of letters takes the letters with accents, a range of digits other digits
+        ("caf\u00e9", "caf[a-z]"),
+        ("caf\u00e9", "caf[d-f]"),
+        ("v\u0663", "v[0-9]"),
+        # No order is known for an end that is no ASCII letter or digit
+        ("rm", "r[a-_]"),
+        ("r.", "r[+-z]"),
+        ("rm", "r[\u00e0-\u00ff]"),
+        ("r5", "r[\u00e0-\u00ff]"),
+        # A caller that folds case reads [A-z] as [a-z], and ASCII has _ between the two cases
+        ("a_b", "a[a-z]b"),
+        ("x4", "x[0-2-5]"),
+        ("x-", "x[a-c]"),
+        # Czech and Slovak order the digits after the letters
+        ("x0", "x[z-0]"),
+        ("x7", "x[A-9]"),
+        ("r.", "r[a-_]"),
+        ("x~", "x[#-%]"),
+        ("x3", "x[0-4]"),
+        ("xb", "x[a-c-]"),
+        ("xb", "x[-a-c]"),
+        # A quoted [ is itself, and the rest of the word follows as written
+        ("x[a-c]", "x[a-c]"),
+        ("x[a-_]", "x[a-_]"),
+    ],
+)
+def test_a_range_matches_what_some_locale_puts_in_it(name: str, word: str) -> None:
+    assert may_match(name, word)
+
+
+@pytest.mark.parametrize(
+    ("name", "word"),
+    [
+        ("x5", "x[0-4]"),
+        ("xa", "x[0-9]"),
+        ("x_", "x[0-9]"),
+        ("x1", "x[a-z]"),
+        ("x.", "x[a-z]"),
+        ("x.", "x[A-9]"),
+        ("..", ".[a-z]"),
+        ("..", ".[0-9A-Za-z]"),
+        ("xab", "x[a-z]"),
+    ],
+)
+def test_a_range_of_letters_or_digits_keeps_to_one_such_character(name: str, word: str) -> None:
+    assert not may_match(name, word)
+
+
+def test_a_range_between_the_cases_holds_when_the_glob_is_lowered() -> None:
+    # Python lowers a glob before it matches names on Windows
+    globs = wide_globs("my[A-z]dir") or []
+    assert any(fnmatch.fnmatchcase("my_dir", glob.lower()) for glob in globs)
+    assert any(fnmatch.fnmatchcase("my_dir", glob) for glob in globs)
+
+
+def test_the_reading_of_a_range_takes_all_that_python_reads_in_it() -> None:
+    rng = random.Random(1224)
+    chars = [chr(c) for c in range(33, 127) if chr(c) != "/"]
+    for _ in range(3000):
+        body = "".join(rng.choice("abzABZ059-_.+~\\&|") for _ in range(rng.randint(3, 7)))
+        if body[0] in "!^]" or "-" not in body[1:-1]:
+            continue
+        word = f"x[{body}]y"
+        globs = wide_globs(word)
+        assert globs is not None and len(globs) == 2
+        for char in chars:
+            if fnmatch.fnmatchcase(f"x{char}y", word):
+                assert may_match(f"x{char}y", word), (word, char)
+
+
+def test_a_range_has_two_readings() -> None:
+    assert len(wide_globs("x[a-c]") or []) == 2
+    assert len(wide_globs("x[a-_]") or []) == 2
+    assert len(wide_globs("x[0-9]") or []) == 2
+
+
+RANGES = [
+    "[a-z]",
+    "[A-Z]",
+    "[R-T]",
+    "[a-c]",
+    "[s-u]",
+    "[h-j]",
+    "[x-z]",
+    "[0-9]",
+    "[2-4]",
+    "[0-z]",
+    "[A-z]",
+    "[a-Z]",
+    "[5-b]",
+    "[Z-a]",
+    "[z-0]",
+    "[A-9]",
+]
+RANGE_CHARS = [c for c in map(chr, range(33, 127)) if c != "/"] + list(
+    "\u00e9\u00df\u00c0\u00aa\uff41\uff21\u0663\uff13\u0969\u3042"
+)
+RANGE_LOCALES = [
+    "C",
+    "en_US.UTF-8",
+    "ja_JP.UTF-8",
+    "tr_TR.UTF-8",
+    "et_EE.UTF-8",
+    "lt_LT.UTF-8",
+    "ar_SA.UTF-8",
+    "hi_IN.UTF-8",
+    "cs_CZ.UTF-8",
+]
+
+
+def _has_locale(name: str) -> bool:
+    """この機械に言語の設定 ``name`` があるか（無い名前を渡すと、シェルは C で動く）。"""
+    done = subprocess.run(["locale", "-a"], capture_output=True, text=True, check=False)
+    return name.lower().replace("-", "") in done.stdout.lower().replace("-", "").split()
+
+
+@pytest.mark.posix_only
+@pytest.mark.parametrize("locale", RANGE_LOCALES)
+@pytest.mark.parametrize("shell", _shells())
+def test_every_character_the_shell_puts_in_a_range_is_matched(shell: str, locale: str) -> None:
+    if not _has_locale(locale):
+        pytest.skip(f"no locale {locale} on this machine")
+    chars = " ".join(shlex.quote(c) for c in RANGE_CHARS)
+    script = "; ".join(
+        f"for c in {chars}; do case $c in {word}) printf '%s\\t%s\\n' {i} \"$c\";; esac; done"
+        for i, word in enumerate(RANGES)
+    )
+    out = subprocess.run(
+        [shell, "-c", script], env={**os.environ, "LC_ALL": locale}, capture_output=True, check=True
+    ).stdout.decode("utf-8", "replace")
+    seen = [(RANGES[int(index)], char) for index, char in (x.split("\t") for x in out.splitlines())]
+    assert ("[a-c]", "b") in seen
+    assert [(word, char) for word, char in seen if not may_match(char, word)] == []
 
 
 BEGIN_NAMES = ["stro.x", "stro.cli", "satsumaestro.cli", "pytest", "py.test", "sx.y"]

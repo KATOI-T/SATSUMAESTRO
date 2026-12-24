@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import sys
 from collections.abc import Callable
 from pathlib import Path
 
@@ -19,6 +20,7 @@ from satsumaestro.security.state_write_guard import PROHIBITED_STATE_WRITE_PREFI
 from tests.test_glob_program_names import _run_bash
 from tests.test_p145_plan_exit_nudge import _runtime
 from tests.test_p232_state_write_guard import _Capture, _outputs
+from tests.test_shell_glob import _has_locale
 
 
 @pytest.fixture
@@ -184,6 +186,83 @@ def test_a_deletion_through_a_path_glob_is_refused(workspace: Path, command: str
 )
 def test_a_path_glob_that_deletes_nothing_guarded_passes(workspace: Path, command: str) -> None:
     assert deletion_guard.check_bash(command, workspace) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # sh on macOS orders letters a A b B in most locales, so [A-Z] takes s
+        "rm -rf .sat[A-Z]uma",
+        "rm -rf .sat[R-T]uma",
+        "rm -rf ../wor[A-Z]",
+        "rm -rf ../[U-X]ork",
+        "find .sat[A-Z]uma -delete",
+        "cd build; rm -rf ../.sat[A-Z]uma",
+        "cd .sat[A-Z]uma; rm -rf policy.md",
+        'cd "$X" && rm -rf .sat[A-Z]uma',
+        # An end that is no letter or digit has no order that is known
+        "rm -rf .sat[+-z]uma",
+        "rm -rf ../wor[A-_]",
+    ],
+)
+def test_a_deletion_through_a_range_some_locale_reads_wider_is_refused(
+    workspace: Path, command: str
+) -> None:
+    assert _deletion_refused(command, workspace)
+
+
+@pytest.mark.parametrize(
+    "command", ["cp notes.md .sat[A-Z]uma/policy.md", "cd .sat[R-T]uma; cp ../notes.md policy.md"]
+)
+def test_a_state_write_through_a_range_some_locale_reads_wider_is_refused(
+    workspace: Path, command: str
+) -> None:
+    assert _write_refused(command, workspace)
+
+
+def test_a_settings_file_written_through_a_range_asks(workspace: Path) -> None:
+    assert state_write_guard.config_file_bash("cp notes.md .e[M-O]v", workspace) is not None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "rm -rf build[0-9]",
+        "rm -rf buil[a-z]",
+        "rm -rf ../wor[0-9]",
+        "rm -rf ../[0-9]*",
+        "rm -rf .sat[0-9]uma",
+        "cd build; rm -rf .[a-z]*",
+        "cd build; rm -rf .[A-Za-z0-9]*",
+    ],
+)
+def test_a_range_that_deletes_nothing_guarded_passes(workspace: Path, command: str) -> None:
+    assert deletion_guard.check_bash(command, workspace) is None
+
+
+@pytest.mark.parametrize(
+    "command", ["rm -rf ../caf[a-z]", "rm -rf ../caf[d-f]", "rm -rf ../[a-z]af?"]
+)
+def test_a_range_of_letters_may_take_a_letter_with_an_accent(tmp_path: Path, command: str) -> None:
+    ws = _files(tmp_path / "caf\u00e9")
+    assert _deletion_refused(command, ws)
+    assert deletion_guard.check_bash("rm -rf ../caf[0-9]x", ws) is None
+
+
+@pytest.mark.posix_only
+def test_sh_reads_a_range_of_capitals_wider_where_the_locale_orders_so(workspace: Path) -> None:
+    # The fact the reading stands on; it holds for the sh of macOS, and bash 5 reads as in C
+    if sys.platform != "darwin" or not _has_locale("en_US.UTF-8"):
+        pytest.skip("needs the sh of macOS and its en_US.UTF-8 locale")
+    done = subprocess.run(
+        ["/bin/sh", "-c", "echo .sat[A-Z]uma"],
+        cwd=workspace,
+        env={"PATH": "/usr/bin:/bin", "LC_ALL": "en_US.UTF-8"},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert done.stdout.strip() == ".satsuma"
 
 
 @pytest.mark.parametrize(
@@ -478,6 +557,18 @@ async def test_the_runtime_refuses_a_deletion_through_the_name_as_written(
     output = await _run_bash(below_bracket, "cd build; rm -rf '../../../a[1]'")
     assert output.startswith(PROHIBITED_DELETION_PREFIX)
     assert (below_bracket / "notes.md").exists()
+
+
+async def test_the_runtime_refuses_a_deletion_through_a_range(workspace: Path) -> None:
+    output = await _run_bash(workspace, "rm -rf .sat[A-Z]uma")
+    assert output.startswith(PROHIBITED_DELETION_PREFIX)
+    assert (workspace / ".satsuma" / "policy.md").exists()
+
+
+async def test_the_runtime_refuses_a_write_through_a_range(workspace: Path) -> None:
+    output = await _run_bash(workspace, "cp notes.md .sat[A-Z]uma/policy.md")
+    assert output.startswith(PROHIBITED_STATE_WRITE_PREFIX)
+    assert (workspace / ".satsuma" / "policy.md").read_text(encoding="utf-8") == "rules\n"
 
 
 async def test_the_runtime_refuses_a_write_through_a_class_glob(workspace: Path) -> None:

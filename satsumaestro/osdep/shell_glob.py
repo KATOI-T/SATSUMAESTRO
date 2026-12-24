@@ -4,10 +4,22 @@ from __future__ import annotations
 
 import fnmatch
 import itertools
+import string
 from collections.abc import Iterator
 
 # The most globs one pattern is widened to before its brackets widen to the rest of the name
 MAX_GLOBS = 64
+
+_ALNUM = frozenset(string.ascii_letters + string.digits)
+# In some locale a range between two ASCII letters or digits also takes characters outside ASCII,
+# such as letters with accents and the digits of other scripts
+_OTHER = "\x80-\U0010ffff"
+# A range with a letter at an end may take any letter of either case, as many locales order
+# a A b B; from @ to ` adds what ASCII has between the cases, which a caller that folds case
+# takes out of the range, and stays whole when Python lowers the glob on Windows
+_LETTERS = "@-`a-z"
+# A range from a letter to a digit takes digits where the locale orders them after the letters
+_DIGITS = "0-9"
 
 
 def _bracket_end(pat: str, start: int, end: int) -> int:
@@ -31,8 +43,16 @@ def _bracket_reads(pat: str, start: int, close: int, end: int) -> list[tuple[str
             ("?", stop) for stop in (start, *(k for k in range(start + 1, end) if pat[k] == "]"))
         ]
     if "-" in body[1:-1]:
+        ends = [body[k - 1] + body[k + 1] for k in range(1, len(body) - 1) if body[k] == "-"]
+        if not _ALNUM.issuperset("".join(ends)):
+            # No telling where a locale orders an end that is no ASCII letter or digit
+            return [("?", close), ("?", start)]
+        letters = _LETTERS if any(not pair.isdigit() for pair in ends) else ""
+        digits = _DIGITS if any(not pair.isdigit() and not pair.isalpha() for pair in ends) else ""
+        spans = "".join(f"{pair[0]}-{pair[1]}" for pair in ends if pair[0] <= pair[1])
         # A quoted - stands for itself, between the two ends of what looked like a range
-        return [("[-" + body.replace("-", "") + body + "]", close), ("?", start)]
+        wide = "[-" + _OTHER + letters + digits + spans + body.replace("-", "") + "]"
+        return [(wide, close), ("?", start)]
     return None
 
 
