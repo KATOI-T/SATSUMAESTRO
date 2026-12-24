@@ -933,6 +933,15 @@ def _option_glob(args: list[str], cwd: Path) -> str | None:
     return f"glob the shell may expand to an option: {words[0]}" if dashed else None
 
 
+def _counted_glob(rule: CommandRule | None, args: list[str]) -> str | None:
+    """引数の数を数える規則のコマンドに、シェルが複数の語に展開しうるグロブの語があれば、断る理由を返す。"""
+    if rule is None or rule.max_positionals is None:
+        return None
+    # The rule counts the words as written, so a glob in any place may add an operand
+    word = next((a for a in args if any(c in a for c in _GLOB_CHARS)), None)
+    return None if word is None else f"glob the shell may expand to several arguments: {word}"
+
+
 _CONTROL = re.compile(r"[\x00-\x08\x0a-\x1f\x7f]")
 
 
@@ -974,7 +983,7 @@ def evaluate_auto_allow(
         rule = _RULES.get(head)
         why = rule.violation(args, cwd) if rule is not None else None
         if why is None:
-            why = _option_glob(args, cwd)
+            why = _counted_glob(rule, args) or _option_glob(args, cwd)
         if why is not None:
             # A rule refuses the command after its paths are checked, so a secret one is still named
             unresolved = unresolved or f"{head}: {why}"
