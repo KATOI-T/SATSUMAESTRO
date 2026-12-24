@@ -938,11 +938,12 @@ def _target(path: str, base: Path) -> Path | None:
         return None
 
 
-def _expand(raw: str, base: Path) -> list[Path]:
-    """シェルが ``raw`` を読んで指しうる対象（グロブなら合う名前と、あれば書いたままの名前）。"""
+def _expand(raw: str, base: Path, *, missing: bool = False) -> list[Path]:
+    """シェルが ``raw`` を読んで指しうる対象（グロブなら合う名前と、書いたままの名前）。"""
+    # The name as written counts when it is there, and for a write (missing) when it is not yet
     matches = _glob_targets(raw, base)
     if matches:
-        return matches + _as_written(raw, base, matches)
+        return matches + _as_written(raw, base, matches, missing=missing)
     target = _target(host_path(raw), base)
     return [] if target is None else [target]
 
@@ -955,11 +956,12 @@ def _glob_targets(raw: str, base: Path) -> list[Path]:
     return [t for m in matches if (t := _target(m, base)) is not None]
 
 
-def _as_written(raw: str, base: Path, matches: list[Path]) -> list[Path]:
-    """グロブ ``raw`` を引用していれば指す、書いたままの名前（あって ``matches`` に無いとき）。"""
-    # The checks do not see quotes, and a quoted glob names the path as written
+def _as_written(raw: str, base: Path, matches: list[Path], *, missing: bool = False) -> list[Path]:
+    """グロブ ``raw`` を引用していれば指す、書いたままの名前（``matches`` に無いとき）。"""
+    # The checks do not see quotes, and a quoted glob names the path as written.
+    # A name that is not there counts only for a write, which may make it (missing)
     target = _target(host_path(raw), base)
-    if target is None or target in matches or not os.path.lexists(target):
+    if target is None or target in matches or not (missing or os.path.lexists(target)):
         return []
     return [target]
 

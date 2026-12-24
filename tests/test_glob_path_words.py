@@ -504,6 +504,72 @@ def test_a_state_write_through_the_name_as_written_is_refused(
     assert _write_refused(command, bracketed)
 
 
+@pytest.fixture
+def ranged(tmp_path: Path) -> Path:
+    # The workspace is w[A-Z]; a range read by the locale matches wa next to it, which has new.md
+    beside = _files(tmp_path / "wa")
+    (beside / ".satsuma" / "new.md").write_text("", encoding="utf-8")
+    (beside / "extra.md").write_text("", encoding="utf-8")
+    return _files(tmp_path / "w[A-Z]")
+
+
+# A write may make the name as written, so that name counts before it is there
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cp notes.md '../w[A-Z]/.satsuma/new.md'",
+        "cd build; cp ../notes.md '../../w[A-Z]/.satsuma/new.md'",
+        "touch '../w[A-Z]/.satsuma/new.md'",
+        "mv notes.md '../w[A-Z]/.satsuma/new.md'",
+    ],
+)
+def test_a_state_write_to_a_new_name_as_written_is_refused(ranged: Path, command: str) -> None:
+    assert _write_refused(command, ranged)
+
+
+def test_a_state_write_to_a_new_name_beside_the_match_of_a_class_is_refused(
+    bracketed: Path,
+) -> None:
+    (bracketed.parent / "w1" / ".satsuma" / "new.md").write_text("", encoding="utf-8")
+    assert _write_refused("cp notes.md '../w[1]/.satsuma/new.md'", bracketed)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cp notes.md '../w[A-Z]/extra.md'",
+        "cp notes.md '../w[A-Z]/build/new.md'",
+        "cp notes.md ../wa/.satsuma/new.md",
+    ],
+)
+def test_a_write_to_a_new_name_as_written_outside_the_state_passes(
+    ranged: Path, command: str
+) -> None:
+    assert state_write_guard.check_bash(command, ranged) is None
+
+
+def test_a_state_write_to_a_new_absolute_name_from_an_unknown_place_is_refused(
+    ranged: Path,
+) -> None:
+    assert _write_refused(f"cd \"$X\"; cp notes.md '{ranged}/.satsuma/new.md'", ranged)
+
+
+def test_a_new_absolute_name_read_in_an_unknown_place_is_a_path_of_the_write(ranged: Path) -> None:
+    # The shell that find runs in each folder has no known place, and only it reads the name
+    command = f"find build -execdir sh -c \"cp notes.md '{ranged}/.satsuma/new.md'\" ';'"
+    paths = state_write_guard._mentioned_paths(command, ranged.resolve(), find_patterns=False)
+    assert ranged.resolve() / ".satsuma" / "new.md" in paths
+
+
+def test_a_deletion_does_not_count_a_name_as_written_that_is_not_there(ranged: Path) -> None:
+    command = "rm -rf '../w[A-Z]/.satsuma/new.md'"
+    assert deletion_guard.check_bash(command, ranged) is None
+    targets = deletion_guard.bash_targets(command, ranged)
+    assert [t.parent.parent.name for t in targets] == ["wa"]
+    absolute = f"cd \"$X\"; rm -rf '{ranged}/.satsuma/new.md'"
+    assert deletion_guard.check_bash(absolute, ranged) is None
+
+
 @pytest.mark.parametrize(
     "command",
     ["rm -rf ../w1", "rm -rf ../w?", "rm -rf ../w1/.satsuma", "rm -rf buil[d]", "rm -rf ../w[2]"],
@@ -665,6 +731,12 @@ async def test_the_runtime_refuses_a_write_through_a_range(workspace: Path) -> N
     output = await _run_bash(workspace, "cp notes.md .sat[A-Z]uma/policy.md")
     assert output.startswith(PROHIBITED_STATE_WRITE_PREFIX)
     assert (workspace / ".satsuma" / "policy.md").read_text(encoding="utf-8") == "rules\n"
+
+
+async def test_the_runtime_refuses_a_write_to_a_new_name_as_written(ranged: Path) -> None:
+    output = await _run_bash(ranged, "cp notes.md '../w[A-Z]/.satsuma/new.md'")
+    assert output.startswith(PROHIBITED_STATE_WRITE_PREFIX)
+    assert not (ranged / ".satsuma" / "new.md").exists()
 
 
 async def test_the_runtime_refuses_a_write_through_a_class_glob(workspace: Path) -> None:

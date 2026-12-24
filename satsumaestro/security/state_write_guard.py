@@ -277,10 +277,11 @@ def _paths_and_place(
                 unplaced.append(written)
                 continue
             for raw, place in reads:
+                # A write may make the name as written, so it counts before it is there
                 if place is not None:
-                    paths.extend(_expand(raw, place))
+                    paths.extend(_expand(raw, place, missing=True))
                 elif _absolute(raw) or raw.startswith("$"):
-                    paths.extend(_expand(raw, Path("/")))
+                    paths.extend(_expand(raw, Path("/"), missing=True))
                 else:
                     unplaced.append(raw)
 
