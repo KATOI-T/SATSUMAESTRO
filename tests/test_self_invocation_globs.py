@@ -195,6 +195,51 @@ def test_a_bracket_that_cannot_name_it_runs(command: str) -> None:
 @pytest.mark.parametrize(
     "command",
     [
+        "python -m pytest.$X",
+        "python -m pkg.${SUB} run",
+        "python3 -m unittest.$X -v",
+        "python -m PYTEST.$X",
+        "python -m a.b$X",
+        "python -m s.$X",
+        "python -m pytest.$X.satsumaestro",
+        "python -m pytes[t].$X",
+        "python -m x[.]$X",
+        "python -m p*.$X",
+        "uv run python -m pytest.$X",
+    ],
+)
+def test_a_variable_after_the_dot_of_another_package_runs(command: str) -> None:
+    assert check_bash(command) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "python -m $X",
+        "python -m ${X}.cli",
+        "python -m $X.pkg$Y",
+        "python -m satsumaestr$X",
+        "python -m py$X",
+        "python -m satsumaestro.$X",
+        "python -m satsumaestro.cli$X",
+        "python -m stro.$X",
+        "python -m SATSUMAESTRO.$X",
+        "python -m sats*.$X",
+        "python -m st?o.$X",
+        "python -m [s.]$X",
+        "python -m satsumaestro[.]$X",
+        "uv run python -m satsuma.$X",
+    ],
+)
+def test_a_variable_that_may_change_the_package_is_refused(command: str) -> None:
+    reason = check_bash(command)
+    assert reason is not None and reason.startswith(PROHIBITED_SELF_INVOCATION_PREFIX)
+    assert "cannot tell which command" in reason
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
         's[h] -c "satsumaestro repl"',
         'bas[h] -c "satsumaestro repl"',
         '[b]ash -c "satsumaestro repl"',

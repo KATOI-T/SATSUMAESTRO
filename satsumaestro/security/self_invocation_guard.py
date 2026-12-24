@@ -625,8 +625,12 @@ def _expands(word: str) -> bool:
 def _module_is_self(module: str) -> bool:
     """``python -m`` の語が、自身のパッケージを動かし得るか。"""
     folded = module.casefold()
-    if "$" in folded:
-        return True
+    head = folded.partition("$")[0]
+    if head != folded:
+        if "." not in head:
+            return True
+        # After a dot a variable may only add to the name, so it is read as a * there
+        folded = head + "*"
     if not _expands(folded):
         return folded.split(".")[0] in _SELF_COMMANDS
     # Python runs the package before the first dot, and a glob may give that dot at any item

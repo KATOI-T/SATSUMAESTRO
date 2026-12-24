@@ -88,6 +88,11 @@ _CLASSES = {
 }
 # A longer pattern is not read: its tests may or may not match
 _MAX_PATTERN = 4096
+# The ASCII letters that the case mapping of some locale ties to a non-ASCII character (the
+# Kelvin sign, the long s and the Turkish i's), and to a byte in a locale that reads a byte as a
+# character (the Turkish i's in ISO 8859-9 and ISO 8859-3)
+_CHAR_FOLDS = {"\u212a": "kK", "\u017f": "sS", "\u0130": "iI", "\u0131": "iI"}
+_BYTE_FOLDS = {"\xdd": "iI", "\xfd": "iI", "\xa9": "iI", "\xb9": "iI"}
 
 _Node = tuple[object, ...]
 # The characters one part of a pattern matches; True stands for every non-ASCII one too
@@ -423,14 +428,14 @@ def _depth_option(tokens: list[str], option: str) -> int | None:
 
 def _matches(value: str, pattern: str, *, fold: bool) -> bool | None:
     """find の型が ``value`` に合うか（find の種類や言語の設定で違いうるなら ``None``）。"""
-    readings = [(value, pattern)]
+    readings = [(value, pattern, False)]
     if not (value.isascii() and pattern.isascii()):
         # In the C locale ? and a bracket stand for one byte of a character
         value_bytes, pattern_bytes = _byte_text(value), _byte_text(pattern)
         if value_bytes is None or pattern_bytes is None:
             return None
-        readings.append((value_bytes, pattern_bytes))
-    reads = [(text, _pattern_reads(written, fold)) for text, written in readings]
+        readings.append((value_bytes, pattern_bytes, True))
+    reads = [(text, _pattern_reads(written, fold, raw)) for text, written, raw in readings]
     # In a UTF-8 locale a BSD find matches nothing to a pattern that is not UTF-8
     if _byte_text(pattern, strict=True) is not None and all(
         sure is not None and sure.fullmatch(text) for text, (sure, _) in reads
@@ -448,16 +453,19 @@ def _byte_text(text: str, *, strict: bool = False) -> str | None:
 
 
 @lru_cache(maxsize=256)
-def _pattern_reads(pattern: str, fold: bool) -> tuple[re.Pattern[str] | None, re.Pattern[str]]:
+def _pattern_reads(
+    pattern: str, fold: bool, raw: bool
+) -> tuple[re.Pattern[str] | None, re.Pattern[str]]:
     """find が必ず合わせる名前と、合わせうる名前の正規表現（前者は読み切れなければ None）。"""
-    parts, rest = _read_pattern(pattern, fold)
+    parts, rest = _read_pattern(pattern, fold, raw)
     sure = None if rest else _compile([None if p is None else _char_regex(p[0]) for p in parts])
     maybe = [None if p is None else _char_regex(p[1]) for p in parts]
     return sure, _compile(maybe + [None] if rest else maybe)
 
 
-def _read_pattern(pattern: str, fold: bool) -> tuple[list[_Part | None], bool]:
+def _read_pattern(pattern: str, fold: bool, raw: bool) -> tuple[list[_Part | None], bool]:
     """find の型を 1 字ずつの部品（None は *）に読む。真なら、その後ろは何にでも合いうる。"""
+    # raw: each character of the pattern stands for one byte
     parts: list[_Part | None] = []
     if len(pattern) > _MAX_PATTERN:
         return parts, True
@@ -473,34 +481,42 @@ def _read_pattern(pattern: str, fold: bool) -> tuple[list[_Part | None], bool]:
             parts.append(((frozenset(), False), (frozenset("\\"), False)))
         elif char == "\\":
             i += 1
-            parts.append(_literal(pattern[i], fold))
+            parts.append(_literal(pattern[i], fold, raw))
         elif char == "[":
-            bracket = _bracket(pattern, i, fold)
+            bracket = _bracket(pattern, i, fold, raw)
             if bracket is None:
                 return parts, True
             part, i = bracket
             parts.append(part)
             continue
         else:
-            parts.append(_literal(char, fold))
+            parts.append(_literal(char, fold, raw))
         i += 1
     return parts, False
 
 
-def _literal(char: str, fold: bool) -> _Part:
+def _literal(char: str, fold: bool, raw: bool) -> _Part:
     """型の字 ``char``（エスケープした字も）の部品。"""
     own = frozenset(char)
-    if not fold or char.lower() == char.upper():
+    folds = _folds(char, raw)
+    cased = char.lower() != char.upper()
+    if not fold or not (cased or folds):
         return (own, False), (own, False)
     if char.isascii():
         cases = frozenset((char.lower(), char.upper()))
         # A Turkish locale folds I to a dotless i, so i and I may not match there; a non-ASCII
         # letter such as the Kelvin sign may fold to an ASCII one
         return (own if char in "iI" else cases, False), (cases, True)
-    return (own, False), (own | frozenset(string.ascii_letters), True)
+    # A byte that Latin-1 gives no case is read as itself and its ASCII folds only
+    return (own, False), (own | frozenset(folds), cased)
 
 
-def _bracket(pattern: str, start: int, fold: bool) -> tuple[_Part, int] | None:
+def _folds(char: str, raw: bool) -> str:
+    """ASCII でない字（``raw`` ならバイト）``char`` に、大小の畳み方で合いうる ASCII の英字。"""
+    return (_BYTE_FOLDS if raw else _CHAR_FOLDS).get(char, "")
+
+
+def _bracket(pattern: str, start: int, fold: bool, raw: bool) -> tuple[_Part, int] | None:
     """``pattern[start]`` の ``[`` から読んだ部品と続きの位置（find で読みの分かれる形は None）。"""
     k = start + 1
     caret = pattern[k : k + 1] == "^"
@@ -520,7 +536,9 @@ def _bracket(pattern: str, start: int, fold: bool) -> tuple[_Part, int] | None:
             return None
         item, k = read
         items.append(item)
-    reads = [(char, _bracket_level(items, char, negate, caret, fold)) for char in sorted(_ASCII)]
+    reads = [
+        (char, _bracket_level(items, char, negate, caret, fold, raw)) for char in sorted(_ASCII)
+    ]
     sure = frozenset(char for char, level in reads if level == 2)
     maybe = frozenset(char for char, level in reads if level)
     # Whether a bracket matches a non-ASCII character depends on the locale
@@ -554,18 +572,18 @@ def _range_follows(pattern: str, k: int) -> bool:
 
 
 def _bracket_level(
-    items: list[tuple[str, ...]], char: str, negate: bool, caret: bool, fold: bool
+    items: list[tuple[str, ...]], char: str, negate: bool, caret: bool, fold: bool, raw: bool
 ) -> int:
     """ASCII の字 ``char`` が角かっこに合うか（0 は合わない、1 は find によって、2 は合う）。"""
-    inner = max(_item_level(item, char, fold) for item in items)
+    inner = max(_item_level(item, char, fold, raw) for item in items)
     if not negate:
         return inner
     # glibc with POSIXLY_CORRECT takes a leading ^ as a member, not as a negation
-    other = max(inner, _item_level(("c", "^"), char, fold)) if caret else 2 - inner
+    other = max(inner, _item_level(("c", "^"), char, fold, raw)) if caret else 2 - inner
     return 2 - inner if 2 - inner == other else 1
 
 
-def _item_level(item: tuple[str, ...], char: str, fold: bool) -> int:
+def _item_level(item: tuple[str, ...], char: str, fold: bool, raw: bool) -> int:
     """ASCII の字 ``char`` が角かっこの要素に合うか（0・1・2）。"""
     kind, value = item[0], item[1]
     folded = char.lower() if fold else char
@@ -575,7 +593,7 @@ def _item_level(item: tuple[str, ...], char: str, fold: bool) -> int:
             return 1
         if value.isascii():
             return 2 if folded == (value.lower() if fold else value) else 0
-        return 1 if fold and char.isalpha() and value.lower() != value.upper() else 0
+        return 1 if fold and char in _folds(value, raw) else 0
     if kind == "r":
         return _range_level(value, item[2], char, fold)
     if kind == ":":

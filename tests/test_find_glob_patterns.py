@@ -121,6 +121,39 @@ MATCHES = [
     ("\u212a", "k", True, None),
     ("k", "\u212a", True, None),
     ("k", "[\u212a]", True, None),
+    # Of the non-ASCII characters only the Kelvin sign, the long s and the Turkish i's fold to
+    # an ASCII letter in some locale
+    ("p", "\u212a", True, False),
+    ("p", "[\u212a]", True, False),
+    ("K", "[\u212a]", True, None),
+    ("sun", "\u017f*", True, None),
+    ("S", "\u017f", True, None),
+    ("ice", "\u0130*", True, None),
+    ("I", "[\u0130]", True, None),
+    ("Ice", "\u0131*", True, None),
+    ("i", "\u0131", True, None),
+    ("kite", "\u0130*", True, False),
+    ("policy.md", "é*", True, False),
+    ("policy.md", "*é*", True, False),
+    ("policy.md", "?é*", True, False),
+    ("policy.md", "Привет*", True, False),
+    ("policy.md", "p\u00f6licy.md", True, False),
+    ("ice", "\u00fd*", True, False),
+    ("ice", "*\u00a9*", True, False),
+    ("é", "É", True, None),
+    # ISO 8859-3 reads A9, a byte of é, as a dotted I and B9, a byte of ù, as a dotless i, and
+    # ISO 8859-9 reads DD and FD as these
+    ("index.md", "[é]*", True, None),
+    ("Ice", "[ù]ce", True, None),
+    ("policy.md", "[é]*", True, False),
+    ("index.md", "[é]*", False, False),
+    ("ice", "\udcdd*", True, None),
+    ("Ice", "\udcfd*", True, None),
+    ("ice", "\udca9ce", True, None),
+    ("ice", "\\\udcddce", True, None),
+    ("\u30e1.md", "\u00a9*", True, False),
+    ("kite", "\udcdd*", True, False),
+    ("ice", "\udcdd*", False, False),
     # A Turkish locale folds I to a dotless i and i to itself
     ("policy.md", "polIcy.md", True, None),
     ("POLICY.MD", "policy.md", True, None),
@@ -166,7 +199,7 @@ def test_a_folded_path_pattern_holds_in_every_locale_or_is_undecided(
     assert _matches_below(shown, pattern, fold=True) is expected
 
 
-NAMES = [*"aAbzMQeEkK_^][-:1éiIyt", "ab", "a[", "a\\"]
+NAMES = [*"aAbzMQeEkKsS_^][-:1éiIyt", "ab", "a[", "a\\"]
 PATTERNS = [
     "[0-A]",
     "[y-z]",
@@ -211,6 +244,14 @@ PATTERNS = [
     "?",
     "??",
     "[é]",
+    "é",
+    "É",
+    "\u212a",
+    "\u017f",
+    "\u0130",
+    "\u0131",
+    "[\u0130]",
+    "[\u212a]",
     "*[!a]",
     "[a-]",
     "[a-\\]]",
@@ -282,6 +323,11 @@ def test_the_real_find_never_contradicts_the_reading(tmp_path: Path, locale: str
         "find . -name policy.md ! -iname 'polIcy.md' -delete",
         "find . -name policy.md ! -iname 'pol\\Icy.md' -delete",
         "find . -name '*.md' ! -ipath './.satsuma/polIcy.md' -delete",
+        # Some locale folds the dotted I, the dotless i and a byte of é to i, and the long s to s
+        "find . -iname 'pol\u0130cy.md' -delete",
+        "find . -iname 'pol\u0131cy.md' -delete",
+        "find . -iname 'pol[é]cy.md' -delete",
+        "find . -iname '\u017f*' -delete",
         "find . -name 'pol[[=y=]]cy.md' -delete",
         "find build/.. ! -ipath 'BUILD/../.SATSUMA*' ! -ipath 'BUILD/..' -delete",
         # find versions differ on these, so the files in the state directory may match
@@ -302,6 +348,17 @@ def test_a_deletion_through_a_find_pattern_is_refused(workspace: Path, command: 
         "find . -name '[0-9]*.log' -delete",
         "find . -name '[a-z]*.tmp' -delete",
         "find . -name policy.md ! -iname 'policy.md' -delete",
+        # No locale folds these letters to an ASCII one
+        "find . -iname 'é*' -delete",
+        "find . -iname '*é*' -delete",
+        "find . -iname 'Привет*' -delete",
+        "find . -iname 'p\u00f6licy.md' -delete",
+        "find . -ipath '*é*' -delete",
+        # A byte of é and the dotted I may fold to i and the Kelvin sign to k, and no name in
+        # the state directory starts with those
+        "find . -iname '[é]*' -delete",
+        "find . -iname '\u0130*' -delete",
+        "find . -iname '\u212a*' -delete",
         "find . -ipath './.SATSUM[[:upper:]]/*' -delete",
         "find . -name '*.md' ! -path './.satsum[[:alpha:]]/*' -delete",
         "find . -name '*.md' ! -path './.satsum\\a/*' -delete",
@@ -320,6 +377,7 @@ def test_a_find_pattern_that_deletes_nothing_guarded_passes(workspace: Path, com
         "find . -name 's[[:digit:]].jsonl' -exec cp notes.md {} \\;",
         "find . -name '[0-A]*' -exec cp notes.md {} \\;",
         "find . -name policy.md ! -iname 'polIcy.md' -exec cp notes.md {} \\;",
+        "find . -iname 'pol\u0130cy.md' -exec cp notes.md {} \\;",
         "find . -name '*.md' ! -path './.satsuma/pol[a-z]cy.md' -exec cp notes.md {} \\;",
     ],
 )
@@ -331,6 +389,7 @@ def test_a_state_write_through_a_find_pattern_is_refused(workspace: Path, comman
     "command",
     [
         "find . -name '*.tmp' -exec cp notes.md {} \\;",
+        "find . -iname 'é*' -exec cp notes.md {} \\;",
         "find . -name '*.md' ! -path './.satsum[[:alpha:]]/*' -exec touch {} +",
     ],
 )
