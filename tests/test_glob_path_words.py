@@ -276,6 +276,102 @@ def test_a_glob_that_may_be_dot_dot_counts_the_directory_above(
     assert reason is not None and "directory above it" in reason
 
 
+# What -execdir runs is read from a place the command does not name: the folder of each match
+_IN_EXECDIR = "find . -maxdepth 1 -name build -execdir {} ';'"
+
+
+@pytest.mark.parametrize(
+    "inner",
+    [
+        "find build/.? -delete",
+        "find build/.[.] -delete",
+        "find build/.[!x] -delete",
+        "find b*/.? -delete",
+        "find build/.cache/.?/.? -delete",
+        "find src build/.? -delete",
+        "find -L build/.? -delete",
+        "find build/.? -name policy.md -delete",
+        "find build/.? -path 'build/../.satsuma/*' -delete",
+        "find .?/.? -path '../../.satsuma/*' -delete",
+        "sh -c 'find build/.? -delete'",
+        "sh -c 'find build/.? -exec rm -rf {} +'",
+    ],
+)
+def test_a_find_start_point_that_may_be_dot_dot_is_placed_like_dot_dot(
+    workspace: Path, inner: str
+) -> None:
+    # build/.? may be build/.., the unknown place itself, which may hold the state directory
+    assert _deletion_refused(_IN_EXECDIR.format(inner), workspace)
+    assert _deletion_refused(_IN_EXECDIR.format(inner.replace(".?", "..")), workspace)
+
+
+def test_a_find_start_point_that_may_be_dot_dot_is_placed_so_under_okdir(workspace: Path) -> None:
+    command = "find . -maxdepth 1 -name build -okdir find build/.? -delete ';'"
+    assert _deletion_refused(command, workspace)
+
+
+@pytest.mark.parametrize("start", ["build/.?", "build/.[.]", "b*/.?", "build/.."])
+def test_a_state_write_from_a_find_start_point_that_may_be_dot_dot_is_refused(
+    workspace: Path, start: str
+) -> None:
+    inner = f"sh -c 'find {start} -name policy.md -exec cp notes.md {{}} \\;'"
+    assert _write_refused(_IN_EXECDIR.format(inner), workspace)
+
+
+@pytest.mark.parametrize(
+    "inner",
+    [
+        "find build/.cache -delete",
+        "find build/.c* -delete",
+        "find build/.cach? -delete",
+        "find build/.cache/.? -delete",
+        "find build/.? -name '*.pyc' -delete",
+        "find build/.? -maxdepth 0 -delete",
+        "find build/.? -name policy.md -print",
+        # find shows the paths under build/.. with that head, which ./.satsuma/* does not match
+        "find build/.? -path './.satsuma/*' -delete",
+    ],
+)
+def test_a_find_start_point_in_an_unknown_place_that_reaches_nothing_guarded_passes(
+    workspace: Path, inner: str
+) -> None:
+    assert deletion_guard.check_bash(_IN_EXECDIR.format(inner), workspace) is None
+    written_out = _IN_EXECDIR.format(inner.replace(".?", ".."))
+    assert deletion_guard.check_bash(written_out, workspace) is None
+
+
+def test_a_find_start_point_named_like_a_folder_above_is_placed_there(workspace: Path) -> None:
+    # Two folders above the workspace, that name is the folder that holds the workspace
+    inner = f"find {workspace.parent.name} -delete"
+    assert _deletion_refused(_IN_EXECDIR.format(inner), workspace)
+    assert deletion_guard.check_bash(_IN_EXECDIR.format(inner + "x"), workspace) is None
+
+
+def test_a_find_start_point_deeper_than_the_workspace_is_placed_nowhere(workspace: Path) -> None:
+    state = workspace.resolve() / ".satsuma"
+    assert deletion_guard._nearest_above(("*",), state) == workspace.resolve()
+    # More folders deep than the workspace is, so it cannot be the workspace or a folder above
+    assert deletion_guard._nearest_above(("*",) * 40, state) is None
+
+
+@pytest.mark.posix_only
+def test_sh_starts_the_inner_find_above_its_place_through_a_dot_glob(workspace: Path) -> None:
+    command = _IN_EXECDIR.format("find build/.? -name policy.md -print")
+    done = subprocess.run(
+        ["/bin/sh", "-c", command], cwd=workspace, capture_output=True, text=True, check=False
+    )
+    if "build/.." not in done.stdout:
+        pytest.skip("this sh does not expand .? to ..")
+    assert done.stdout.split() == ["build/../.satsuma/policy.md"]
+
+
+async def test_the_runtime_refuses_a_find_from_a_dot_glob_under_execdir(workspace: Path) -> None:
+    output = await _run_bash(workspace, _IN_EXECDIR.format("find build/.? -delete"))
+    assert output.startswith(PROHIBITED_DELETION_PREFIX)
+    assert (workspace / ".satsuma" / "policy.md").exists()
+    assert (workspace / "notes.md").exists()
+
+
 # Only a wider reading of these globs matches build, so the shell may fail to move and stay
 UNSURE_MOVES = [
     "cd buil[!d]",

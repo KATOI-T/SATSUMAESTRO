@@ -746,14 +746,13 @@ def _find_reaches_state(
 def _find_roots(raw: str, base: _Place, state: Path) -> list[tuple[str, Path]]:
     """find の起点の書き方と絶対パス。場所の分からない相対なら、``state`` に届く最も近い置き方。"""
     if base is None and not _absolute(raw):
-        parts = PurePath(os.path.normpath(raw)).parts
-        if any(".." in PurePath(os.path.normpath(one)).parts for one in _glob_forms(raw)):
-            return [(raw, state.parent)]
-        for above in state.parents:
-            tail = above.parts[len(above.parts) - len(parts) :] if parts else ()
-            if len(tail) == len(parts) and all(map(_may_name, parts, tail)):
-                return [(raw, above)]
-        return []
+        # A glob is placed by each path the shell may expand it to, so work/.? is work/.. as well
+        near: list[tuple[str, Path]] = []
+        for one in _glob_forms(raw):
+            above = _nearest_above(PurePath(os.path.normpath(one)).parts, state)
+            if above is not None and (one, above) not in near:
+                near.append((one, above))
+        return near
     here = Path("/") if base is None else base
     roots: list[tuple[str, Path]] = []
     for written in _written_roots(raw, here):
@@ -761,6 +760,17 @@ def _find_roots(raw: str, base: _Place, state: Path) -> list[tuple[str, Path]]:
         if target is not None:
             roots.append((written, target if _remote(target, base) else target.resolve()))
     return roots
+
+
+def _nearest_above(parts: tuple[str, ...], state: Path) -> Path | None:
+    """場所の分からない相対の起点 ``parts`` を、``state`` に届く最も近い所に置いた絶対パス。"""
+    if ".." in parts:
+        return state.parent
+    for above in state.parents:
+        tail = above.parts[len(above.parts) - len(parts) :] if parts else ()
+        if len(tail) == len(parts) and all(map(_may_name, parts, tail)):
+            return above
+    return None
 
 
 def _state_dirs(workspace: Path) -> list[Path]:
