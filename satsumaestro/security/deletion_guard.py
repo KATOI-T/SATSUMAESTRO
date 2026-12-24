@@ -32,7 +32,7 @@ from satsumaestro.osdep.shell import (
     shell_root,
     shell_temp,
 )
-from satsumaestro.osdep.shell_glob import may_match, path_globs
+from satsumaestro.osdep.shell_glob import may_match, path_globs, written_glob
 from satsumaestro.security import command_words
 from satsumaestro.security.find_expr import FindExpression, exec_actions
 from satsumaestro.util.paths import AGENT_DIRNAME, default_config_home, in_state_dir, inside_entry
@@ -513,7 +513,7 @@ def _cd_places(args: list[str], heres: list[_Here], conditional: bool, cdpath: b
         place = _where(here)
         ends = _cd(operands, place, cdpath)
         to = ends[0] if len(ends) == 1 else None
-        sure = to is not None and len(operands) <= 1 and to.is_dir()
+        sure = to is not None and len(operands) <= 1 and to.is_dir() and _read_alike(operands)
         # 読み方ごとに行き先が違えば、そのすべてを候補にする（後のコマンドをどの行き先でも判定する）
         split = ends if len(ends) > 1 else []
         after += [to] if sure else [*split, here, to]
@@ -522,6 +522,11 @@ def _cd_places(args: list[str], heres: list[_Here], conditional: bool, cdpath: b
         if operands and _climbs_from_link(operands[0], place):
             after += [here, None]
     return _settled(heres, after, conditional)
+
+
+def _read_alike(operands: list[str]) -> bool:
+    """どのシェルも cd の行き先を同じ名前に読むか（違えば、移らないシェルもある）。"""
+    return not operands or _glob_forms(operands[0]) == [written_glob(operands[0])]
 
 
 def _climbs_from_link(raw: str, here: _Place) -> bool:
@@ -1301,20 +1306,27 @@ def _destinations(raw: str, here: _Place) -> list[_Place]:
     reads = _as_read(raw, here)
     if reads is None:
         return [None]
-    return list(dict.fromkeys(_end(text, place) for text, place in reads))
+    return list(dict.fromkeys(end for text, place in reads for end in _ends(text, place)))
 
 
-def _end(raw: str, here: _Place) -> _Place:
-    """シェルの読み方の 1 つ（書き方, 場所）が指す移り先。"""
+def _ends(raw: str, here: _Place) -> list[_Place]:
+    """シェルの読み方の 1 つ（書き方, 場所）が指す移り先の候補。"""
     if here is None and not _absolute(raw):
-        return None
+        return [None]
     base = Path("/") if here is None else here
     if any(c in raw for c in _GLOB_CHARS):
         found = _expand(raw, base)
         if len(found) > 1:
-            return None
+            # A shell that reads the glob as written may match one folder alone and move there
+            alone = _written_matches(raw, base)
+            return [None, _end(str(alone[0]), base, here)] if len(alone) == 1 else [None]
         if found:
             raw = str(found[0])
+    return [_end(raw, base, here)]
+
+
+def _end(raw: str, base: Path, here: _Place) -> _Place:
+    """``base`` から読んだ ``raw`` が指す移り先（読めなければ None）。"""
     target = _target(raw, base)
     # 別の共有へ移った先は、触れずに済むよう、決められない場所として読む
     if target is None or _remote(target, here):
@@ -1323,3 +1335,12 @@ def _end(raw: str, here: _Place) -> _Place:
         return target.resolve()
     except ValueError:
         return None
+
+
+def _written_matches(raw: str, base: Path) -> list[Path]:
+    """グロブ ``raw`` を書かれたとおりに読んで合う対象（広げた読みは足さない）。"""
+    try:
+        found = glob.glob(host_path(written_glob(os.path.expanduser(raw))), root_dir=base)
+    except ValueError:
+        return []
+    return [target for one in found if (target := _target(one, base)) is not None]

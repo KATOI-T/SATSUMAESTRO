@@ -96,6 +96,11 @@ def _closed(glob: str) -> str:
     return "".join(out) + glob[i:]
 
 
+def written_glob(pat: str) -> str:
+    """``pat`` を書かれたとおりに読む glob（読みを広げず、``.`` と ``..`` も足さない）。"""
+    return _closed(pat)
+
+
 def _dot_globs(pat: str) -> list[str] | None:
     """``pat`` と、``.`` で始まる段を、その段が合いうる ``.`` か ``..`` に替えた glob。"""
     parts = pat.split("/")

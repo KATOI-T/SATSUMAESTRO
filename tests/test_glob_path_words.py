@@ -197,6 +197,81 @@ def test_a_glob_that_may_be_dot_dot_counts_the_directory_above(
     assert reason is not None and "directory above it" in reason
 
 
+# Only a wider reading of these globs matches build, so the shell may fail to move and stay
+UNSURE_MOVES = [
+    "cd buil[!d]",
+    "cd 'buil[!d]'",
+    "cd buil[[:digit:]]",
+    "cd bu[!i]ld",
+    "cd src/../buil[!d]",
+    "cd buil[!d] || true",
+    "cd buil[^d]",
+    "pushd buil[!d]",
+    "cd .?",
+]
+
+
+@pytest.mark.parametrize("move", UNSURE_MOVES)
+def test_a_move_that_only_a_wider_reading_follows_keeps_the_place(
+    workspace: Path, move: str
+) -> None:
+    assert _deletion_refused(f"{move}; find . -delete", workspace)
+    assert _deletion_refused(f"{move}; rm -rf .satsuma", workspace)
+    assert _write_refused(f"{move}; cp notes.md .sat*/policy.md", workspace)
+
+
+@pytest.mark.parametrize("move", ["cd buil[!d]", "pushd buil[[:digit:]]"])
+def test_a_move_that_only_a_wider_reading_follows_is_judged_there_too(
+    workspace: Path, move: str
+) -> None:
+    assert _deletion_refused(f"{move}; rm -rf ../.satsuma", workspace)
+    assert _write_refused(f"{move}; cp ../notes.md ../.satsuma/policy.md", workspace)
+
+
+@pytest.mark.parametrize("word", ["build", "buil?", "b*d", "buil[d]", "bu*/"])
+def test_a_move_that_every_shell_reads_alike_leaves_the_place(workspace: Path, word: str) -> None:
+    assert deletion_guard.check_bash(f"cd {word}; find . -delete", workspace) is None
+    write = f"cd {word}; cp ../notes.md .sat*/policy.md"
+    assert state_write_guard.check_bash(write, workspace) is None
+
+
+def test_a_move_to_a_name_with_an_open_bracket_leaves_the_place(workspace: Path) -> None:
+    # No shell reads a [ that does not close as a glob
+    (workspace / "x[").mkdir()
+    assert deletion_guard.check_bash("cd x[; find . -delete", workspace) is None
+
+
+def test_a_move_to_the_one_match_of_the_glob_as_written_is_judged_there(tmp_path: Path) -> None:
+    # A shell that never matches . and .. moves into the one folder that .* matches
+    ws = tmp_path / "work"
+    (ws / ".satsuma").mkdir(parents=True)
+    (ws / ".satsuma" / "policy.md").write_text("rules\n", encoding="utf-8")
+    (ws / "notes.md").write_text("notes\n", encoding="utf-8")
+    assert _deletion_refused("cd .*; rm -rf policy.md", ws)
+    assert _write_refused("cd .*; cp ../notes.md policy.md", ws)
+
+
+def test_a_move_with_one_match_as_written_may_still_end_at_another(workspace: Path) -> None:
+    # dash reads [^b] as ^ or b and moves to build, while sh reads it as not b and may pick src
+    assert _deletion_refused("cd [^b]*; rm -rf ../x", workspace)
+    assert deletion_guard.check_bash("cd build; rm -rf ../x", workspace) is None
+
+
+@pytest.mark.posix_only
+@pytest.mark.parametrize("shell", _shells())
+def test_the_shell_stays_where_only_a_wider_reading_matches(workspace: Path, shell: str) -> None:
+    # The first six: sh, bash and dash read these alike, and none of them matches build
+    for move in UNSURE_MOVES[:6]:
+        out = subprocess.run(
+            [shell, "-c", f"{move} 2>/dev/null; pwd -P"],
+            cwd=workspace,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        assert Path(out.strip()) == workspace.resolve(), move
+
+
 @pytest.mark.parametrize(
     "command",
     [
@@ -254,6 +329,15 @@ async def test_the_runtime_refuses_a_deletion_through_a_class_glob(workspace: Pa
     output = await _run_bash(workspace, "rm -rf .satsum[[:alpha:]]")
     assert output.startswith(PROHIBITED_DELETION_PREFIX)
     assert (workspace / ".satsuma" / "policy.md").exists()
+
+
+async def test_the_runtime_refuses_a_deletion_after_a_move_the_shell_may_not_make(
+    workspace: Path,
+) -> None:
+    output = await _run_bash(workspace, "cd buil[!d]; find . -delete")
+    assert output.startswith(PROHIBITED_DELETION_PREFIX)
+    assert (workspace / ".satsuma" / "policy.md").exists()
+    assert (workspace / "notes.md").exists()
 
 
 async def test_the_runtime_refuses_a_write_through_a_class_glob(workspace: Path) -> None:
