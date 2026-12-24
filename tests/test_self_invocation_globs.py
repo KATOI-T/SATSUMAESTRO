@@ -205,6 +205,10 @@ def test_a_bracket_that_cannot_name_it_runs(command: str) -> None:
         "python -m pytes[t].$X",
         "python -m x[.]$X",
         "python -m p*.$X",
+        "python -m x[a.$X",
+        "python -m pytest.[a$X",
+        "python -m pytest.sub[1].$X",
+        "python -m pytest.${ARR[0]}",
         "uv run python -m pytest.$X",
     ],
 )
@@ -235,6 +239,51 @@ def test_a_variable_that_may_change_the_package_is_refused(command: str) -> None
     reason = check_bash(command)
     assert reason is not None and reason.startswith(PROHIBITED_SELF_INVOCATION_PREFIX)
     assert "cannot tell which command" in reason
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "python -m [s.$X",
+        "python -m [s.$X.cli",
+        "python -m s[a.$X",
+        "python -m [x.$X",
+        "python -m [s].$X",
+        "python -m [s']'.$X",
+        "python -m [x.]$X",
+        "python -m [x.']'$X",
+        "python -m [!x].$X",
+        "python3 -m [[:alpha:]].$X",
+        "python -m satsum[a.$X",
+        "python -m [s.sub[1].$X",
+        "uv run python -m [s.$X",
+    ],
+)
+def test_a_variable_that_may_close_a_bracket_before_the_dot_is_refused(command: str) -> None:
+    reason = check_bash(command)
+    assert reason is not None and reason.startswith(PROHIBITED_SELF_INVOCATION_PREFIX)
+    assert "cannot tell which command" in reason
+
+
+@pytest.mark.posix_only
+@pytest.mark.parametrize(
+    ("value", "word"),
+    [
+        ("]atsumaestro", "[s.$X"),
+        ("]atsumaestro", "[s']'.$X"),
+        ("s]atsumaestro", "[x.$X"),
+        ("s]atsumaestro", "[x.']'$X"),
+    ],
+)
+def test_the_shell_closes_the_bracket_with_the_variable(
+    tmp_path: Path, value: str, word: str
+) -> None:
+    sh = shutil.which("sh")
+    assert sh is not None
+    (tmp_path / "satsumaestro").mkdir()
+    script = f"X='{value}'; printf '%s' {word}"
+    out = subprocess.run([sh, "-c", script], cwd=tmp_path, capture_output=True, text=True)
+    assert out.stdout == "satsumaestro"
 
 
 @pytest.mark.parametrize(

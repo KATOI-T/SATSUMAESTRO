@@ -629,8 +629,9 @@ def _module_is_self(module: str) -> bool:
     if head != folded:
         if "." not in head:
             return True
-        # After a dot a variable may only add to the name, so it is read as a * there
-        folded = head + "*"
+        # After a dot a variable may only add to the name, so it is read as a * there.
+        # It may close a [ before it too, as a ] that follows may have been quoted: * from that [
+        folded = head.partition("[")[0] + "*"
     if not _expands(folded):
         return folded.split(".")[0] in _SELF_COMMANDS
     # Python runs the package before the first dot, and a glob may give that dot at any item
