@@ -35,16 +35,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   refused, as sh and dash expand `build/.?` to `build/..`. A path glob also stands for the name as
   written when a file or folder of that name is there, since the guards cannot see whether the word
   was quoted, so `rm -rf '../w[1]'` in a working directory `w[1]` is refused when a folder `w1` is
-  beside it. A path glob that a guard reads and that stands for more than 64 paths is refused as
-  input the guards cannot read, and so is a command whose glob command names may name more than 64
-  of these commands in all, as in 65 of `r[m] x` in a row.
+  beside it. For a write the name as written counts before anything has that name, so
+  `cp notes.md '../w[1]/.satsuma/new.md'` is refused there as well. A path glob that a guard reads
+  and that stands for more than 64 paths is refused as input the guards cannot read, and so is a
+  command whose glob command names may name more than 64 of these commands in all, as in 65 of
+  `r[m] x` in a row.
 - The self-start guard reads what a runner such as `uv run`, `uvx`, `pipx run` or `poetry run`
   starts as a command of its own, so `uv run env satsumaestro repl`,
   `uv run sh -c "satsumaestro repl"` and `uv run uv run satsumaestro repl` are refused as
   `uv run satsumaestro repl` was. A name that may be a python, a runner and `hash` at once, such as
   the `??` of `?? run satsumaestro repl`, is checked as each of them. A glob after `python -m` is
   refused when it may expand to one of the names of SATSUMAESTRO or to one of them and a dot, so
-  `python -m sats*cli repl` is refused and `python -m [p]ytest` is not.
+  `python -m sats*cli repl` is refused and `python -m [p]ytest` is not. A variable in that word may
+  close a bracket before it, so `python -m [s.$X` is refused, while `python -m pytest.$X` runs.
 - The deletion and state-directory guards read the patterns of `find -name`, `-iname`, `-path` and
   `-ipath` the way `find` may: a POSIX class, `[^x]`, an equivalence class and a backslash escape
   such as `\a` now match as in `find`, so `find . -name '.satsum[[:alpha:]]' -exec rm -rf {} +`
