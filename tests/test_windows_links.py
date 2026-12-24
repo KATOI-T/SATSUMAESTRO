@@ -438,6 +438,12 @@ def test_find_does_not_compare_path_tests_with_a_root_read_through_a_link(ws: Pa
     assert _prohibited(check_bash(linked, ws))
 
 
+def test_a_linked_root_is_judged_after_the_same_place_written_out(ws: Path) -> None:
+    """同じ場所を書いたままの起点を調べた後でも、リンクを通る起点は別に調べる。"""
+    both = "find . /proc/self/cwd -path ./.satsuma -prune -o -name '*.pyc' -exec rm {} +"
+    assert _prohibited(check_bash(both, ws))
+
+
 @pytest.mark.parametrize(
     "command",
     [

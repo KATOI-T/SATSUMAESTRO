@@ -728,6 +728,7 @@ def _find_reaches_state(
     if not expression.acts:
         return None
     states = _state_dirs(workspace)
+    walked: set[tuple[Path, Path, bool, str]] = set()
     for raw in parts.roots or ["."]:
         # 行き先の読めない起点は、場所の分からない . と同じに読む。リンクを通る起点は、
         # find が出すパスの頭が読み替えた形と違うので、パスの型は照らさない
@@ -737,6 +738,11 @@ def _find_reaches_state(
             for state in states:
                 for written, root in _find_roots(seen, place, state):
                     if state != root and state.is_relative_to(root):
+                        # Start points that the expression cannot tell apart get one walk
+                        walk = (root, state, exact, expression.start_seen(written))
+                        if walk in walked:
+                            continue
+                        walked.add(walk)
                         hit = expression.first_changed(written, root, state, exact=exact)
                         if hit is not None:
                             return hit

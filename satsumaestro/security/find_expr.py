@@ -148,6 +148,9 @@ class FindExpression:
         self._min = _depth_option(self._tokens, "-mindepth") or 0
         # -delete と -depth は深い方から見るので -prune が効かない
         self._prunes = not depth and not any(t in ("-delete", "-depth", "-d") for t in tokens)
+        self._path_tested = any(t in _PATH_TESTS for t in tokens)
+        # What exec_changes said of each action, by the id of the words its node keeps
+        self._changing: dict[int, bool] = {}
         self._exact = True
         self._tree: _Node | None
         if not self._tokens:
@@ -163,6 +166,12 @@ class FindExpression:
     def acts(self) -> bool:
         """ファイルを変える動作を含むか（読めない式は含むとみなす）。"""
         return self._tree is None or self._has_action(self._tree)
+
+    def start_seen(self, written: str) -> str:
+        """起点の書き方 ``written`` のうち式が見る部分（同じなら first_changed の答えも同じ）。"""
+        if self._path_tested:
+            return written
+        return os.path.basename(written.rstrip("/")) or written
 
     def first_changed(
         self, written: str, root: Path, start: Path, *, exact: bool = True
@@ -242,7 +251,12 @@ class FindExpression:
     def _changes(self, name: str, args: list[str]) -> bool:
         if name == "-delete":
             return self._deleting
-        return name in _EXEC and bool(args) and self._exec_changes(args)
+        if name not in _EXEC or not args:
+            return False
+        # The walk asks at every entry, and the answer for an action does not change
+        if id(args) not in self._changing:
+            self._changing[id(args)] = self._exec_changes(args)
+        return self._changing[id(args)]
 
     def _visit(self, entry: FindEntry, *, below: bool = False) -> _Visit:
         """``below`` なら、``entry`` の中のどれかに当たり得るか（パスの条件だけで決める）。"""
