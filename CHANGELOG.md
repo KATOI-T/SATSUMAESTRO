@@ -23,9 +23,21 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   are with the name written out, and so is the program of a `find -exec`, `-execdir`, `-ok` or
   `-okdir` action, as in `find .. -maxdepth 0 -exec r[m] -rf {} +`. A `rm -rf .*` in a folder
   below the working directory is refused, as sh and dash match `.*` to `..`, while `rm -rf .??*`
-  still runs. A path glob that a guard reads and that stands for more than 64 paths is refused as
-  input the guards cannot read, and so is a command whose glob command names may name more than
-  64 of these commands in all, as in 65 of `r[m] x` in a row.
+  still runs. A range is read as what some locale may put in it, as `/bin/sh` of macOS expands
+  `.sat[A-Z]uma` to `.satsuma` under `en_US.UTF-8`: `rm -rf .sat[A-Z]uma`,
+  `cp notes.md .sat[A-Z]uma/policy.md` and `R[A-_] -rf ..` are refused, and so is a narrow range of
+  letters such as `rm -rf ../pr[a-c]j` in a working directory `proj`, while `rm -rf build[0-9]` and
+  `rm -rf buil[a-z]` still run. After a `cd` to a glob that not every shell reads alike, the
+  commands that follow are judged in the folder before it as well, as some shell fails the `cd` and
+  stays, so `cd buil[^d]; find . -delete` is refused with a folder `build`. A `find` start point
+  that is read in a place the command does not name, as under `-execdir`, is placed by each path
+  its glob may expand to, so `find . -maxdepth 1 -name build -execdir find build/.? -delete ';'` is
+  refused, as sh and dash expand `build/.?` to `build/..`. A path glob also stands for the name as
+  written when a file or folder of that name is there, since the guards cannot see whether the word
+  was quoted, so `rm -rf '../w[1]'` in a working directory `w[1]` is refused when a folder `w1` is
+  beside it. A path glob that a guard reads and that stands for more than 64 paths is refused as
+  input the guards cannot read, and so is a command whose glob command names may name more than 64
+  of these commands in all, as in 65 of `r[m] x` in a row.
 - The self-start guard reads what a runner such as `uv run`, `uvx`, `pipx run` or `poetry run`
   starts as a command of its own, so `uv run env satsumaestro repl`,
   `uv run sh -c "satsumaestro repl"` and `uv run uv run satsumaestro repl` are refused as
@@ -44,7 +56,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `[A-z]` none, and macOS orders letters as a dictionary does. A Turkish locale folds `I` to a
   dotless `i` under `-iname` and `-ipath`. So `find . -name '[A-Z]*' -delete`,
   `find . -type f ! -name '[A-z]*' -delete` and
-  `find . -name policy.md ! -iname 'polIcy.md' -delete` are refused.
+  `find . -name policy.md ! -iname 'polIcy.md' -delete` are refused. Under `-iname` and `-ipath`
+  the dotted and the dotless Turkish i, the Kelvin sign and the long s may fold to `i`, `k` and
+  `s`, so `find . -iname 'polİcy.md' -delete` is refused, as the `find` of macOS matches it to
+  `policy.md` under `en_US.UTF-8`.
 - The state-directory guard, the settings-file check and the plan folder hint look at the path
   of `write_file`, `edit_file`, `append_file` and `notebook_edit` as written, as the deletion guard
   already did for `delete_path`, since these tools do not expand globs. They read the path as a
