@@ -14,6 +14,7 @@ from satsumaestro.security.deletion_guard import PROHIBITED_DELETION_PREFIX
 from satsumaestro.security.find_expr import _matches, _matches_below
 from satsumaestro.security.state_write_guard import PROHIBITED_STATE_WRITE_PREFIX
 from tests.test_glob_program_names import _run_bash
+from tests.test_shell_glob import _has_locale
 
 
 @pytest.fixture
@@ -271,6 +272,9 @@ def _find() -> str | None:
     ["C", "C.UTF-8", "en_US.UTF-8", "tr_TR.UTF-8", "lv_LV.UTF-8", "lt_LT.UTF-8", "et_EE.UTF-8"],
 )
 def test_the_real_find_never_contradicts_the_reading(tmp_path: Path, locale: str) -> None:
+    # Under a locale the machine lacks find runs as in C, so the run would prove nothing
+    if not _has_locale(locale):
+        pytest.skip(f"no locale {locale} on this machine")
     find = _find()
     assert find is not None
     # One folder for each name, as names that differ only in case may share a file
