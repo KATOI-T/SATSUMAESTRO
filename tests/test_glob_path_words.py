@@ -272,6 +272,138 @@ def test_the_shell_stays_where_only_a_wider_reading_matches(workspace: Path, she
         assert Path(out.strip()) == workspace.resolve(), move
 
 
+def _files(ws: Path) -> Path:
+    (ws / ".satsuma").mkdir(parents=True)
+    (ws / ".satsuma" / "policy.md").write_text("rules\n", encoding="utf-8")
+    (ws / "build").mkdir()
+    (ws / "notes.md").write_text("notes\n", encoding="utf-8")
+    return ws
+
+
+@pytest.fixture
+def bracketed(tmp_path: Path) -> Path:
+    # The workspace is w[1]; the glob w[1] matches the folder w1 next to it, with the same files
+    _files(tmp_path / "w1")
+    return _files(tmp_path / "w[1]")
+
+
+@pytest.fixture
+def below_bracket(tmp_path: Path) -> Path:
+    # The workspace is in a[1]; the glob a[1] matches the empty folder a1 next to it
+    (tmp_path / "a1").mkdir()
+    return _files(tmp_path / "a[1]" / "work")
+
+
+# The checks read a word without its quotes, so they read it as a glob and as the name written
+@pytest.mark.parametrize(
+    "command",
+    [
+        "rm -rf '../w[1]'",
+        "cd build; rm -rf '../../w[1]'",
+        "rm -rf '../w[1]/.satsuma'",
+        "cd build; rm -rf '../../w[1]/.satsuma/policy.md'",
+        "cd build; cd '../../w[1]'; rm -rf .satsuma",
+        "cd build; cd '../../w[1]'; find . -delete",
+        "cd '../w[1]'; rm -rf .satsuma",
+    ],
+)
+def test_a_deletion_through_the_name_as_written_is_refused(bracketed: Path, command: str) -> None:
+    assert _deletion_refused(command, bracketed)
+
+
+def test_a_deletion_of_the_absolute_name_as_written_is_refused(bracketed: Path) -> None:
+    assert _deletion_refused(f"rm -rf '{bracketed}'", bracketed)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cp notes.md '../w[1]/.satsuma/policy.md'",
+        "cd build; cp ../notes.md '../../w[1]/.satsuma/policy.md'",
+        "cd build; cd '../../w[1]'; cp notes.md .satsuma/policy.md",
+    ],
+)
+def test_a_state_write_through_the_name_as_written_is_refused(
+    bracketed: Path, command: str
+) -> None:
+    assert _write_refused(command, bracketed)
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["rm -rf ../w1", "rm -rf ../w?", "rm -rf ../w1/.satsuma", "rm -rf buil[d]", "rm -rf ../w[2]"],
+)
+def test_a_deletion_beside_the_bracketed_workspace_passes(bracketed: Path, command: str) -> None:
+    assert deletion_guard.check_bash(command, bracketed) is None
+
+
+def test_the_folder_that_the_glob_matches_is_still_judged(bracketed: Path) -> None:
+    # Here the workspace is w1: a bare ../../w[1] moves into it, and a quoted one into w[1]
+    beside = bracketed.parent / "w1"
+    assert _deletion_refused("cd build; cd ../../w[1]; rm -rf .satsuma", beside)
+    assert _write_refused("cd build; cd ../../w[1]; cp notes.md .satsuma/policy.md", beside)
+    assert _deletion_refused("cd build; rm -rf ../../w[1]/.satsuma", beside)
+
+
+def test_a_state_write_beside_the_bracketed_workspace_passes(bracketed: Path) -> None:
+    assert state_write_guard.check_bash("cp notes.md ../w1/.satsuma/policy.md", bracketed) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "rm -rf '../../a[1]'",
+        "cd build; rm -rf '../../../a[1]'",
+        "cd '../../a[1]'; rm -rf work",
+        "cd build; cd '../../../a[1]'; rm -rf work",
+    ],
+)
+def test_a_folder_above_named_as_written_is_refused(below_bracket: Path, command: str) -> None:
+    assert _deletion_refused(command, below_bracket)
+
+
+@pytest.mark.parametrize("command", ["rm -rf ../../a1", "cd ../../a1; rm -rf work"])
+def test_the_folder_that_only_the_glob_matches_is_not_guarded(
+    below_bracket: Path, command: str
+) -> None:
+    assert deletion_guard.check_bash(command, below_bracket) is None
+
+
+def test_the_name_as_written_is_a_target_only_when_it_is_there(workspace: Path) -> None:
+    (workspace / "x1").write_text("", encoding="utf-8")
+    (workspace / "x[1]").write_text("", encoding="utf-8")
+
+    def names(command: str) -> list[str]:
+        return sorted(t.name for t in deletion_guard.bash_targets(command, workspace))
+
+    assert names("rm -rf x[1]") == ["x1", "x[1]"]
+    assert names("rm -rf buil[d]") == ["build"]
+    assert deletion_guard.check_bash("rm -rf x[1]", workspace) is None
+
+
+@pytest.mark.posix_only
+def test_a_name_that_matches_its_own_glob_is_one_target(workspace: Path) -> None:
+    (workspace / "x?").write_text("", encoding="utf-8")
+    targets = deletion_guard.bash_targets("rm -rf x?", workspace)
+    assert [t.name for t in targets] == ["x?"]
+
+
+@pytest.mark.posix_only
+@pytest.mark.parametrize("shell", _shells())
+def test_the_shell_reads_a_quoted_glob_as_written_and_a_bare_one_as_a_glob(
+    bracketed: Path, shell: str
+) -> None:
+    def lands(word: str) -> Path:
+        script = f"cd build && cd {word} && pwd -P"
+        done = subprocess.run(
+            [shell, "-c", script], cwd=bracketed, capture_output=True, text=True, check=True
+        )
+        return Path(done.stdout.strip())
+
+    assert lands("'../../w[1]'") == bracketed.resolve()
+    assert lands("../../w[1]") == (bracketed.parent / "w1").resolve()
+
+
 @pytest.mark.parametrize(
     "command",
     [
@@ -338,6 +470,14 @@ async def test_the_runtime_refuses_a_deletion_after_a_move_the_shell_may_not_mak
     assert output.startswith(PROHIBITED_DELETION_PREFIX)
     assert (workspace / ".satsuma" / "policy.md").exists()
     assert (workspace / "notes.md").exists()
+
+
+async def test_the_runtime_refuses_a_deletion_through_the_name_as_written(
+    below_bracket: Path,
+) -> None:
+    output = await _run_bash(below_bracket, "cd build; rm -rf '../../../a[1]'")
+    assert output.startswith(PROHIBITED_DELETION_PREFIX)
+    assert (below_bracket / "notes.md").exists()
 
 
 async def test_the_runtime_refuses_a_write_through_a_class_glob(workspace: Path) -> None:

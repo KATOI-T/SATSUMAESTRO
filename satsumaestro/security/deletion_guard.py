@@ -923,12 +923,29 @@ def _target(path: str, base: Path) -> Path | None:
 
 
 def _expand(raw: str, base: Path) -> list[Path]:
-    if any(c in raw for c in _GLOB_CHARS) and not foreign_share(host_path(raw), base):
-        matches = _shell_matches(os.path.expanduser(raw), base)
-        if matches:
-            return [t for m in matches if (t := _target(m, base)) is not None]
+    """シェルが ``raw`` を読んで指しうる対象（グロブなら合う名前と、あれば書いたままの名前）。"""
+    matches = _glob_targets(raw, base)
+    if matches:
+        return matches + _as_written(raw, base, matches)
     target = _target(host_path(raw), base)
     return [] if target is None else [target]
+
+
+def _glob_targets(raw: str, base: Path) -> list[Path]:
+    """グロブ ``raw`` をシェルが展開しうる対象（グロブでないか、別の共有なら空）。"""
+    if not any(c in raw for c in _GLOB_CHARS) or foreign_share(host_path(raw), base):
+        return []
+    matches = _shell_matches(os.path.expanduser(raw), base)
+    return [t for m in matches if (t := _target(m, base)) is not None]
+
+
+def _as_written(raw: str, base: Path, matches: list[Path]) -> list[Path]:
+    """グロブ ``raw`` を引用していれば指す、書いたままの名前（あって ``matches`` に無いとき）。"""
+    # The checks do not see quotes, and a quoted glob names the path as written
+    target = _target(host_path(raw), base)
+    if target is None or target in matches or not os.path.lexists(target):
+        return []
+    return [target]
 
 
 def _unwrap(
@@ -1314,15 +1331,17 @@ def _ends(raw: str, here: _Place) -> list[_Place]:
     if here is None and not _absolute(raw):
         return [None]
     base = Path("/") if here is None else here
-    if any(c in raw for c in _GLOB_CHARS):
-        found = _expand(raw, base)
-        if len(found) > 1:
-            # A shell that reads the glob as written may match one folder alone and move there
-            alone = _written_matches(raw, base)
-            return [None, _end(str(alone[0]), base, here)] if len(alone) == 1 else [None]
-        if found:
-            raw = str(found[0])
-    return [_end(raw, base, here)]
+    found = _glob_targets(raw, base)
+    if not found:
+        return [_end(raw, base, here)]
+    ends: list[_Place] = [_end(str(found[0]), base, here)]
+    if len(found) > 1:
+        # A shell that reads the glob as written may match one folder alone and move there
+        alone = _written_matches(raw, base)
+        ends = [None, _end(str(alone[0]), base, here)] if len(alone) == 1 else [None]
+    if _as_written(raw, base, found):
+        ends.append(_end(raw, base, here))
+    return ends
 
 
 def _end(raw: str, base: Path, here: _Place) -> _Place:
