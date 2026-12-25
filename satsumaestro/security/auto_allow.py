@@ -14,7 +14,7 @@ from typing import Literal
 
 from satsumaestro.config.models import PermissionConfig
 from satsumaestro.osdep.paths import foreign_share
-from satsumaestro.osdep.shell import host_path
+from satsumaestro.osdep.shell import child_homes, host_path
 from satsumaestro.osdep.shell_glob import path_globs
 from satsumaestro.security.deletion_guard import _as_read
 from satsumaestro.security.jail import WorkspaceJail
@@ -424,9 +424,9 @@ _RULES: dict[str, CommandRule] = {
     "hostname": CommandRule(
         forbidden_prefixes=("--file",), forbidden_short=frozenset({"F"}), max_positionals=0
     ),
-    # -f reads the program from a file and -L names the folders modules are read from
+    # -f and --run-tests read programs from a file, and -L names the folders modules are read from
     "jq": CommandRule(
-        indirect_prefixes=("--from-file", "--library-path"),
+        indirect_prefixes=("--from-file", "--library-path", "--run-tests"),
         indirect_short=frozenset({"f", "L"}),
         extra=_jq_rule,
     ),
@@ -987,6 +987,33 @@ def _jq_reads_elsewhere(head: str, args: list[str], cwd: Path) -> str | None:
     return None
 
 
+def _in_workspace(path: Path, jail: WorkspaceJail) -> bool:
+    """``path`` がリンクを辿った先で作業場所の中か（辿れないパスは中とみなす）。"""
+    try:
+        jail.resolve(path, allow_hidden=True)
+    except (UnusablePathError, OSError, RuntimeError):
+        return True
+    except PathEscapeError:
+        return False
+    return True
+
+
+def _jq_home_file(head: str, cwd: Path, jail: WorkspaceJail, env: Mapping[str, str]) -> str | None:
+    """jq が起動のたびに読むホームの ``.jq`` のファイルが作業場所の中にあれば、断る理由を返す。"""
+    if head != "jq":
+        return None
+    for home in child_homes(env):
+        # jq reads a relative HOME from where it runs, and an empty one there or at the root
+        folders = [_word_path(home, cwd)] + ([_word_path("/", cwd)] if home == "" else [])
+        for folder in folders:
+            start = folder / ".jq"
+            if not os.path.lexists(start) or os.path.isdir(start):
+                continue
+            if _in_workspace(folder, jail) or _in_workspace(start, jail):
+                return "jq reads the file .jq of a home folder in the workspace"
+    return None
+
+
 _CONTROL = re.compile(r"[\x00-\x08\x0a-\x1f\x7f]")
 
 
@@ -1030,6 +1057,7 @@ def evaluate_auto_allow(
         if why is None:
             why = _counted_glob(rule, args) or _option_glob(args, cwd)
             why = why or _option_brace(head, rule, args) or _jq_reads_elsewhere(head, args, cwd)
+            why = why or _jq_home_file(head, cwd, jail, env)
         if why is not None:
             # A rule refuses the command after its paths are checked, so a secret one is still named
             unresolved = unresolved or f"{head}: {why}"
