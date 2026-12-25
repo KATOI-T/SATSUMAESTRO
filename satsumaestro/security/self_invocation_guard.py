@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import fnmatch
 import re
 import shlex
 from collections.abc import Mapping
@@ -10,6 +9,7 @@ from pathlib import Path
 from typing import Literal, NamedTuple
 
 from satsumaestro.osdep.process import process_alive
+from satsumaestro.osdep.shell_glob import may_begin, may_match
 from satsumaestro.security import command_words
 from satsumaestro.security.deletion_guard import _located_commands, command_name, reads_input
 from satsumaestro.security.sandbox import AGENT_PID_VAR
@@ -39,6 +39,7 @@ _RUNNER_VALUE_OPTIONS = frozenset(
 _PYTHON_NAMES = frozenset(
     {"python", "python3", "python3.12", "python3.13", "python3.14", "python3.15", "py"}
 )
+_HASH = frozenset({"hash"})
 # The name where it is not read: not after $, ${, ${! or ${#, though after the letters of an
 # option (env -uNAME), and in ${!NAME@} or ${!NAME*}, which give the name and not its value
 _MARKER_NAME = re.compile(
@@ -297,19 +298,31 @@ def _carried(
     name: str, args: list[str], inputs: list[str], stdin: tuple[str, ...]
 ) -> list[_Handed]:
     """環境を継がない先で動かす文と、その文が標準入力に受ける文の組（``inputs`` は自分の入力）。"""
+    fed = (*inputs, *stdin)
+    found = _run_by_runner(name, args, fed)
     carriers = _carriers(name)
     if not carriers:
         # A shell with no script of its own runs the input that the carrier above it was given
-        return [(text, ()) for text in stdin] if stdin and reads_input(name, args) else []
-    fed = (*inputs, *stdin)
-    found = [handed for carrier in carriers for handed in _carried_by(carrier, args, fed)]
+        if stdin and reads_input(name, args):
+            found += [(text, ()) for text in stdin]
+        return list(dict.fromkeys(found))
+    found += [handed for carrier in carriers for handed in _carried_by(carrier, args, fed)]
     return list(dict.fromkeys(found))
+
+
+def _run_by_runner(name: str, args: list[str], fed: tuple[str, ...]) -> list[_Handed]:
+    """ランナー（``uv run`` など）が動かすコマンドを、文として読める形にした組。"""
+    if not _may_be(command_name(name), _RUNNERS):
+        return []
+    words = _runner_words(args)
+    # The runner starts the program itself, so its words are read as they are, with no shell
+    return [(shlex.join(words), fed)] if words else []
 
 
 def _carriers(name: str) -> list[_Carrier]:
     """名前 ``name`` で動き得る運び手（グロブで書いた名前は、当たる運び手のすべて）。"""
     if _expands(name):
-        return [carrier for known, carrier in _CARRIERS.items() if fnmatch.fnmatchcase(known, name)]
+        return [carrier for known, carrier in _CARRIERS.items() if may_match(known, name)]
     return [_CARRIERS[name]] if name in _CARRIERS else []
 
 
@@ -576,17 +589,14 @@ def _self_invocation(name: str, args: list[str]) -> tuple[str, bool] | None:
     """単純コマンドが自身の起動かもしれないなら、画面に出す表記と、名前をシェルが展開するか。"""
     if _is_self(name):
         return _describe(name, args), _expands(command_name(name))
+    # A glob may name a python, a runner and hash at once, so every reading of the name is checked
     if _may_be(command_name(name), _PYTHON_NAMES):
         for i, tok in enumerate(args):
             if tok == "-m" and i + 1 < len(args) and _module_is_self(args[i + 1]):
                 return f"python -m {args[i + 1]}", _expands(args[i + 1])
             if not tok.startswith("-"):
                 break
-        return None
-    if _may_be(command_name(name), _RUNNERS):
-        inner = _runner_target(args)
-        return None if inner is None else _self_invocation(*inner)
-    if command_name(name) == "hash":
+    if _may_be(command_name(name), _HASH):
         path = _hashed_path(args)
         if path is not None and _is_self(path):
             return _describe(path, []), _expands(command_name(path))
@@ -603,7 +613,7 @@ def _may_be(name: str, names: frozenset[str]) -> bool:
     if "$" in name:
         return True
     if _expands(name):
-        return any(fnmatch.fnmatchcase(known, name) for known in names)
+        return any(may_match(known, name) for known in names)
     return name in names
 
 
@@ -613,7 +623,19 @@ def _expands(word: str) -> bool:
 
 
 def _module_is_self(module: str) -> bool:
-    return _may_be(module.split(".")[0].casefold(), _SELF_COMMANDS)
+    """``python -m`` の語が、自身のパッケージを動かし得るか。"""
+    folded = module.casefold()
+    head = folded.partition("$")[0]
+    if head != folded:
+        if "." not in head:
+            return True
+        # After a dot a variable may only add to the name, so it is read as a * there.
+        # It may close a [ before it too, as a ] that follows may have been quoted: * from that [
+        folded = head.partition("[")[0] + "*"
+    if not _expands(folded):
+        return folded.split(".")[0] in _SELF_COMMANDS
+    # Python runs the package before the first dot, and a glob may give that dot at any item
+    return any(may_match(name, folded) or may_begin(name + ".", folded) for name in _SELF_COMMANDS)
 
 
 def _hashed_path(args: list[str]) -> str | None:
@@ -628,31 +650,19 @@ def _hashed_path(args: list[str]) -> str | None:
     return None
 
 
-def _runner_target(args: list[str]) -> tuple[str, list[str]] | None:
-    """``uv run [オプション] <コマンド> …`` の ``<コマンド>`` 以降を返す。"""
+def _runner_words(args: list[str]) -> list[str]:
+    """``uv run [オプション] <コマンド> …`` の ``<コマンド>`` 以降の語（無ければ空）。"""
     i = 0
     while i < len(args):
         tok = args[i]
         if tok in _RUNNER_VALUE_OPTIONS:
             i += 2
             continue
-        if tok.startswith("-"):
+        if tok.startswith("-") or tok in ("run", "tool", "exec", "shell"):
             i += 1
             continue
-        if tok in ("run", "tool", "exec", "shell"):
-            i += 1
-            continue
-        rest = args[i + 1 :]
-        if _is_self(tok):
-            return tok, rest
-        if _may_be(command_name(tok), _PYTHON_NAMES):
-            for j, inner in enumerate(rest):
-                if inner == "-m" and j + 1 < len(rest) and _module_is_self(rest[j + 1]):
-                    return tok, rest
-                if not inner.startswith("-"):
-                    break
-        return None
-    return None
+        return args[i:]
+    return []
 
 
 def _describe(name: str, args: list[str]) -> str:
