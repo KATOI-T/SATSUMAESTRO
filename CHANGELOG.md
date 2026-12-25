@@ -69,6 +69,37 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   glob, so `write_file` to `.satsum*/policy.md` was refused, and to `.en?` asked as a settings
   file, when `.satsuma/policy.md` and `.env` were there, although the tool writes to a folder
   named `.satsum*` and a file named `.en?`.
+- A read-only bash command no longer runs without asking when the shell may expand one of its
+  words to words the check did not read. The check compares an option as it is written, so with a
+  file named `-delete` in the folder the command runs in, `find . -name notes.txt -[d]elete`
+  deleted `notes.txt`, with one named `-exec`, `find . -maxdepth 0 -e* touch made.txt \;` ran
+  `touch`, and with one named `-o`, `sort *` wrote over a file. A word that begins with `-`, `*`,
+  `?` or `[` and holds a glob now asks when that folder holds a name that begins with a dash, so
+  there `ls *.md` and `find . -name '*.md'` ask as well. `uniq`, `xxd` and `hostname`, whose
+  arguments the check counts, ask for any glob, as `uniq *` in a folder of two files wrote over
+  the second. An option the shell may expand by braces asks, as
+  `sort --{output=out.txt,stable} a.txt` wrote `out.txt`, apart from commands whose words the
+  check does not read, such as `echo`. A path with braces asked before, and now does also when a
+  brace stands inside the braces, as `cat {.env,b{c}}` printed `.env`. The check does not see
+  quotes, so `jq '{a: 1}, {b: 2}' data.json` and `grep -E 'a{2}, b{3}' a.txt` ask as well, while
+  `jq '{a: 1}' data.json`, `grep -E 'a{2}' a.txt` and `git log HEAD@{1}..HEAD@{0}` still run
+  without asking. A command refused only for such a word is still reported as naming a secret
+  file when it names one beside the word or by the word as written, so
+  `permission.secret_access: deny` denies `cat keys/{server,x}.key`, which asked as an ordinary
+  command before. A name that only the braces make, such as the `.env` of `cat {.env,x}`, is not
+  read as a secret, and the command asks as an ordinary one, as before.
+- `jq` no longer runs without asking when it reads its program from somewhere other than the
+  command. The check looked for `env` only in the words as written, so `jq -n -f prog.jq`,
+  `jq -n -L . 'include "mod"; x'`, `jq --run-tests t.txt` and, beside a file named `env`,
+  `jq -n e*` printed the environment variables the command was given. `-f`, `--from-file`, `-L`,
+  `--library-path` and `--run-tests` now ask, and so do a program that begins with an `include`
+  or `import` directive and a glob that may expand to a name with `env`, `$ENV` or such a
+  directive in it. `jq` also reads the file `.jq` of the home folder before its program, where a
+  definition hides the builtin of the same name: with a `HOME` that is the working directory and
+  `def keys: env;` in its `.jq`, `jq -c keys data.json` printed the variables as well. Every `jq`
+  now asks, also `jq . data.json`, when the `HOME` its shell is given holds a file `.jq` and that
+  folder, or the file its links lead to, is inside the working directory. A home folder outside
+  it, and a folder named `.jq`, change nothing.
 
 ## [0.5.7] - 2026-12-21
 
