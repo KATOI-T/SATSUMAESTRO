@@ -138,6 +138,14 @@ def test_a_secret_in_the_git_bash_form_is_reported(ws: Path, command: str, secre
     assert v.kind == "secret" and v.paths == (secret,)
 
 
+def test_a_jq_glob_in_the_git_bash_form_is_read_where_git_bash_reads_it(ws: Path) -> None:
+    assert _verdict(ws, "jq -n /m/ws/e*").kind == "allow"
+    (ws / "env").write_text("")
+    verdict = _verdict(ws, "jq -n /m/ws/e*")
+    assert verdict.kind == "reject"
+    assert "glob the shell may expand to a jq program" in (verdict.reason or "")
+
+
 def test_a_path_in_the_git_bash_form_outside_the_workspace_is_refused(ws: Path) -> None:
     assert _verdict(ws, "cat /usr/bin/x").kind == "reject"
     assert _verdict(ws, "cat /tmp/x").kind == "reject"

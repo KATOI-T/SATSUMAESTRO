@@ -15,6 +15,7 @@ from typing import Literal
 from satsumaestro.config.models import PermissionConfig
 from satsumaestro.osdep.paths import foreign_share
 from satsumaestro.osdep.shell import host_path
+from satsumaestro.osdep.shell_glob import path_globs
 from satsumaestro.security.deletion_guard import _as_read
 from satsumaestro.security.jail import WorkspaceJail
 from satsumaestro.security.policy import _glob_to_regex
@@ -421,7 +422,12 @@ _RULES: dict[str, CommandRule] = {
     "hostname": CommandRule(
         forbidden_prefixes=("--file",), forbidden_short=frozenset({"F"}), max_positionals=0
     ),
-    "jq": CommandRule(extra=_jq_rule),
+    # -f reads the program from a file and -L names the folders modules are read from
+    "jq": CommandRule(
+        indirect_prefixes=("--from-file", "--library-path"),
+        indirect_short=frozenset({"f", "L"}),
+        extra=_jq_rule,
+    ),
     "arch": CommandRule(extra=_arch_rule),
 }
 _RULES["egrep"] = _RULES["grep"]
@@ -942,6 +948,32 @@ def _counted_glob(rule: CommandRule | None, args: list[str]) -> str | None:
     return None if word is None else f"glob the shell may expand to several arguments: {word}"
 
 
+# An include or import directive of jq: the word where a directive may stand, and a string after it
+_JQ_MODULE = re.compile(r'(?:^|;)\s*(?:include|import)\b[^"]*"', re.MULTILINE)
+# The environment in a program jq is handed as a file name (after a dot, env is a field)
+_JQ_ENV_NAME = re.compile(r"(?<![.\w])env\b|\$ENV\b")
+
+
+def _jq_reads_elsewhere(head: str, args: list[str], cwd: Path) -> str | None:
+    """jq がモジュールを読むか、グロブがプログラムになる名前に展開されうれば、断る理由を返す。"""
+    if head != "jq":
+        return None
+    for tok in args:
+        if _JQ_MODULE.search(tok):
+            return "jq include or import reads a module"
+        if not any(c in tok for c in _GLOB_CHARS):
+            continue
+        globs = path_globs(tok)
+        if globs is None:
+            return f"glob that may stand for too many names: {tok}"
+        # The shell hands jq the names a glob matches, and the first of them may be its program
+        for one in globs:
+            for name in glob.iglob(host_path(one), root_dir=str(cwd)):
+                if _JQ_ENV_NAME.search(name) or _JQ_MODULE.search(name):
+                    return f"glob the shell may expand to a jq program: {tok}"
+    return None
+
+
 _CONTROL = re.compile(r"[\x00-\x08\x0a-\x1f\x7f]")
 
 
@@ -984,6 +1016,7 @@ def evaluate_auto_allow(
         why = rule.violation(args, cwd) if rule is not None else None
         if why is None:
             why = _counted_glob(rule, args) or _option_glob(args, cwd)
+            why = why or _jq_reads_elsewhere(head, args, cwd)
         if why is not None:
             # A rule refuses the command after its paths are checked, so a secret one is still named
             unresolved = unresolved or f"{head}: {why}"
