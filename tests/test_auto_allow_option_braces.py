@@ -165,11 +165,8 @@ def test_a_command_whose_words_are_not_checked_runs_as_before(ws: Path, command:
     assert _verdict(command, ws).kind == "allow"
 
 
-@pytest.mark.parametrize(
-    "command",
-    ["jq '{a: 1}, {b: 2}' data.json", "grep -E 'a{2}, b{3}' a.txt", "grep -e 'a{2}, b{3}' a.txt"],
-)
-def test_a_word_that_is_not_an_option_is_read_as_before(ws: Path, command: str) -> None:
+@pytest.mark.parametrize("command", ["date '+{%Y,%m}'", "date '+{%H..%M}'"])
+def test_a_word_that_is_neither_an_option_nor_a_path_runs_as_before(ws: Path, command: str) -> None:
     assert _verdict(command, ws).kind == "allow"
 
 

@@ -191,7 +191,6 @@ _AUTO_ALLOW_COMMANDS = _NO_PATH_ARG_COMMANDS | _PATH_ARG_COMMANDS
 
 _SEPARATORS = frozenset({";", "&&", "||", "|"})
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
-_BRACE_EXPANSION = re.compile(r"\{[^{}]*(?:,|\.\.)[^{}]*\}")
 # A word bash may expand by braces: a comma between two braces, or a sequence such as {1..3}.
 # Quotes are not seen here, so a brace between the two may be a quoted one
 _BRACE_WORD = re.compile(r"\{.*,.*\}|\{[^{}]*\.\.[^{}]*\}")
@@ -674,14 +673,14 @@ def _check_path(
     """``tok`` が workspace 内へ解決されるか検査し、秘密該当を ``hits`` へ積む。"""
     if tok.startswith("~") or "=~" in tok or ":~" in tok:
         return f"tilde expansion: {tok}"
-    if _BRACE_EXPANSION.search(tok):
-        return f"brace expansion: {tok}"
+    # A word bash may expand by braces is refused after it is read as written,
+    # so a secret name is still reported as a secret
+    why = f"brace expansion: {tok}" if _BRACE_WORD.search(tok) else None
     # Windows の Git Bash は .. を自分の名前空間で畳み、/proc/self/cwd を今の場所と読む。
     # 読み方のどれでも、作業場所の中で秘密でないときだけ通す
     reads = _as_read(tok, cwd)
     if reads is None:
-        return f"path read through a link: {tok}"
-    why: str | None = None
+        return why or f"path read through a link: {tok}"
     for text, place in reads:
         if place is None:
             if secrets.matches(text):
@@ -856,7 +855,7 @@ def _value_follows(tok: str, takes: frozenset[str]) -> bool | None:
 def _apply_cd(
     seg: _Segment, cwd: Path, names: list[Path], jail: WorkspaceJail, env: Mapping[str, str]
 ) -> tuple[Path | None, list[Path], str | None]:
-    """``cd`` を検査し、以降のセグメントが基準にする cwd と、シェルがそこを呼ぶ名前を返す。"""
+    """``cd`` を検査し、後ろの基準の cwd と、シェルがそこを呼ぶ名前と、後で断る理由を返す。"""
     if seg.sep_before not in (None, ";", "&&") or seg.sep_after not in (None, ";", "&&"):
         return None, [], "cd combined with | or ||"
     if "CDPATH" in env:
@@ -868,8 +867,10 @@ def _apply_cd(
     if any(f not in ("-L", "-P") for f in flags) or not targets or targets[0].startswith("-"):
         return None, [], "cd requires exactly one directory"
     tok = targets[0]
-    if tok.startswith("~") or _BRACE_EXPANSION.search(tok) or any(c in tok for c in _GLOB_CHARS):
+    if tok.startswith("~") or any(c in tok for c in _GLOB_CHARS):
         return None, [], f"cd target not literal: {tok}"
+    # A target bash may expand by braces is read as written, and refused after the paths are checked
+    later = f"cd target not literal: {tok}" if _BRACE_WORD.search(tok) else None
     # Git Bash の cd は .. を場所の名前の上で畳む。置き場所の外へ上がる cd とリンクを通る cd は、
     # 後ろのコマンドの場所を決められない
     if _as_read(tok, cwd) != [(tok, cwd)]:
@@ -890,13 +891,13 @@ def _apply_cd(
         # -P は書いたパスを OS がそのまま辿るので、無い名前や入れない名前の後の .. で戻れない
         if not os.path.isdir(candidate):
             return None, [], f"cd target cannot be entered: {tok}"
-        return resolved, [resolved], None
+        return resolved, [resolved], later
     # cd は .. を、シェルが今の場所を呼ぶ名前の上で畳んでから移る（リンクの中からの .. は
     # リンクのある場所）。どの名前から畳んでも、リンクの先から辿った場所と同じときだけ通す
     moved = [_named_target(name, tok) for name in names]
     if any(m is None or not os.path.isdir(m) or m.resolve() != resolved for m in moved):
         return None, [], f"cd through a link: {tok}"
-    return resolved, list(dict.fromkeys(m for m in moved if m is not None)), None
+    return resolved, list(dict.fromkeys(m for m in moved if m is not None)), later
 
 
 def _named_target(name: Path, tok: str) -> Path | None:
@@ -1038,6 +1039,8 @@ def evaluate_auto_allow(
             new_cwd, names, why = _apply_cd(seg, cwd, names, jail, env)
             if new_cwd is None:
                 return _reject(f"cd: {why}")
+            if why is not None:
+                unresolved = unresolved or f"cd: {why}"
             cwd = new_cwd
         elif head == "git":
             paths, why = _git_candidates(args)
