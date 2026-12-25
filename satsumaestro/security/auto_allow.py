@@ -192,6 +192,9 @@ _AUTO_ALLOW_COMMANDS = _NO_PATH_ARG_COMMANDS | _PATH_ARG_COMMANDS
 _SEPARATORS = frozenset({";", "&&", "||", "|"})
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 _BRACE_EXPANSION = re.compile(r"\{[^{}]*(?:,|\.\.)[^{}]*\}")
+# A word bash may expand by braces: a comma between two braces, or a sequence such as {1..3}.
+# Quotes are not seen here, so a brace between the two may be a quoted one
+_BRACE_WORD = re.compile(r"\{.*,.*\}|\{[^{}]*\.\.[^{}]*\}")
 _GLOB_CHARS = frozenset("*?[")
 # A glob word that starts with one of these may expand to a file name that begins with a dash
 _OPTION_GLOB_STARTS = frozenset("-*?[")
@@ -948,6 +951,15 @@ def _counted_glob(rule: CommandRule | None, args: list[str]) -> str | None:
     return None if word is None else f"glob the shell may expand to several arguments: {word}"
 
 
+def _option_brace(head: str, rule: CommandRule | None, args: list[str]) -> str | None:
+    """規則かパスの検査のあるコマンドに、シェルがブレースで展開しうるオプションの語があれば、断る理由を返す。"""
+    if rule is None and head not in _PATH_ARG_COMMANDS:
+        return None
+    # The rules compare an option as written, and bash may make other options of such a word
+    word = next((a for a in args if a.startswith("-") and _BRACE_WORD.search(a)), None)
+    return None if word is None else f"option the shell may expand by braces: {word}"
+
+
 # An include or import directive of jq: the word where a directive may stand, and a string after it
 _JQ_MODULE = re.compile(r'(?:^|;)\s*(?:include|import)\b[^"]*"', re.MULTILINE)
 # The environment in a program jq is handed as a file name (after a dot, env is a field)
@@ -1016,7 +1028,7 @@ def evaluate_auto_allow(
         why = rule.violation(args, cwd) if rule is not None else None
         if why is None:
             why = _counted_glob(rule, args) or _option_glob(args, cwd)
-            why = why or _jq_reads_elsewhere(head, args, cwd)
+            why = why or _option_brace(head, rule, args) or _jq_reads_elsewhere(head, args, cwd)
         if why is not None:
             # A rule refuses the command after its paths are checked, so a secret one is still named
             unresolved = unresolved or f"{head}: {why}"
