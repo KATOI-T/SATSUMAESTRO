@@ -99,7 +99,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `def keys: env;` in its `.jq`, `jq -c keys data.json` printed the variables as well. Every `jq`
   now asks, also `jq . data.json`, when the `HOME` its shell is given holds a file `.jq` and that
   folder, or the file its links lead to, is inside the working directory. A home folder outside
-  it, and a folder named `.jq`, change nothing.
+  it, and a folder named `.jq`, change nothing. On Windows, a home folder on a network share other
+  than the working directory's (`\\server\share\…`) is not looked at, and every `jq` asks.
 
 ## [0.5.7] - 2026-12-21
 
