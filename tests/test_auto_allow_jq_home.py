@@ -296,6 +296,18 @@ def test_git_bash_takes_a_missing_home_from_windows() -> None:
     assert child_homes({}, windows) is None
 
 
+def test_git_bash_needs_both_parts_of_the_drive_home() -> None:
+    # With one part missing Git Bash goes on to USERPROFILE and then to the account's home
+    windows = Host("windows")
+    profile = {"USERPROFILE": "C:\\Users\\other"}
+    for lone in ({"HOMEDRIVE": "C:"}, {"HOMEPATH": "\\Users\\me"}):
+        assert child_homes(lone, windows) is None
+        assert child_homes({**lone, **profile}, windows) == ["C:\\Users\\other"]
+    # A part that is set to nothing is still set
+    assert child_homes({"HOMEDRIVE": "", "HOMEPATH": "\\Users\\me"}, windows) == ["\\Users\\me"]
+    assert child_homes({"HOMEDRIVE": "", "HOMEPATH": ""}, windows) is None
+
+
 def test_a_posix_shell_does_not_set_a_missing_home() -> None:
     posix = Host("posix")
     assert child_homes({"USERPROFILE": "/home/me", "HOMEPATH": "/home/me"}, posix) == []

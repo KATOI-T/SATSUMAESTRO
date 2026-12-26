@@ -351,6 +351,21 @@ def test_jq_asks_when_the_environment_names_no_home(ws: Path, command: str) -> N
     assert _jq_verdict(ws, command, {"HOMEDRIVE": "M:", "HOMEPATH": "\\ws\\sub"}).kind == "allow"
 
 
+@pytest.mark.parametrize("lone", [{"HOMEDRIVE": "M:"}, {"HOMEPATH": "\\ws\\sub"}])
+def test_jq_asks_when_the_environment_names_half_a_drive_home(
+    ws: Path, monkeypatch: pytest.MonkeyPatch, lone: dict[str, str]
+) -> None:
+    # Git Bash joins the two only when both are set, so one of them names no home
+    touched = _touched(monkeypatch, ".jq")
+    verdict = _jq_verdict(ws, "jq . a.txt", lone)
+    assert (verdict.kind, touched) == ("reject", [])
+    assert verdict.reason == (
+        "jq: jq may read the file .jq of a home folder the environment does not name"
+    )
+    assert _jq_verdict(ws, "jq . a.txt", {**lone, "USERPROFILE": "/m/ws/sub"}).kind == "allow"
+    assert _jq_verdict(ws, "jq . a.txt .env", lone).kind == "secret"
+
+
 def test_a_home_the_environment_does_not_name_stops_no_other_command(ws: Path) -> None:
     assert _jq_verdict(ws, "jq . a.txt .env", {}).kind == "secret"
     assert _jq_verdict(ws, "cat a.txt", {}).kind == "allow"

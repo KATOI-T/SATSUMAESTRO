@@ -145,8 +145,9 @@ def child_homes(env: Mapping[str, str], host: Host | None = None) -> list[str] |
         return [env["HOME"]]
     if not (host or current_host()).is_windows:
         return []
-    # Git Bash sets a missing HOME from the folders Windows names as the home
-    drive_home = env.get("HOMEDRIVE", "") + env.get("HOMEPATH", "")
+    # Git Bash sets a missing HOME from HOMEDRIVE with HOMEPATH, if both are set, or USERPROFILE
+    both = "HOMEDRIVE" in env and "HOMEPATH" in env
+    drive_home = env["HOMEDRIVE"] + env["HOMEPATH"] if both else ""
     homes = [home for home in (drive_home, env.get("USERPROFILE", "")) if home]
     # With none named it takes the home of the user's account, which is not known here
     return homes or None
