@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-import fnmatch
 import glob
 import os
 import re
+import shlex
 import stat
 from collections.abc import Callable, Generator, Iterator
 from pathlib import Path, PurePath
@@ -32,6 +32,7 @@ from satsumaestro.osdep.shell import (
     shell_root,
     shell_temp,
 )
+from satsumaestro.osdep.shell_glob import may_match, path_globs, written_glob
 from satsumaestro.security import command_words
 from satsumaestro.security.find_expr import FindExpression, exec_actions
 from satsumaestro.util.paths import AGENT_DIRNAME, default_config_home, in_state_dir, inside_entry
@@ -112,6 +113,11 @@ _PRIVILEGE_VALUE_LONG = frozenset(
     }
 )
 _GLOB_CHARS = frozenset("*?[")
+# The builtins a glob command name is read as when it may expand to them, besides the wrappers,
+# shells and deleters (the shell runs a builtin such as eval or cd that a glob expands to)
+_GLOB_READ_AS = frozenset({"eval", "alias", "find", "cd", "pushd", "popd"})
+# The most readings of glob command names in one command, so that globs in a row stay cheap
+_MAX_GLOB_READINGS = 64
 _ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=")
 # 起点の前に置ける find のオプション（GNU と BSD）と、-f で始まる式の語
 _FIND_FLAGS = frozenset("EHLPXdsx")
@@ -152,6 +158,34 @@ class _Deletion(NamedTuple):
     base: _Place
     targets: list[Path]
     unplaced: str = ""
+
+
+class _GlobReadings:
+    """1 つのコマンドを読む間に、グロブで書いたコマンド名を、展開されうる名前で読み直した文。"""
+
+    def __init__(self) -> None:
+        self.count = 0
+
+    def names(self, name: str) -> list[str]:
+        """グロブの ``name`` が展開されうる、包み・シェル・削除・cd などの名前。"""
+        if not any(c in name for c in _GLOB_CHARS):
+            return []
+        # The reading follows the options of these wrappers, which include each of _WRAPPERS
+        wrappers = _PRIVILEGE_COMMANDS | frozenset(_WRAPPER_OPTIONS) | extra_wrappers()
+        known = wrappers | _SHELLS | _DELETE_COMMANDS | _GLOB_READ_AS
+        found = sorted(k for k in known if may_match(k, name))
+        self.count += len(found)
+        if self.count > _MAX_GLOB_READINGS:
+            raise command_words.CommandTooComplex(
+                f"the glob command names of this command have over {_MAX_GLOB_READINGS} readings"
+                " in all; write the names out or split the command"
+            )
+        return found
+
+    def texts(self, name: str, args: list[str], inputs: list[str]) -> list[str]:
+        """``name`` を、展開されうる包み・シェル・削除・cd などの名前に替えた文（入力も渡す）。"""
+        given = "".join(f" <<< {shlex.quote(text)}" for text in inputs)
+        return [shlex.join([known, *args]) + given for known in self.names(name)]
 
 
 class _FindParts(NamedTuple):
@@ -254,7 +288,9 @@ def _placed(
                 targets += _expand(raw, here)
             elif _absolute(raw) or "$" in raw:
                 targets += _expand(raw, workspace)
-            elif not roots and (_climbs(raw) or os.path.normpath(raw) == "."):
+            elif not roots and (
+                any(_climbs(one) for one in _glob_forms(raw)) or os.path.normpath(raw) == "."
+            ):
                 return [], written
             else:
                 targets += _named_state_dirs([raw], workspace)
@@ -312,7 +348,7 @@ def _may_name(part: str, name: str) -> bool:
     # シェルのグロブは、. で始まる名前に . で始まらない型を当てない
     if wanted.startswith(".") and not folded.startswith("."):
         return False
-    return fnmatch.fnmatchcase(wanted, folded)
+    return may_match(wanted, folded)
 
 
 def _absolute(raw: str) -> bool:
@@ -329,12 +365,34 @@ def _climbs(raw: str) -> bool:
     return not raw.startswith(("/", "~", "$")) and ".." in Path(raw).parts
 
 
+def _glob_forms(raw: str) -> list[str]:
+    """``raw`` と、シェルがそのグロブを展開しうるパスを拾う glob（``.`` と ``..`` の段も）。"""
+    if not any(c in raw for c in _GLOB_CHARS):
+        return [raw]
+    globs = path_globs(raw)
+    if globs is None:
+        raise command_words.CommandTooComplex(f"the glob may stand for too many paths: {raw}")
+    return globs
+
+
+def _shell_matches(pattern: str, base: Path) -> list[str]:
+    """シェルがグロブ ``pattern`` を展開しうる名前（相対の型なら ``base`` からの相対の名前）。"""
+    found: list[str] = []
+    for one in _glob_forms(pattern):
+        try:
+            found += glob.glob(host_path(one), root_dir=base)
+        except ValueError:
+            continue
+    return sorted(dict.fromkeys(found))
+
+
 _Located = Generator[tuple[bool, str, list[str], _Place, list[str]], None, list[_Here]]
 
 
 def _located_commands(command: str, workspace: Path) -> _Located:
     """単純コマンドごとの (特権付きか, 名前, 引数, 基準の場所, ``<<`` と ``<<<`` の入力)。"""
-    return (yield from _located_script(command, start_places(workspace), 0, False, None, False))
+    starts = start_places(workspace)
+    return (yield from _located_script(command, starts, 0, False, None, False, _GlobReadings()))
 
 
 def start_places(workspace: Path) -> list[_Here]:
@@ -356,12 +414,13 @@ def _located_script(
     privileged: bool,
     functions: command_words.Functions | None,
     cdpath: bool,
+    globs: _GlobReadings,
 ) -> _Located:
     """文の中の単純コマンド。読み終えた場所の候補を返す。"""
     tokens = command_words.tokenize(script, complete_lines=True)
     if tokens is None:
         return starts
-    return (yield from _located_tokens(tokens, starts, depth, privileged, functions, cdpath))
+    return (yield from _located_tokens(tokens, starts, depth, privileged, functions, cdpath, globs))
 
 
 def _located_tokens(
@@ -371,6 +430,7 @@ def _located_tokens(
     privileged: bool,
     functions: command_words.Functions | None,
     cdpath: bool,
+    globs: _GlobReadings,
 ) -> _Located:
     """字句の並びの :func:`_located_script`。"""
     # cd・pushd・popd・env -C・eval の中の cd・呼んだ関数の中の cd をたどる。( … ) と置き換えの
@@ -397,17 +457,21 @@ def _located_tokens(
             bases,
             found.inputs,
             depth,
+            globs,
             found.functions,
             cdpath,
         )
         if body is not None:
             _deeper(depth)
             ends = yield from _located_tokens(
-                body, heres, depth + 1, privileged, found.functions, cdpath
+                body, heres, depth + 1, privileged, found.functions, cdpath, globs
             )
         # 関数は定義が動いていないかもしれないので、呼ぶ前の場所も残す
         if own == "eval" or body is not None:
             places[found.scope] = _settled(heres, ends, found.conditional or body is not None)
+        elif any(c in own for c in _GLOB_CHARS):
+            # A glob may expand to cd or eval and move the shell, or to neither
+            places[found.scope] = _settled(heres, ends, True)
     return places[None]
 
 
@@ -449,7 +513,7 @@ def _cd_places(args: list[str], heres: list[_Here], conditional: bool, cdpath: b
         place = _where(here)
         ends = _cd(operands, place, cdpath)
         to = ends[0] if len(ends) == 1 else None
-        sure = to is not None and len(operands) <= 1 and to.is_dir()
+        sure = to is not None and len(operands) <= 1 and to.is_dir() and _read_alike(operands)
         # 読み方ごとに行き先が違えば、そのすべてを候補にする（後のコマンドをどの行き先でも判定する）
         split = ends if len(ends) > 1 else []
         after += [to] if sure else [*split, here, to]
@@ -458,6 +522,11 @@ def _cd_places(args: list[str], heres: list[_Here], conditional: bool, cdpath: b
         if operands and _climbs_from_link(operands[0], place):
             after += [here, None]
     return _settled(heres, after, conditional)
+
+
+def _read_alike(operands: list[str]) -> bool:
+    """どのシェルも cd の行き先を同じ名前に読むか（違えば、移らないシェルもある）。"""
+    return not operands or _glob_forms(operands[0]) == [written_glob(operands[0])]
 
 
 def _climbs_from_link(raw: str, here: _Place) -> bool:
@@ -519,6 +588,7 @@ def _with_inner(
     bases: list[_Here],
     inputs: list[str],
     depth: int,
+    globs: _GlobReadings,
     functions: command_words.Functions | None = None,
     cdpath: bool = False,
 ) -> _Located:
@@ -527,12 +597,15 @@ def _with_inner(
         yield privileged, name, args, place, inputs
     scripts = _scripts(name, args, inputs)
     actions = _find_actions(args) if name == "find" else []
-    if scripts or actions:
+    readings = globs.texts(name, args, inputs)
+    if scripts or actions or readings:
         _deeper(depth)
     end = bases
     for script in scripts:
         places = script_places(name, bases)
-        end = yield from _located_script(script, places, depth + 1, privileged, functions, cdpath)
+        end = yield from _located_script(
+            script, places, depth + 1, privileged, functions, cdpath, globs
+        )
     for action, words in actions:
         moves: list[str] = []
         inner_privileged, inner, inner_args = _unwrap(words, moves=moves)
@@ -546,8 +619,15 @@ def _with_inner(
             inner_bases,
             [],
             depth + 1,
+            globs,
             cdpath=cdpath,
         )
+    # The places after a reading as cd or eval; a reading as another program leaves them
+    for text in readings:
+        moved = yield from _located_script(
+            text, bases, depth + 1, privileged, functions, cdpath, globs
+        )
+        end = list(dict.fromkeys([*end, *moved]))
     return end
 
 
@@ -640,7 +720,7 @@ def _find_reaches_state(
     parts = _find_parts(args)
     expression = FindExpression(
         parts.expression,
-        exec_changes or _runs_deleter,
+        exec_changes or _may_run_deleter,
         follow=parts.follow,
         depth=parts.depth,
         deleting=exec_changes is None,
@@ -648,6 +728,7 @@ def _find_reaches_state(
     if not expression.acts:
         return None
     states = _state_dirs(workspace)
+    walked: set[tuple[Path, Path, bool, str]] = set()
     for raw in parts.roots or ["."]:
         # 行き先の読めない起点は、場所の分からない . と同じに読む。リンクを通る起点は、
         # find が出すパスの頭が読み替えた形と違うので、パスの型は照らさない
@@ -657,6 +738,11 @@ def _find_reaches_state(
             for state in states:
                 for written, root in _find_roots(seen, place, state):
                     if state != root and state.is_relative_to(root):
+                        # Start points that the expression cannot tell apart get one walk
+                        walk = (root, state, exact, expression.start_seen(written))
+                        if walk in walked:
+                            continue
+                        walked.add(walk)
                         hit = expression.first_changed(written, root, state, exact=exact)
                         if hit is not None:
                             return hit
@@ -666,14 +752,13 @@ def _find_reaches_state(
 def _find_roots(raw: str, base: _Place, state: Path) -> list[tuple[str, Path]]:
     """find の起点の書き方と絶対パス。場所の分からない相対なら、``state`` に届く最も近い置き方。"""
     if base is None and not _absolute(raw):
-        parts = PurePath(os.path.normpath(raw)).parts
-        if ".." in parts:
-            return [(raw, state.parent)]
-        for above in state.parents:
-            tail = above.parts[len(above.parts) - len(parts) :] if parts else ()
-            if len(tail) == len(parts) and all(map(_may_name, parts, tail)):
-                return [(raw, above)]
-        return []
+        # A glob is placed by each path the shell may expand it to, so work/.? is work/.. as well
+        near: list[tuple[str, Path]] = []
+        for one in _glob_forms(raw):
+            above = _nearest_above(PurePath(os.path.normpath(one)).parts, state)
+            if above is not None and (one, above) not in near:
+                near.append((one, above))
+        return near
     here = Path("/") if base is None else base
     roots: list[tuple[str, Path]] = []
     for written in _written_roots(raw, here):
@@ -681,6 +766,17 @@ def _find_roots(raw: str, base: _Place, state: Path) -> list[tuple[str, Path]]:
         if target is not None:
             roots.append((written, target if _remote(target, base) else target.resolve()))
     return roots
+
+
+def _nearest_above(parts: tuple[str, ...], state: Path) -> Path | None:
+    """場所の分からない相対の起点 ``parts`` を、``state`` に届く最も近い所に置いた絶対パス。"""
+    if ".." in parts:
+        return state.parent
+    for above in state.parents:
+        tail = above.parts[len(above.parts) - len(parts) :] if parts else ()
+        if len(tail) == len(parts) and all(map(_may_name, parts, tail)):
+            return above
+    return None
 
 
 def _state_dirs(workspace: Path) -> list[Path]:
@@ -701,12 +797,8 @@ def _written_roots(raw: str, base: Path) -> list[str]:
     """シェルが展開した後の起点の書き方（find が出すパスの頭になる）。"""
     written = os.path.expanduser(raw.replace("${HOME}", "~").replace("$HOME", "~"))
     # 探すのは OS が読む形で（Windows は Git Bash の形を写す）。別の共有には触れない
-    pattern = host_path(written)
-    if any(c in written for c in _GLOB_CHARS) and not _remote(pattern, base):
-        try:
-            matches = sorted(glob.glob(pattern, root_dir=base))
-        except ValueError:
-            matches = []
+    if any(c in written for c in _GLOB_CHARS) and not _remote(host_path(written), base):
+        matches = _shell_matches(written, base)
         if matches:
             return matches
     return [written]
@@ -846,18 +938,32 @@ def _target(path: str, base: Path) -> Path | None:
         return None
 
 
-def _expand(raw: str, base: Path) -> list[Path]:
-    raw = host_path(raw)
-    if any(c in raw for c in _GLOB_CHARS) and not foreign_share(raw, base):
-        try:
-            pattern = os.path.expanduser(raw)
-            matches = glob.glob(pattern if os.path.isabs(pattern) else str(base / pattern))
-        except ValueError:
-            matches = []
-        if matches:
-            return [t for m in matches if (t := _target(m, base)) is not None]
-    target = _target(raw, base)
+def _expand(raw: str, base: Path, *, missing: bool = False) -> list[Path]:
+    """シェルが ``raw`` を読んで指しうる対象（グロブなら合う名前と、書いたままの名前）。"""
+    # The name as written counts when it is there, and for a write (missing) when it is not yet
+    matches = _glob_targets(raw, base)
+    if matches:
+        return matches + _as_written(raw, base, matches, missing=missing)
+    target = _target(host_path(raw), base)
     return [] if target is None else [target]
+
+
+def _glob_targets(raw: str, base: Path) -> list[Path]:
+    """グロブ ``raw`` をシェルが展開しうる対象（グロブでないか、別の共有なら空）。"""
+    if not any(c in raw for c in _GLOB_CHARS) or foreign_share(host_path(raw), base):
+        return []
+    matches = _shell_matches(os.path.expanduser(raw), base)
+    return [t for m in matches if (t := _target(m, base)) is not None]
+
+
+def _as_written(raw: str, base: Path, matches: list[Path], *, missing: bool = False) -> list[Path]:
+    """グロブ ``raw`` を引用していれば指す、書いたままの名前（``matches`` に無いとき）。"""
+    # The checks do not see quotes, and a quoted glob names the path as written.
+    # A name that is not there counts only for a write, which may make it (missing)
+    target = _target(host_path(raw), base)
+    if target is None or target in matches or not (missing or os.path.lexists(target)):
+        return []
+    return [target]
 
 
 def _unwrap(
@@ -1112,15 +1218,28 @@ def _deletion_targets(name: str, args: list[str]) -> list[str] | None:
 
 def _exec_deletes(args: list[str]) -> bool:
     """``find … -exec rm …`` か（``-execdir``・``-ok``・``-okdir`` と、包みの語を挟んでも）。"""
-    return any(_runs_deleter(words) for _, words in _find_actions(args))
+    return any(_may_run_deleter(words) for _, words in _find_actions(args))
 
 
 def _runs_deleter(words: list[str]) -> bool:
+    """find の動作のコマンドが、書いた名前のとおり rm などを動かすか。"""
     try:
         return _unwrap(words, moves=[])[1] in _DELETE_COMMANDS
     except UnknownProgram:
         # the callers read the find actions themselves and refuse that arch there
         return False
+
+
+def _may_run_deleter(words: list[str], globs: _GlobReadings | None = None) -> bool:
+    """find の動作のコマンドが rm などを動かしうるか（グロブの名前は展開されうる名前で読む）。"""
+    globs = _GlobReadings() if globs is None else globs
+    try:
+        _, name, args = _unwrap(words, moves=[])
+    except UnknownProgram:
+        return False
+    if name in _DELETE_COMMANDS:
+        return True
+    return any(_may_run_deleter([known, *args], globs) for known in globs.names(name))
 
 
 def _find_parts(args: list[str]) -> _FindParts:
@@ -1222,20 +1341,29 @@ def _destinations(raw: str, here: _Place) -> list[_Place]:
     reads = _as_read(raw, here)
     if reads is None:
         return [None]
-    return list(dict.fromkeys(_end(text, place) for text, place in reads))
+    return list(dict.fromkeys(end for text, place in reads for end in _ends(text, place)))
 
 
-def _end(raw: str, here: _Place) -> _Place:
-    """シェルの読み方の 1 つ（書き方, 場所）が指す移り先。"""
+def _ends(raw: str, here: _Place) -> list[_Place]:
+    """シェルの読み方の 1 つ（書き方, 場所）が指す移り先の候補。"""
     if here is None and not _absolute(raw):
-        return None
+        return [None]
     base = Path("/") if here is None else here
-    if any(c in raw for c in _GLOB_CHARS):
-        found = _expand(raw, base)
-        if len(found) > 1:
-            return None
-        if found:
-            raw = str(found[0])
+    found = _glob_targets(raw, base)
+    if not found:
+        return [_end(raw, base, here)]
+    ends: list[_Place] = [_end(str(found[0]), base, here)]
+    if len(found) > 1:
+        # A shell that reads the glob as written may match one folder alone and move there
+        alone = _written_matches(raw, base)
+        ends = [None, _end(str(alone[0]), base, here)] if len(alone) == 1 else [None]
+    if _as_written(raw, base, found):
+        ends.append(_end(raw, base, here))
+    return ends
+
+
+def _end(raw: str, base: Path, here: _Place) -> _Place:
+    """``base`` から読んだ ``raw`` が指す移り先（読めなければ None）。"""
     target = _target(raw, base)
     # 別の共有へ移った先は、触れずに済むよう、決められない場所として読む
     if target is None or _remote(target, here):
@@ -1244,3 +1372,12 @@ def _end(raw: str, here: _Place) -> _Place:
         return target.resolve()
     except ValueError:
         return None
+
+
+def _written_matches(raw: str, base: Path) -> list[Path]:
+    """グロブ ``raw`` を書かれたとおりに読んで合う対象（広げた読みは足さない）。"""
+    try:
+        found = glob.glob(host_path(written_glob(os.path.expanduser(raw))), root_dir=base)
+    except ValueError:
+        return []
+    return [target for one in found if (target := _target(one, base)) is not None]

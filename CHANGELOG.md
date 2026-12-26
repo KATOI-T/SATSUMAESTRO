@@ -9,19 +9,66 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-- The bash tool can no longer start another copy of SATSUMAESTRO through a pipe, a script file,
-  `watch`, `su -c`, `ssh` or another program such as `python -c`. Commands that the bash tool runs
-  now get `SATSUMA_AGENT_PID`, and SATSUMAESTRO stops at start with exit code 2 while the
-  SATSUMAESTRO named there runs. Commands that write the name `SATSUMA_AGENT_PID` other than to
-  read its value are refused, and so is a start of SATSUMAESTRO in the commands and the
-  here-documents given to `ssh`, `su`, `runuser`, `script`, `tmux`, `screen` and `watch`.
-  ([#136](https://github.com/KATOI-T/SATSUMAESTRO/issues/136))
-- The guard that keeps `.satsuma/` from being changed now checks each line of a bash command. A
-  write on a later line, such as `cp a .satsuma/policy.md` after a line with `echo hi`, was taken
-  as part of a read-only first line and not refused, and a write to `.env` on a later line was not
-  held for confirmation. A command that names `.satsuma/` and has a newline inside quotes or a
-  line ending in `\` is now refused as well.
-  ([#84](https://github.com/KATOI-T/SATSUMAESTRO/issues/84))
+- The guards that refuse starting SATSUMAESTRO from inside itself, deleting the working directory
+  or the state directory, and changing the state directory read a glob the way the shell may
+  expand it. They read globs with Python's `fnmatch` and `glob`, which do not know the POSIX
+  classes `[[:alpha:]]`, `[[=a=]]` and `[[.a.]]`, take the `^` of `[^x]` as a member, close a
+  bracket at a quoted `]`, and never match `.` or `..`. So `rm -rf .?/work` and
+  `cd .? && rm -rf work` got through, though sh and dash match `.?` to `..`, and with a file or
+  folder of the matching name in the working directory, so did `satsumaestr[[:alpha:]] repl`,
+  `python -m satsumaestr[^x] repl`, `rm -rf .satsum[[:alpha:]]` and
+  `cp notes.md .satsum[[:alpha:]]/policy.md`. A command name written as a glob is now read as each
+  wrapper, shell, deleter or builtin it may name, so `s[h] -c "rm -rf .."`, `e[n]v rm -rf ..`,
+  `ev[a]l "satsumaestro repl"` and `s[h] -c "cp notes.md .satsuma/policy.md"` are refused as they
+  are with the name written out, and so is the program of a `find -exec`, `-execdir`, `-ok` or
+  `-okdir` action, as in `find .. -maxdepth 0 -exec r[m] -rf {} +`. A `rm -rf .*` in a folder
+  below the working directory is refused, as sh and dash match `.*` to `..`, while `rm -rf .??*`
+  still runs. A range is read as what some locale may put in it, as `/bin/sh` of macOS expands
+  `.sat[A-Z]uma` to `.satsuma` under `en_US.UTF-8`: `rm -rf .sat[A-Z]uma`,
+  `cp notes.md .sat[A-Z]uma/policy.md` and `R[A-_] -rf ..` are refused, and so is a narrow range of
+  letters such as `rm -rf ../pr[a-c]j` in a working directory `proj`, while `rm -rf build[0-9]` and
+  `rm -rf buil[a-z]` still run. After a `cd` to a glob that not every shell reads alike, the
+  commands that follow are judged in the folder before it as well, as some shell fails the `cd` and
+  stays, so `cd buil[^d]; find . -delete` is refused with a folder `build`. A `find` start point
+  that is read in a place the command does not name, as under `-execdir`, is placed by each path
+  its glob may expand to, so `find . -maxdepth 1 -name build -execdir find build/.? -delete ';'` is
+  refused, as sh and dash expand `build/.?` to `build/..`. A path glob also stands for the name as
+  written when a file or folder of that name is there, since the guards cannot see whether the word
+  was quoted, so `rm -rf '../w[1]'` in a working directory `w[1]` is refused when a folder `w1` is
+  beside it. For a write the name as written counts before anything has that name, so
+  `cp notes.md '../w[1]/.satsuma/new.md'` is refused there as well. A path glob that a guard reads
+  and that stands for more than 64 paths is refused as input the guards cannot read, and so is a
+  command whose glob command names may name more than 64 of these commands in all, as in 65 of
+  `r[m] x` in a row.
+- The self-start guard reads what a runner such as `uv run`, `uvx`, `pipx run` or `poetry run`
+  starts as a command of its own, so `uv run env satsumaestro repl`,
+  `uv run sh -c "satsumaestro repl"` and `uv run uv run satsumaestro repl` are refused as
+  `uv run satsumaestro repl` was. A name that may be a python, a runner and `hash` at once, such as
+  the `??` of `?? run satsumaestro repl`, is checked as each of them. A glob after `python -m` is
+  refused when it may expand to one of the names of SATSUMAESTRO or to one of them and a dot, so
+  `python -m sats*cli repl` is refused and `python -m [p]ytest` is not. A variable in that word may
+  close a bracket before it, so `python -m [s.$X` is refused, while `python -m pytest.$X` runs.
+- The deletion and state-directory guards read the patterns of `find -name`, `-iname`, `-path` and
+  `-ipath` the way `find` may: a POSIX class, `[^x]`, an equivalence class and a backslash escape
+  such as `\a` now match as in `find`, so `find . -name '.satsum[[:alpha:]]' -exec rm -rf {} +`
+  and `find . -path './.satsum[^x]/*' -delete` are refused, and
+  `find . -name '*.md' ! -path './.satsum[[:alpha:]]/*' -delete` leaves the state directory out. A
+  pattern that matches differently in another `find` or locale counts as one that may match. A
+  range follows the order of each locale measured with glibc and macOS: most glibc UTF-8 locales
+  put the lower-case letters before the capitals, so `[0-A]` holds the lower-case letters and
+  `[A-z]` none, and macOS orders letters as a dictionary does. A Turkish locale folds `I` to a
+  dotless `i` under `-iname` and `-ipath`. So `find . -name '[A-Z]*' -delete`,
+  `find . -type f ! -name '[A-z]*' -delete` and
+  `find . -name policy.md ! -iname 'polIcy.md' -delete` are refused. Under `-iname` and `-ipath`
+  the dotted and the dotless Turkish i, the Kelvin sign and the long s may fold to `i`, `k` and
+  `s`, so `find . -iname 'polİcy.md' -delete` is refused, as the `find` of macOS matches it to
+  `policy.md` under `en_US.UTF-8`.
+- The state-directory guard, the settings-file check and the plan folder hint look at the path
+  of `write_file`, `edit_file`, `append_file` and `notebook_edit` as written, as the deletion guard
+  already did for `delete_path`, since these tools do not expand globs. They read the path as a
+  glob, so `write_file` to `.satsum*/policy.md` was refused, and to `.en?` asked as a settings
+  file, when `.satsuma/policy.md` and `.env` were there, although the tool writes to a folder
+  named `.satsum*` and a file named `.en?`.
 - Path rules in `.satsuma/policy.md` now apply to the bash commands that run without asking. With
   `- * when path glob:secrets/**` under Deny, `read_file secrets/x.txt` was refused, but
   `cat secrets/x.txt`, `head -n 1 secrets/x.txt`, `cat secrets/*` and `cd secrets && cat x.txt`
@@ -82,6 +129,24 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   are now checked as paths, so a secret file or a path outside the working directory among them
   asks, and so does a bracket that may give the shell other names than the check finds. Globs such
   as `*.txt`, `lock/[ab].txt` and `.??*` are read as before.
+
+## [0.5.7] - 2026-12-21
+
+### Fixed
+
+- The bash tool can no longer start another copy of SATSUMAESTRO through a pipe, a script file,
+  `watch`, `su -c`, `ssh` or another program such as `python -c`. Commands that the bash tool runs
+  now get `SATSUMA_AGENT_PID`, and SATSUMAESTRO stops at start with exit code 2 while the
+  SATSUMAESTRO named there runs. Commands that write the name `SATSUMA_AGENT_PID` other than to
+  read its value are refused, and so is a start of SATSUMAESTRO in the commands and the
+  here-documents given to `ssh`, `su`, `runuser`, `script`, `tmux`, `screen` and `watch`.
+  ([#136](https://github.com/KATOI-T/SATSUMAESTRO/issues/136))
+- The guard that keeps `.satsuma/` from being changed now checks each line of a bash command. A
+  write on a later line, such as `cp a .satsuma/policy.md` after a line with `echo hi`, was taken
+  as part of a read-only first line and not refused, and a write to `.env` on a later line was not
+  held for confirmation. A command that names `.satsuma/` and has a newline inside quotes or a
+  line ending in `\` is now refused as well.
+  ([#84](https://github.com/KATOI-T/SATSUMAESTRO/issues/84))
 - A read-only bash command no longer runs without asking when it can run another command or open
   files the check did not see. `arch` with arguments, which on macOS runs the command written
   after it, now asks. So do `sort`, `wc` and `du` with `--files0-from`, `find -files0-from`,
@@ -838,6 +903,7 @@ First public release.
 - `satsumaestro doctor`, `config`, `session`, `trust`, `models`, `mcp`, `rag` and `eval` commands.
 - On native Windows, the CLI stops at startup and points to WSL2.
 
+[0.5.7]: https://github.com/KATOI-T/SATSUMAESTRO/releases/tag/v0.5.7
 [0.5.6]: https://github.com/KATOI-T/SATSUMAESTRO/releases/tag/v0.5.6
 [0.5.5.2]: https://github.com/KATOI-T/SATSUMAESTRO/releases/tag/v0.5.5.2
 [0.5.5.1]: https://github.com/KATOI-T/SATSUMAESTRO/releases/tag/v0.5.5.1

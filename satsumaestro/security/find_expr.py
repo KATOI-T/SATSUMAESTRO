@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-import fnmatch
 import os
+import re
 import stat
+import string
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
 from satsumaestro.security.command_words import CommandTooComplex
@@ -68,8 +70,36 @@ _MAX_ENTRIES = 200_000
 # 動作が動かすコマンドの語の合計の上限（読みが分かれると、同じ語を何度も読む）
 _MAX_ACTION_WORDS = 20_000
 _GLOB = frozenset("*?[\\")
+_ASCII = frozenset(map(chr, range(128)))
+_PRINT = "".join(map(chr, range(32, 127)))
+_CLASSES = {
+    "alnum": string.ascii_letters + string.digits,
+    "alpha": string.ascii_letters,
+    "blank": " \t",
+    "cntrl": "".join(map(chr, range(32))) + "\x7f",
+    "digit": string.digits,
+    "graph": _PRINT[1:],
+    "lower": string.ascii_lowercase,
+    "print": _PRINT,
+    "punct": string.punctuation,
+    "space": " \t\n\v\f\r",
+    "upper": string.ascii_uppercase,
+    "xdigit": string.hexdigits,
+}
+# A longer pattern is not read: its tests may or may not match
+_MAX_PATTERN = 4096
+# The ASCII letters that the case mapping of some locale ties to a non-ASCII character (the
+# Kelvin sign, the long s and the Turkish i's), and to a byte in a locale that reads a byte as a
+# character (the Turkish i's in ISO 8859-9 and ISO 8859-3)
+_CHAR_FOLDS = {"\u212a": "kK", "\u017f": "sS", "\u0130": "iI", "\u0131": "iI"}
+_BYTE_FOLDS = {"\xdd": "iI", "\xfd": "iI", "\xa9": "iI", "\xb9": "iI"}
 
 _Node = tuple[object, ...]
+# The characters one part of a pattern matches; True stands for every non-ASCII one too
+_Chars = tuple[frozenset[str], bool]
+# A part that matches one character: what every find matches, and what some find may match
+_Part = tuple[_Chars, _Chars]
+_ANY: _Part = ((_ASCII, True), (_ASCII, True))
 
 
 class _Unreadable(Exception):
@@ -118,6 +148,9 @@ class FindExpression:
         self._min = _depth_option(self._tokens, "-mindepth") or 0
         # -delete と -depth は深い方から見るので -prune が効かない
         self._prunes = not depth and not any(t in ("-delete", "-depth", "-d") for t in tokens)
+        self._path_tested = any(t in _PATH_TESTS for t in tokens)
+        # What exec_changes said of each action, by the id of the words its node keeps
+        self._changing: dict[int, bool] = {}
         self._exact = True
         self._tree: _Node | None
         if not self._tokens:
@@ -133,6 +166,12 @@ class FindExpression:
     def acts(self) -> bool:
         """ファイルを変える動作を含むか（読めない式は含むとみなす）。"""
         return self._tree is None or self._has_action(self._tree)
+
+    def start_seen(self, written: str) -> str:
+        """起点の書き方 ``written`` のうち式が見る部分（同じなら first_changed の答えも同じ）。"""
+        if self._path_tested:
+            return written
+        return os.path.basename(written.rstrip("/")) or written
 
     def first_changed(
         self, written: str, root: Path, start: Path, *, exact: bool = True
@@ -212,7 +251,12 @@ class FindExpression:
     def _changes(self, name: str, args: list[str]) -> bool:
         if name == "-delete":
             return self._deleting
-        return name in _EXEC and bool(args) and self._exec_changes(args)
+        if name not in _EXEC or not args:
+            return False
+        # The walk asks at every entry, and the answer for an action does not change
+        if id(args) not in self._changing:
+            self._changing[id(args)] = self._exec_changes(args)
+        return self._changing[id(args)]
 
     def _visit(self, entry: FindEntry, *, below: bool = False) -> _Visit:
         """``below`` なら、``entry`` の中のどれかに当たり得るか（パスの条件だけで決める）。"""
@@ -396,22 +440,305 @@ def _depth_option(tokens: list[str], option: str) -> int | None:
     return value
 
 
-def _matches(value: str, pattern: str, *, fold: bool) -> bool:
-    if fold:
-        return fnmatch.fnmatchcase(value.casefold(), pattern.casefold())
-    return fnmatch.fnmatchcase(value, pattern)
+def _matches(value: str, pattern: str, *, fold: bool) -> bool | None:
+    """find の型が ``value`` に合うか（find の種類や言語の設定で違いうるなら ``None``）。"""
+    readings = [(value, pattern, False)]
+    if not (value.isascii() and pattern.isascii()):
+        # In the C locale ? and a bracket stand for one byte of a character
+        value_bytes, pattern_bytes = _byte_text(value), _byte_text(pattern)
+        if value_bytes is None or pattern_bytes is None:
+            return None
+        readings.append((value_bytes, pattern_bytes, True))
+    reads = [(text, _pattern_reads(written, fold, raw)) for text, written, raw in readings]
+    # In a UTF-8 locale a BSD find matches nothing to a pattern that is not UTF-8
+    if _byte_text(pattern, strict=True) is not None and all(
+        sure is not None and sure.fullmatch(text) for text, (sure, _) in reads
+    ):
+        return True
+    return None if any(maybe.fullmatch(text) for text, (_, maybe) in reads) else False
+
+
+def _byte_text(text: str, *, strict: bool = False) -> str | None:
+    """``text`` の UTF-8 のバイトを 1 字ずつにした文字列（バイトにできなければ None）。"""
+    try:
+        return text.encode("utf-8", "strict" if strict else "surrogateescape").decode("latin-1")
+    except UnicodeEncodeError:
+        return None
+
+
+@lru_cache(maxsize=256)
+def _pattern_reads(
+    pattern: str, fold: bool, raw: bool
+) -> tuple[re.Pattern[str] | None, re.Pattern[str]]:
+    """find が必ず合わせる名前と、合わせうる名前の正規表現（前者は読み切れなければ None）。"""
+    parts, rest = _read_pattern(pattern, fold, raw)
+    sure = None if rest else _compile([None if p is None else _char_regex(p[0]) for p in parts])
+    maybe = [None if p is None else _char_regex(p[1]) for p in parts]
+    return sure, _compile(maybe + [None] if rest else maybe)
+
+
+def _read_pattern(pattern: str, fold: bool, raw: bool) -> tuple[list[_Part | None], bool]:
+    """find の型を 1 字ずつの部品（None は *）に読む。真なら、その後ろは何にでも合いうる。"""
+    # raw: each character of the pattern stands for one byte
+    parts: list[_Part | None] = []
+    if len(pattern) > _MAX_PATTERN:
+        return parts, True
+    i = 0
+    while i < len(pattern):
+        char = pattern[i]
+        if char == "*":
+            parts.append(None)
+        elif char == "?":
+            parts.append(_ANY)
+        elif char == "\\" and i + 1 == len(pattern):
+            # glibc matches nothing to a trailing backslash, and a BSD find may match it to itself
+            parts.append(((frozenset(), False), (frozenset("\\"), False)))
+        elif char == "\\":
+            i += 1
+            parts.append(_literal(pattern[i], fold, raw))
+        elif char == "[":
+            bracket = _bracket(pattern, i, fold, raw)
+            if bracket is None:
+                return parts, True
+            part, i = bracket
+            parts.append(part)
+            continue
+        else:
+            parts.append(_literal(char, fold, raw))
+        i += 1
+    return parts, False
+
+
+def _literal(char: str, fold: bool, raw: bool) -> _Part:
+    """型の字 ``char``（エスケープした字も）の部品。"""
+    own = frozenset(char)
+    folds = _folds(char, raw)
+    cased = char.lower() != char.upper()
+    if not fold or not (cased or folds):
+        return (own, False), (own, False)
+    if char.isascii():
+        cases = frozenset((char.lower(), char.upper()))
+        # A Turkish locale folds I to a dotless i, so i and I may not match there; a non-ASCII
+        # letter such as the Kelvin sign may fold to an ASCII one
+        return (own if char in "iI" else cases, False), (cases, True)
+    # A byte that Latin-1 gives no case is read as itself and its ASCII folds only
+    return (own, False), (own | frozenset(folds), cased)
+
+
+def _folds(char: str, raw: bool) -> str:
+    """ASCII でない字（``raw`` ならバイト）``char`` に、大小の畳み方で合いうる ASCII の英字。"""
+    return (_BYTE_FOLDS if raw else _CHAR_FOLDS).get(char, "")
+
+
+def _bracket(pattern: str, start: int, fold: bool, raw: bool) -> tuple[_Part, int] | None:
+    """``pattern[start]`` の ``[`` から読んだ部品と続きの位置（find で読みの分かれる形は None）。"""
+    k = start + 1
+    caret = pattern[k : k + 1] == "^"
+    negate = caret or pattern[k : k + 1] == "!"
+    k += negate
+    if caret and pattern[k : k + 1] == "]":
+        # glibc with POSIXLY_CORRECT takes ^ as a member and closes the bracket at this ]
+        return None
+    items: list[tuple[str, ...]] = []
+    while pattern[k : k + 1] != "]" or not items:
+        if k >= len(pattern):
+            # An unclosed [ matches itself with glibc and makes the pattern match nothing on macOS
+            return ((frozenset(), False), (frozenset("["), False)), start + 1
+        read = _bracket_item(pattern, k)
+        # macOS drops a range that comes after a class in the same bracket
+        if read is None or (read[0][0] == "r" and any(i[0] in (":", "=") for i in items)):
+            return None
+        item, k = read
+        items.append(item)
+    reads = [
+        (char, _bracket_level(items, char, negate, caret, fold, raw)) for char in sorted(_ASCII)
+    ]
+    sure = frozenset(char for char, level in reads if level == 2)
+    maybe = frozenset(char for char, level in reads if level)
+    # Whether a bracket matches a non-ASCII character depends on the locale
+    return ((sure, False), (maybe, True)), k + 1
+
+
+def _bracket_item(pattern: str, k: int) -> tuple[tuple[str, ...], int] | None:
+    """角かっこの中の ``pattern[k]`` から読んだ要素と続きの位置（読みの分かれる形は None）。"""
+    if pattern[k] == "[" and pattern[k + 1 : k + 2] in (":", "=", "."):
+        kind = pattern[k + 1]
+        close = pattern.find(kind + "]", k + 2)
+        name = pattern[k + 2 : close]
+        known = name in _CLASSES if kind == ":" else len(name) == 1
+        # find versions differ on an unknown class, a longer name and a range from such an item
+        if close < 0 or not known or "\\" in name or _range_follows(pattern, close + 2):
+            return None
+        return (kind, name), close + 2
+    # macOS and glibc read a backslash in a bracket in different ways
+    if pattern[k] == "\\":
+        return None
+    if not _range_follows(pattern, k + 1):
+        return ("c", pattern[k]), k + 1
+    last = pattern[k + 2]
+    if last == "\\" or (last == "[" and pattern[k + 3 : k + 4] in (":", "=", ".")):
+        return None
+    return ("r", pattern[k], last), k + 3
+
+
+def _range_follows(pattern: str, k: int) -> bool:
+    return pattern[k : k + 1] == "-" and pattern[k + 1 : k + 2] not in ("]", "")
+
+
+def _bracket_level(
+    items: list[tuple[str, ...]], char: str, negate: bool, caret: bool, fold: bool, raw: bool
+) -> int:
+    """ASCII の字 ``char`` が角かっこに合うか（0 は合わない、1 は find によって、2 は合う）。"""
+    inner = max(_item_level(item, char, fold, raw) for item in items)
+    if not negate:
+        return inner
+    # glibc with POSIXLY_CORRECT takes a leading ^ as a member, not as a negation
+    other = max(inner, _item_level(("c", "^"), char, fold, raw)) if caret else 2 - inner
+    return 2 - inner if 2 - inner == other else 1
+
+
+def _item_level(item: tuple[str, ...], char: str, fold: bool, raw: bool) -> int:
+    """ASCII の字 ``char`` が角かっこの要素に合うか（0・1・2）。"""
+    kind, value = item[0], item[1]
+    folded = char.lower() if fold else char
+    if kind == "c":
+        if fold and char != value and char.lower() == value.lower() == "i":
+            # A Turkish locale folds I to a dotless i, so i and I may not match there
+            return 1
+        if value.isascii():
+            return 2 if folded == (value.lower() if fold else value) else 0
+        return 1 if fold and char in _folds(value, raw) else 0
+    if kind == "r":
+        return _range_level(value, item[2], char, fold)
+    if kind == ":":
+        # FreeBSD tests the folded character against the class, glibc the one in the name
+        members = _CLASSES[value]
+        here, there = char in members, folded in members
+        return 2 if here and there else 1 if here or there else 0
+    if kind in ("=", ".") and value.isascii():
+        if kind == "=" and {char, value} <= set("iIyY") and (char != value or fold and char == "I"):
+            # macOS takes i and y as equivalent in Lithuanian and Latvian, and folds I out of its
+            # own class in Turkish
+            return 1
+        if char == value:
+            return 2
+        # glibc compares these to the character as written, a BSD find to the folded one,
+        # and a locale may take characters that differ only in case as equivalent
+        return 1 if (fold or kind == "=") and char.lower() == value.lower() else 0
+    return 1
+
+
+def _range_level(low: str, high: str, char: str, fold: bool) -> int:
+    """ASCII の字 ``char`` が範囲 ``low``〜``high`` に入るか（0・1・2。端が英数字でなければ 1）。"""
+    if not (low + high).isalnum() or not (low + high).isascii():
+        return 1
+    seen = set()
+    for ranks in _range_orders(fold):
+        rank = ranks.get(char)
+        seen.add(rank is not None and ranks[low] <= rank <= ranks[high])
+    return 2 if seen == {True} else 0 if seen == {False} else 1
+
+
+@lru_cache(maxsize=2)
+def _range_orders(fold: bool) -> tuple[dict[str, int], ...]:
+    """macOS と GNU の find が C と UTF-8 の言語の設定で範囲に使う字の順。"""
+    # Each ranks the ASCII characters from low to high (ties share a rank), and a character with
+    # no rank is in no range whose ends are letters or digits; fold folds the ends and the character
+    lower = string.ascii_lowercase
+    other = "".join(c for c in sorted(_ASCII) if not c.isalnum())
+    code = {c: ord(c.lower() if fold else c) for c in _ASCII}
+    iso = [*string.digits, *([c + c.upper() for c in lower] if fold else [*lower, *lower.upper()])]
+    orders = [code, _ranks(iso)]
+    # GNU puts I and i below every other character in Turkish and Kurdish, and y in Latvian
+    for plain, folded in ((("I", "i"), ("I", "i")), (("i", "I"), ("Ii",)), (("y", "Y"), ("Yy",))):
+        rest = [group for group in iso if not set(group) & set("".join(plain))]
+        orders.append(_ranks([*(folded if fold else plain), other, *rest]))
+    # macOS orders letters as a dictionary does, Lithuanian and Latvian put y after i, Estonian z
+    # after s, and Turkish I before i
+    for seq, upper_first in (
+        (lower, ""),
+        ("abcdefghiyjklmnopqrstuvwxz", ""),
+        ("abcdefghijklmnopqrsztuvwxy", ""),
+        (lower, "i"),
+    ):
+        cases = [(c.upper(), c) if c in upper_first else (c, c.upper()) for c in seq]
+        letters = [a + b for a, b in cases] if fold else [k for pair in cases for k in pair]
+        orders.append(_ranks([*string.digits, *letters]))
+    return tuple(orders)
+
+
+def _ranks(groups: Sequence[str]) -> dict[str, int]:
+    """字の組の並びを、組ごとの順位にする（同じ組の字は同じ順位）。"""
+    return {char: rank for rank, group in enumerate(groups) for char in group}
+
+
+def _char_regex(chars: _Chars) -> str:
+    """部品が合う字（真なら ASCII でない字すべても）の 1 字の正規表現。"""
+    members, wide = chars
+    if wide:
+        # Spell a set with every non-ASCII character as the ASCII ones it leaves out
+        left = _spans(_ASCII - members)
+        return f"[^{left}]" if left else "."
+    body = _spans(members)
+    return f"[{body}]" if body else "(?!)"
+
+
+def _spans(chars: frozenset[str]) -> str:
+    """字の集まりを、続いた符号の範囲を並べた角かっこの中身にする。"""
+    spans: list[list[int]] = []
+    for code in sorted(map(ord, chars)):
+        if spans and spans[-1][1] == code - 1:
+            spans[-1][1] = code
+        else:
+            spans.append([code, code])
+    return "".join(f"\\U{low:08x}-\\U{high:08x}" for low, high in spans)
+
+
+def _compile(parts: list[str | None]) -> re.Pattern[str]:
+    """1 字の正規表現の並び（None は *）を、名前全体に合わせる正規表現にする。"""
+    runs = [""]
+    for part in parts:
+        if part is None:
+            runs.append("")
+        else:
+            runs[-1] += part
+    regex = runs[0]
+    if len(runs) > 1:
+        # Like fnmatch.translate: a run between stars takes the first place it fits, for good
+        regex += "".join(f"(?>.*?{run})" for run in runs[1:-1] if run) + ".*" + runs[-1]
+    return re.compile(regex, re.DOTALL)
 
 
 def _matches_below(shown: str, pattern: str, *, fold: bool) -> bool | None:
     """``shown`` の中のパスすべてについて、``pattern`` に当たるか（決まらなければ ``None``）。"""
     prefix = shown if shown.endswith("/") else shown + "/"
     if fold:
-        prefix, pattern = prefix.casefold(), pattern.casefold()
+        # The answer holds only when every locale's case folding gives it
+        pairs = zip(_case_folds(prefix), _case_folds(pattern), strict=True)
+        answers = {_matches_below(name, written, fold=False) for name, written in pairs}
+        return answers.pop() if len(answers) == 1 else None
     head = next((pattern[:i] for i, ch in enumerate(pattern) if ch in _GLOB), pattern)
     if not (prefix.startswith(head) or head.startswith(prefix)):
         return False
     # 中のパスは prefix の後に何かが続くので、head の後が * だけなら必ず当たる
     return True if pattern == head + "*" and prefix.startswith(head) else None
+
+
+def _case_folds(text: str) -> list[str]:
+    """``text`` を、C・トルコ語・ほかの UTF-8 の言語の設定の大小の畳み方で畳んだもの。"""
+    # The C locale folds ASCII letters only, and a Turkish locale folds I to a dotless i
+
+    def one(char: str, turkish: bool) -> str:
+        if turkish and char == "I":
+            return "ı"
+        low = "i" if char == "İ" else char.lower()
+        return low if len(low) == 1 else char
+
+    ascii_only = "".join(char.lower() if char.isascii() else char for char in text)
+    return [
+        ascii_only,
+        *("".join(one(char, turkish) for char in text) for turkish in (False, True)),
+    ]
 
 
 def _type_is(entry: FindEntry, letters: str, *, follow: bool) -> bool | None:

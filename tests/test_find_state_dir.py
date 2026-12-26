@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import os
 import shlex
 from pathlib import Path
 
 import pytest
 
-from satsumaestro.security import find_expr
+from satsumaestro.security import deletion_guard, find_expr
 from satsumaestro.security.deletion_guard import PROHIBITED_DELETION_PREFIX, check_bash
 
 
@@ -242,3 +243,150 @@ def test_paths_written_after_rm_in_an_exec_action_are_checked(
 )
 def test_paths_written_after_rm_that_stay_out_are_allowed(workspace: Path, command: str) -> None:
     assert check_bash(command, workspace) is None
+
+
+def test_an_exec_action_is_read_once_for_a_walk(workspace: Path) -> None:
+    """動作のコマンドは、たどる項目ごとでなく、式につき 1 回だけ読む。"""
+    read: list[list[str]] = []
+
+    def changes(words: list[str]) -> bool:
+        read.append(words)
+        return False
+
+    tokens = ["-exec", "ls", "{}", ";", "-name", "*.tmp", "-delete"]
+    expression = find_expr.FindExpression(tokens, changes)
+    assert expression.acts
+    assert expression.first_changed(".", workspace, workspace / ".satsuma") is None
+    assert read == [["ls", "{}"]]
+
+
+def test_each_exec_action_keeps_its_own_answer(workspace: Path) -> None:
+    """同じ語の動作が 2 つあっても、答えは動作ごとに持つ。"""
+    answers = iter([False, True])
+    tokens = ["-name", "*.md", "-exec", "x", ";", "-o", "-name", "*.json", "-exec", "x", ";"]
+    expression = find_expr.FindExpression(tokens, lambda words: next(answers))
+    state = workspace / ".satsuma"
+    assert expression.first_changed(".", workspace, state) == state / "settings.local.json"
+    assert expression.first_changed(".", workspace, state) == state / "settings.local.json"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "find . -exec l[s] {} \\; -name '*.tmp' -delete",
+        "find . -exec e[n]v l[s] {} \\; -name '*.tmp' -delete",
+    ],
+)
+def test_a_glob_program_name_is_not_read_again_for_each_entry(
+    workspace: Path, command: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """動作のグロブのコマンド名を読み直す回数は、状態ディレクトリの中の数で変わらない。"""
+    read: list[str] = []
+    names = deletion_guard._GlobReadings.names
+
+    def counted(self: deletion_guard._GlobReadings, name: str) -> list[str]:
+        read.append(name)
+        return names(self, name)
+
+    monkeypatch.setattr(deletion_guard._GlobReadings, "names", counted)
+    assert check_bash(command, workspace) is None
+    few = len(read)
+    for k in range(30):
+        (workspace / ".satsuma" / "sessions" / f"s{k}.tmp~").write_text("x\n")
+    read.clear()
+    assert check_bash(command, workspace) is None
+    assert len(read) == few
+
+
+@pytest.fixture
+def walks(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, Path]]:
+    """状態ディレクトリをたどった起点の書き方と、置いた場所。"""
+    seen: list[tuple[str, Path]] = []
+    walk = find_expr.FindExpression.first_changed
+
+    def counted(
+        self: find_expr.FindExpression, written: str, root: Path, start: Path, *, exact: bool = True
+    ) -> Path | None:
+        seen.append((written, root))
+        return walk(self, written, root, start, exact=exact)
+
+    monkeypatch.setattr(find_expr.FindExpression, "first_changed", counted)
+    return seen
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "find */.. -name '*.zzz' -delete",
+        "find src/.. build/.. src/__pycache__/../.. -name '*.zzz' -delete",
+        "find src/.. build/.. -name '*.zzz' -exec rm {} +",
+        "find src/.. build/.. -type f -name '*.zzz' -delete",
+        "find src/../ build/..// -name '*.zzz' -delete",
+    ],
+)
+def test_start_points_the_expression_cannot_tell_apart_get_one_walk(
+    workspace: Path, command: str, walks: list[tuple[str, Path]]
+) -> None:
+    """式から見分けの付かない起点（同じ場所・同じ最後の名前）は、1 回だけたどる。"""
+    assert check_bash(command, workspace) is None
+    assert len(walks) == 1
+
+
+@pytest.mark.parametrize("start", [".?/.?/.?", ".?/.. ../.?", ".?/.?/.?/.?/.?/.?"])
+def test_the_readings_of_a_start_point_in_an_unknown_place_share_a_walk(
+    workspace: Path, start: str, walks: list[tuple[str, Path]]
+) -> None:
+    """場所の分からない起点の読みは、置いた場所と最後の名前が同じなら 1 回だけたどる。"""
+    command = f"find . -maxdepth 1 -name build -execdir find {start} -name '*.zzz' -delete ';'"
+    assert check_bash(command, workspace) is None
+    seen = [(root, os.path.basename(written)) for written, root in walks]
+    assert len(seen) == len(set(seen))
+    assert {name for _, name in seen} == {"..", ".?"}
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "find src/.. build/.. -path 'build/../.satsuma/*' -delete",
+        "find src/.. build/.. -ipath 'BUILD/../.satsuma/*' -delete",
+        "find src/.. . -name .. -prune -o -name policy.md -exec rm {} +",
+        "find . src/.. -name . -prune -o -name policy.md -exec rm {} +",
+        "find src/.. build/.. src -name '*.md' -delete",
+    ],
+)
+def test_a_later_start_point_the_expression_reads_otherwise_is_still_judged(
+    workspace: Path, command: str
+) -> None:
+    """パスの条件があるときの書き方と、起点そのものの名前が違う起点は、別にたどる。"""
+    assert _refused(command, workspace)
+
+
+def test_a_path_test_walks_each_start_point(workspace: Path, walks: list[tuple[str, Path]]) -> None:
+    """パスの条件は起点の書き方の全体を見るので、書き方が違えば別にたどる。"""
+    assert check_bash("find src/.. build/.. -path '*.zzz' -delete", workspace) is None
+    assert [written for written, _ in walks] == ["src/..", "build/.."]
+
+
+def test_a_start_point_placed_elsewhere_is_walked_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """最後の名前が同じでも、置いた場所が違う起点は別にたどる。"""
+    home = tmp_path / "a" / "home" / ".satsuma"
+    home.mkdir(parents=True)
+    (home / "settings.json").write_text("{}\n")
+    monkeypatch.setenv("SATSUMA_CONFIG_HOME", str(home))
+    ws = tmp_path / "work"
+    ws.mkdir()
+    assert check_bash("find ../a/. -maxdepth 2 -name settings.json -delete", ws) is None
+    assert _refused("find ../a/. ../a/home/. -maxdepth 2 -name settings.json -delete", ws)
+
+
+def test_each_state_directory_under_a_start_point_is_walked(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """同じ起点の下に状態ディレクトリが 2 つあれば、どちらもたどる。"""
+    home = workspace / "cfg" / ".satsuma"
+    home.mkdir(parents=True)
+    (home / "settings.json").write_text("{}\n")
+    monkeypatch.setenv("SATSUMA_CONFIG_HOME", str(home))
+    assert _refused("find . -name settings.json -delete", workspace)

@@ -23,6 +23,8 @@ with local LLMs (Ollama, LM Studio, llama.cpp) and
 
 - **Designed for local LLMs.** The instructions you give the harness and the results it generates
   can stay on your machine, without being sent anywhere else.
+- **SWE-bench Verified results.** On all 500 tasks with a local model (gpt-oss:120b, reasoning
+  effort medium), SATSUMAESTRO 0.5.5.1 resolved 246 (49.2%).
 - **Solves tasks with fewer tokens.** On all 225 Aider Polyglot tasks with the same model
   (gpt-oss:120b), it passed about as many as OpenCode (212 against 219) with about half the tokens
   per passed task (104K against 221K).

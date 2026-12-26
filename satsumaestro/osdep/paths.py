@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import fnmatch
 import ntpath
 import os
 from collections.abc import Mapping, Sequence
@@ -11,6 +10,7 @@ from typing import NamedTuple
 from urllib.parse import unquote, urlparse
 
 from satsumaestro.osdep.host import Host, current_host
+from satsumaestro.osdep.shell_glob import may_match
 
 
 def display(rel: PurePath) -> str:
@@ -345,7 +345,7 @@ def _may_be(part: str, name: str) -> bool:
     """名前 ``part``（グロブでもよい）が ``name`` を指し得るか（大小は区別しない）。"""
     folded = part.casefold()
     if _GLOB_CHARS & set(part):
-        return fnmatch.fnmatchcase(name, folded)
+        return may_match(name, folded)
     return folded == name
 
 

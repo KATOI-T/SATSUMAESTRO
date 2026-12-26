@@ -16,12 +16,14 @@ from satsumaestro.security.auto_allow import (
 )
 from satsumaestro.security.deletion_guard import (
     _DIR_ACTIONS,
+    _GLOB_CHARS,
     _absolute,
     _as_read,
     _directory_change,
     _expand,
     _find_actions,
     _find_reaches_state,
+    _GlobReadings,
     _Here,
     _in_agent_state,
     _in_shell,
@@ -34,6 +36,7 @@ from satsumaestro.security.deletion_guard import (
     _scripts,
     _sets_cdpath,
     _settled,
+    _target,
     _unwrap,
     _where,
     arch_command_start,
@@ -96,10 +99,16 @@ def check_tool(name: str, path: str, cwd: Path, *, visible: Iterable[Path] = ())
     if name not in _WRITE_TOOL_PATH_FIELDS or not path:
         return None
     workspace = cwd.resolve()
-    for target in _expand(path, workspace):
+    for target in _tool_targets(path, workspace):
         if _guarded(target, workspace, visible):
             return _reason(target)
     return None
+
+
+def _tool_targets(path: str, workspace: Path) -> list[Path]:
+    """書き込みツールが書く対象（ツールはグロブを展開しないので、書いたとおりのパス）。"""
+    target = _target(path, workspace)
+    return [] if target is None else [target]
 
 
 def plan_dir_guidance(name: str, path: str, cwd: Path, plan_file: str) -> str | None:
@@ -109,7 +118,7 @@ def plan_dir_guidance(name: str, path: str, cwd: Path, plan_file: str) -> str | 
     workspace = cwd.resolve()
     plan_dir = Path(plan_file).parent
     resolved = (workspace / plan_dir).resolve()
-    if not any(target.parent == resolved for target in _expand(path, workspace)):
+    if not any(target.parent == resolved for target in _tool_targets(path, workspace)):
         return None
     return PLAN_DIR_WRITE_GUIDANCE.format(plan_dir=plan_dir.as_posix(), plan_file=plan_file)
 
@@ -138,7 +147,7 @@ def config_file_tool(name: str, path: str, cwd: Path) -> Path | None:
     if name not in _WRITE_TOOL_PATH_FIELDS or not path:
         return None
     workspace = cwd.resolve()
-    return next((t for t in _expand(path, workspace) if is_config_file(t, workspace)), None)
+    return next((t for t in _tool_targets(path, workspace) if is_config_file(t, workspace)), None)
 
 
 def config_file_bash(command: str, cwd: Path) -> Path | None:
@@ -208,7 +217,8 @@ def _mentions(command: str, workspace: Path, find_patterns: bool) -> tuple[list[
     if tokens is None:
         return [], []
     starts = start_places(workspace)
-    return _paths_and_place(tokens, starts, find_patterns, 0, unplaced)[0], unplaced
+    globs = _GlobReadings()
+    return _paths_and_place(tokens, starts, find_patterns, 0, unplaced, globs)[0], unplaced
 
 
 def _paths_and_place(
@@ -217,6 +227,7 @@ def _paths_and_place(
     find_patterns: bool,
     depth: int,
     unplaced: list[str],
+    globs: _GlobReadings,
     *,
     functions: command_words.Functions | None = None,
     cdpath: bool = False,
@@ -251,6 +262,7 @@ def _paths_and_place(
             find_patterns,
             depth + 1,
             unplaced,
+            globs,
             functions=known,
             cdpath=cdpath,
         )
@@ -265,10 +277,11 @@ def _paths_and_place(
                 unplaced.append(written)
                 continue
             for raw, place in reads:
+                # A write may make the name as written, so it counts before it is there
                 if place is not None:
-                    paths.extend(_expand(raw, place))
+                    paths.extend(_expand(raw, place, missing=True))
                 elif _absolute(raw) or raw.startswith("$"):
-                    paths.extend(_expand(raw, Path("/")))
+                    paths.extend(_expand(raw, Path("/"), missing=True))
                 else:
                     unplaced.append(raw)
 
@@ -288,6 +301,10 @@ def _paths_and_place(
         # find の -exec などが動かすコマンドも読む（{} で渡す物は _find_writes_state が見る）
         for action, action_words in _find_actions(inner_args) if inner == "find" else []:
             read(shlex.join(action_words), [None] if action in _DIR_ACTIONS else bases)
+        # A glob name is read again as each wrapper, shell, cd or eval it may expand to
+        globbed = [
+            to for text in globs.texts(inner, inner_args, here_strings) for to in read(text, bases)
+        ]
         owners.extend([(inner, inner_args, bases, heres)] * heredocs)
         here_strings, heredocs = [], 0
         if not words:
@@ -307,6 +324,8 @@ def _paths_and_place(
             places[scope] = heres = _settled(heres, moved_to, conditional)
         elif body is not None:
             places[scope] = heres = _settled(heres, read(body, heres), True)
+        elif any(c in own for c in _GLOB_CHARS):
+            places[scope] = heres = _settled(heres, globbed, True)
         words.clear()
 
     redirect: str | None = None
@@ -346,6 +365,8 @@ def _paths_and_place(
             if owner is not None:
                 for script in _scripts(owner[0], owner[1], [tok.text]):
                     read(script, owner[2])
+                for text in globs.texts(owner[0], owner[1], [tok.text]):
+                    read(text, owner[2])
             if tok.kind == "heredoc":
                 # 本文の置き換えは、渡す先のコマンドが動く前に、その場所で動く
                 for inner in command_words.substitutions(tok.text):
