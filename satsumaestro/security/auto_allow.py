@@ -14,7 +14,8 @@ from typing import Literal
 
 from satsumaestro.config.models import PermissionConfig
 from satsumaestro.osdep.paths import foreign_share
-from satsumaestro.osdep.shell import host_path
+from satsumaestro.osdep.shell import child_homes, host_path
+from satsumaestro.osdep.shell_glob import path_globs
 from satsumaestro.security.deletion_guard import _as_read
 from satsumaestro.security.jail import WorkspaceJail
 from satsumaestro.security.policy import _glob_to_regex
@@ -190,8 +191,21 @@ _AUTO_ALLOW_COMMANDS = _NO_PATH_ARG_COMMANDS | _PATH_ARG_COMMANDS
 
 _SEPARATORS = frozenset({";", "&&", "||", "|"})
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
-_BRACE_EXPANSION = re.compile(r"\{[^{}]*(?:,|\.\.)[^{}]*\}")
+# A pair of braces with no brace inside, which bash reads as a sequence such as {1..3}
+_BRACE_PAIR = re.compile(r"\{([^{}]*)\}")
 _GLOB_CHARS = frozenset("*?[")
+# A glob word that starts with one of these may expand to a file name that begins with a dash
+_OPTION_GLOB_STARTS = frozenset("-*?[")
+
+
+def _brace_word(word: str) -> bool:
+    """bash がブレースで展開しうる語か（引用は見えないので、間の { と } は問わない）。"""
+    # A comma between two braces, read in one pass each: a regex backtracks on long words
+    _, _, opened = word.partition("{")
+    _, comma, rest = opened.partition(",")
+    if comma and "}" in rest:
+        return True
+    return any(".." in pair.group(1) for pair in _BRACE_PAIR.finditer(word))
 
 
 def _forbidden_option(tok: str, prefixes: tuple[str, ...], short: frozenset[str]) -> bool:
@@ -419,7 +433,12 @@ _RULES: dict[str, CommandRule] = {
     "hostname": CommandRule(
         forbidden_prefixes=("--file",), forbidden_short=frozenset({"F"}), max_positionals=0
     ),
-    "jq": CommandRule(extra=_jq_rule),
+    # -f and --run-tests read programs from a file, and -L names the folders modules are read from
+    "jq": CommandRule(
+        indirect_prefixes=("--from-file", "--library-path", "--run-tests"),
+        indirect_short=frozenset({"f", "L"}),
+        extra=_jq_rule,
+    ),
     "arch": CommandRule(extra=_arch_rule),
 }
 _RULES["egrep"] = _RULES["grep"]
@@ -663,14 +682,14 @@ def _check_path(
     """``tok`` が workspace 内へ解決されるか検査し、秘密該当を ``hits`` へ積む。"""
     if tok.startswith("~") or "=~" in tok or ":~" in tok:
         return f"tilde expansion: {tok}"
-    if _BRACE_EXPANSION.search(tok):
-        return f"brace expansion: {tok}"
+    # A word bash may expand by braces is refused after it is read as written,
+    # so a secret name is still reported as a secret
+    why = f"brace expansion: {tok}" if _brace_word(tok) else None
     # Windows の Git Bash は .. を自分の名前空間で畳み、/proc/self/cwd を今の場所と読む。
     # 読み方のどれでも、作業場所の中で秘密でないときだけ通す
     reads = _as_read(tok, cwd)
     if reads is None:
-        return f"path read through a link: {tok}"
-    why: str | None = None
+        return why or f"path read through a link: {tok}"
     for text, place in reads:
         if place is None:
             if secrets.matches(text):
@@ -845,7 +864,7 @@ def _value_follows(tok: str, takes: frozenset[str]) -> bool | None:
 def _apply_cd(
     seg: _Segment, cwd: Path, names: list[Path], jail: WorkspaceJail, env: Mapping[str, str]
 ) -> tuple[Path | None, list[Path], str | None]:
-    """``cd`` を検査し、以降のセグメントが基準にする cwd と、シェルがそこを呼ぶ名前を返す。"""
+    """``cd`` を検査し、後ろの基準の cwd と、シェルがそこを呼ぶ名前と、後で断る理由を返す。"""
     if seg.sep_before not in (None, ";", "&&") or seg.sep_after not in (None, ";", "&&"):
         return None, [], "cd combined with | or ||"
     if "CDPATH" in env:
@@ -857,8 +876,10 @@ def _apply_cd(
     if any(f not in ("-L", "-P") for f in flags) or not targets or targets[0].startswith("-"):
         return None, [], "cd requires exactly one directory"
     tok = targets[0]
-    if tok.startswith("~") or _BRACE_EXPANSION.search(tok) or any(c in tok for c in _GLOB_CHARS):
+    if tok.startswith("~") or any(c in tok for c in _GLOB_CHARS):
         return None, [], f"cd target not literal: {tok}"
+    # A target bash may expand by braces is read as written, and refused after the paths are checked
+    later = f"cd target not literal: {tok}" if _brace_word(tok) else None
     # Git Bash の cd は .. を場所の名前の上で畳む。置き場所の外へ上がる cd とリンクを通る cd は、
     # 後ろのコマンドの場所を決められない
     if _as_read(tok, cwd) != [(tok, cwd)]:
@@ -879,13 +900,13 @@ def _apply_cd(
         # -P は書いたパスを OS がそのまま辿るので、無い名前や入れない名前の後の .. で戻れない
         if not os.path.isdir(candidate):
             return None, [], f"cd target cannot be entered: {tok}"
-        return resolved, [resolved], None
+        return resolved, [resolved], later
     # cd は .. を、シェルが今の場所を呼ぶ名前の上で畳んでから移る（リンクの中からの .. は
     # リンクのある場所）。どの名前から畳んでも、リンクの先から辿った場所と同じときだけ通す
     moved = [_named_target(name, tok) for name in names]
     if any(m is None or not os.path.isdir(m) or m.resolve() != resolved for m in moved):
         return None, [], f"cd through a link: {tok}"
-    return resolved, list(dict.fromkeys(m for m in moved if m is not None)), None
+    return resolved, list(dict.fromkeys(m for m in moved if m is not None)), later
 
 
 def _named_target(name: Path, tok: str) -> Path | None:
@@ -915,6 +936,107 @@ def _start_names(root: Path, env: Mapping[str, str]) -> list[Path]:
     if named is not None:
         names.append(named)
     return list(dict.fromkeys(names))
+
+
+def _option_glob(args: list[str], cwd: Path) -> str | None:
+    """シェルが ``cwd`` の ``-`` で始まる名前に展開しうるグロブの語があれば、断る理由を返す。"""
+    words = [a for a in args if a[:1] in _OPTION_GLOB_STARTS and any(c in a for c in _GLOB_CHARS)]
+    if not words:
+        return None
+    # Shells read brackets and ranges differently, so any such name counts, matched or not
+    try:
+        with os.scandir(cwd) as entries:
+            dashed = any(entry.name.startswith("-") for entry in entries)
+    except OSError:
+        dashed = True
+    return f"glob the shell may expand to an option: {words[0]}" if dashed else None
+
+
+def _counted_glob(rule: CommandRule | None, args: list[str]) -> str | None:
+    """引数の数を数える規則のコマンドに、シェルが複数の語に展開しうるグロブの語があれば、断る理由を返す。"""
+    if rule is None or rule.max_positionals is None:
+        return None
+    # The rule counts the words as written, so a glob in any place may add an operand
+    word = next((a for a in args if any(c in a for c in _GLOB_CHARS)), None)
+    return None if word is None else f"glob the shell may expand to several arguments: {word}"
+
+
+def _option_brace(head: str, rule: CommandRule | None, args: list[str]) -> str | None:
+    """規則かパスの検査のあるコマンドに、シェルがブレースで展開しうるオプションの語があれば、断る理由を返す。"""
+    if rule is None and head not in _PATH_ARG_COMMANDS:
+        return None
+    # The rules compare an option as written, and bash may make other options of such a word
+    word = next((a for a in args if a.startswith("-") and _brace_word(a)), None)
+    return None if word is None else f"option the shell may expand by braces: {word}"
+
+
+# An include or import directive of jq: the word where a directive may stand, and a string after it
+_JQ_MODULE = re.compile(r'(?:^|;)\s*(?:include|import)\b[^"]*"', re.MULTILINE)
+# The environment in a program jq is handed as a file name (after a dot, env is a field)
+_JQ_ENV_NAME = re.compile(r"(?<![.\w])env\b|\$ENV\b")
+
+
+def _jq_module(word: str) -> bool:
+    """``word`` に、jq が読む位置の include か import の指示があるか。"""
+    # A directive ends at a quote, so the search stops at the last one and stays linear
+    return _JQ_MODULE.search(word, 0, word.rfind('"') + 1) is not None
+
+
+def _jq_reads_elsewhere(head: str, args: list[str], cwd: Path, jail: WorkspaceJail) -> str | None:
+    """jq がモジュールを読むか、グロブがプログラムになる名前に展開されうれば、断る理由を返す。"""
+    if head != "jq":
+        return None
+    for tok in args:
+        if _jq_module(tok):
+            return "jq include or import reads a module"
+        if not any(c in tok for c in _GLOB_CHARS):
+            continue
+        globs = path_globs(tok)
+        if globs is None:
+            return f"glob that may stand for too many names: {tok}"
+        # The shell hands jq the names a glob matches, and the first of them may be its program
+        for one in globs:
+            word = host_path(one)
+            # A glob on another share is refused untouched: to list it sends the sign-in there
+            if foreign_share(word, jail.root):
+                return f"outside workspace: {word}"
+            for name in glob.iglob(word, root_dir=str(cwd)):
+                if _JQ_ENV_NAME.search(name) or _jq_module(name):
+                    return f"glob the shell may expand to a jq program: {tok}"
+    return None
+
+
+def _in_workspace(path: Path, jail: WorkspaceJail) -> bool:
+    """``path`` がリンクを辿った先で作業場所の中か（辿れないパスは中とみなす）。"""
+    try:
+        jail.resolve(path, allow_hidden=True)
+    except (UnusablePathError, OSError, RuntimeError):
+        return True
+    except PathEscapeError:
+        return False
+    return True
+
+
+def _jq_home_file(head: str, cwd: Path, jail: WorkspaceJail, env: Mapping[str, str]) -> str | None:
+    """jq が起動のたびに読むホームの ``.jq`` のファイルが作業場所の中にあれば、断る理由を返す。"""
+    if head != "jq":
+        return None
+    homes = child_homes(env)
+    if homes is None:
+        return "jq may read the file .jq of a home folder the environment does not name"
+    for home in homes:
+        # jq reads a relative HOME from where it runs, and an empty one there or at the root
+        for word in [home] + (["/"] if home == "" else []):
+            # A home on another share is refused unseen: jq would read its .jq from there
+            if foreign_share(host_path(word), jail.root):
+                return "jq may read the file .jq of a home folder on another share"
+            folder = _word_path(word, cwd)
+            start = folder / ".jq"
+            if not os.path.lexists(start) or os.path.isdir(start):
+                continue
+            if _in_workspace(folder, jail) or _in_workspace(start, jail):
+                return "jq reads the file .jq of a home folder in the workspace"
+    return None
 
 
 _CONTROL = re.compile(r"[\x00-\x08\x0a-\x1f\x7f]")
@@ -957,6 +1079,11 @@ def evaluate_auto_allow(
         args = seg.words[1:]
         rule = _RULES.get(head)
         why = rule.violation(args, cwd) if rule is not None else None
+        if why is None:
+            why = _counted_glob(rule, args) or _option_glob(args, cwd)
+            why = why or _option_brace(head, rule, args)
+            why = why or _jq_reads_elsewhere(head, args, cwd, jail)
+            why = why or _jq_home_file(head, cwd, jail, env)
         if why is not None:
             # A rule refuses the command after its paths are checked, so a secret one is still named
             unresolved = unresolved or f"{head}: {why}"
@@ -966,6 +1093,8 @@ def evaluate_auto_allow(
             new_cwd, names, why = _apply_cd(seg, cwd, names, jail, env)
             if new_cwd is None:
                 return _reject(f"cd: {why}")
+            if why is not None:
+                unresolved = unresolved or f"cd: {why}"
             cwd = new_cwd
         elif head == "git":
             paths, why = _git_candidates(args)

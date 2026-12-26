@@ -8,6 +8,7 @@ import itertools
 import json
 import logging
 import math
+import os
 import re
 import signal
 import statistics
@@ -178,6 +179,7 @@ from satsumaestro.security.enforcer import PermissionMode, classify, mode_le
 from satsumaestro.security.external_reads import WEB_TOOLS, ExternalReads
 from satsumaestro.security.jail import PATH_ESCAPE_PREFIX, WorkspaceJail
 from satsumaestro.security.policy import PermissionOutcome, PermissionPolicy, rule_input
+from satsumaestro.security.sandbox import bash_environment, isolation_for
 from satsumaestro.security.self_invocation_guard import (
     PROHIBITED_SELF_INVOCATION_GUIDANCE,
     PROHIBITED_SELF_INVOCATION_REPEAT,
@@ -2816,11 +2818,13 @@ class ConversationRuntime:
                 and self.config.permission.bash_auto_allow == "read-only"
             ):
                 command = str(getattr(effective_input, "command", ""))
+                # The check reads the environment that the bash tool hands to the command
+                base = self._ctx.env if self._ctx.env is not None else os.environ
                 verdict_aa = evaluate_auto_allow(
                     command,
                     jail=self._ctx.jail,
                     secrets=self._secret_matcher,
-                    env=self._ctx.env,
+                    env=bash_environment(base, isolation=isolation_for(self.config.sandbox)),
                 )
                 if verdict_aa.kind == "allow":
                     outcome = PermissionOutcome(

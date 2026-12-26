@@ -139,6 +139,20 @@ def shell_temp(host: Host | None = None) -> str | None:
     return temp or _windows_directory()
 
 
+def child_homes(env: Mapping[str, str], host: Host | None = None) -> list[str] | None:
+    """``env`` のシェルのコマンドが ``HOME`` として読みうる値（決められなければ ``None``）。"""
+    if "HOME" in env:
+        return [env["HOME"]]
+    if not (host or current_host()).is_windows:
+        return []
+    # Git Bash sets a missing HOME from HOMEDRIVE with HOMEPATH, if both are set, or USERPROFILE
+    both = "HOMEDRIVE" in env and "HOMEPATH" in env
+    drive_home = env["HOMEDRIVE"] + env["HOMEPATH"] if both else ""
+    homes = [home for home in (drive_home, env.get("USERPROFILE", "")) if home]
+    # With none named it takes the home of the user's account, which is not known here
+    return homes or None
+
+
 # Git Bash が名前だけで起こせる実行ファイルの拡張子（rm と rm.exe は同じ物）
 _EXECUTABLE_SUFFIXES = (".exe", ".com", ".bat", ".cmd")
 # Windows でだけ、後ろの引数をコマンドとして起こす包み（winpty は Git for Windows に付く）
