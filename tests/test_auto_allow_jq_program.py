@@ -363,5 +363,5 @@ def test_a_long_filter_of_import_words_with_no_quote_after_them_is_read_quickly(
     # Each import was read to the end of the word, which took over 3 seconds on this one
     word = '"' + ";import " * 40_000
     start = time.perf_counter()
-    assert _jq_reads_elsewhere("jq", [word], ws) is None
+    assert _jq_reads_elsewhere("jq", [word], ws, WorkspaceJail(ws)) is None
     assert time.perf_counter() - start < 1.0

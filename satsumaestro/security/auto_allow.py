@@ -982,7 +982,7 @@ def _jq_module(word: str) -> bool:
     return _JQ_MODULE.search(word, 0, word.rfind('"') + 1) is not None
 
 
-def _jq_reads_elsewhere(head: str, args: list[str], cwd: Path) -> str | None:
+def _jq_reads_elsewhere(head: str, args: list[str], cwd: Path, jail: WorkspaceJail) -> str | None:
     """jq がモジュールを読むか、グロブがプログラムになる名前に展開されうれば、断る理由を返す。"""
     if head != "jq":
         return None
@@ -996,7 +996,11 @@ def _jq_reads_elsewhere(head: str, args: list[str], cwd: Path) -> str | None:
             return f"glob that may stand for too many names: {tok}"
         # The shell hands jq the names a glob matches, and the first of them may be its program
         for one in globs:
-            for name in glob.iglob(host_path(one), root_dir=str(cwd)):
+            word = host_path(one)
+            # A glob on another share is refused untouched: to list it sends the sign-in there
+            if foreign_share(word, jail.root):
+                return f"outside workspace: {word}"
+            for name in glob.iglob(word, root_dir=str(cwd)):
                 if _JQ_ENV_NAME.search(name) or _jq_module(name):
                     return f"glob the shell may expand to a jq program: {tok}"
     return None
@@ -1019,8 +1023,11 @@ def _jq_home_file(head: str, cwd: Path, jail: WorkspaceJail, env: Mapping[str, s
         return None
     for home in child_homes(env):
         # jq reads a relative HOME from where it runs, and an empty one there or at the root
-        folders = [_word_path(home, cwd)] + ([_word_path("/", cwd)] if home == "" else [])
-        for folder in folders:
+        for word in [home] + (["/"] if home == "" else []):
+            # A home on another share is refused unseen: jq would read its .jq from there
+            if foreign_share(host_path(word), jail.root):
+                return "jq may read the file .jq of a home folder on another share"
+            folder = _word_path(word, cwd)
             start = folder / ".jq"
             if not os.path.lexists(start) or os.path.isdir(start):
                 continue
@@ -1071,7 +1078,8 @@ def evaluate_auto_allow(
         why = rule.violation(args, cwd) if rule is not None else None
         if why is None:
             why = _counted_glob(rule, args) or _option_glob(args, cwd)
-            why = why or _option_brace(head, rule, args) or _jq_reads_elsewhere(head, args, cwd)
+            why = why or _option_brace(head, rule, args)
+            why = why or _jq_reads_elsewhere(head, args, cwd, jail)
             why = why or _jq_home_file(head, cwd, jail, env)
         if why is not None:
             # A rule refuses the command after its paths are checked, so a secret one is still named
