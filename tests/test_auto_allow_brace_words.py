@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import random
+import re
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -16,6 +19,7 @@ from satsumaestro.security.auto_allow import (
     _DEFAULT_SECRET_PATTERNS,
     AutoAllowVerdict,
     SecretMatcher,
+    _brace_word,
     evaluate_auto_allow,
 )
 from satsumaestro.security.enforcer import PermissionMode
@@ -329,3 +333,45 @@ async def test_the_runtime_asks_before_a_find_that_may_delete(ws: Path) -> None:
     command = "find . -name victim.txt {-delete,-name,x{}}"
     assert await _asked(ws, PermissionMode.WORKSPACE_WRITE, command) == [command]
     assert (ws / "victim.txt").exists()
+
+
+@pytest.mark.parametrize(
+    "word",
+    ["{a,b}", "{a{b,c}", "{a,b{c}", "a{,}", "{{,}", "{a}{b,c}", "{1..3}", "x{a{1..3}", "{..}"],
+)
+def test_a_comma_between_two_braces_or_a_sequence_in_one_pair_is_a_brace_word(word: str) -> None:
+    assert _brace_word(word)
+
+
+@pytest.mark.parametrize(
+    "word",
+    ["", "{}", "{a}b,c", "},{", "{a,b", "a,b}", "{1..{3}", "{a..b", "{.}.{.}", "{1}..{0}"],
+)
+def test_a_word_without_them_is_not_a_brace_word(word: str) -> None:
+    assert not _brace_word(word)
+
+
+def test_the_walk_over_a_word_answers_as_the_pattern_it_replaced() -> None:
+    pattern = re.compile(r"\{.*,.*\}|\{[^{}]*\.\.[^{}]*\}")
+    rng = random.Random(1226)
+    words = ["".join(rng.choices("{},.ab-", k=rng.randrange(14))) for _ in range(20_000)]
+    assert [word for word in words if _brace_word(word) != bool(pattern.search(word))] == []
+
+
+_LONG_WORDS = {"commas": "{" * 2_000 + "," * 2_000, "dots": "{" + ".." * 20_000}
+
+
+@pytest.mark.parametrize("shape", sorted(_LONG_WORDS))
+@pytest.mark.parametrize("form", ['hostname "-{}"', 'cat "{}"', 'sort "-{}" a.txt', 'cd "{}"'])
+def test_a_long_word_with_no_closing_brace_is_read_quickly(ws: Path, form: str, shape: str) -> None:
+    # The pattern tried each brace against each comma, and took over 2 seconds on these words
+    start = time.perf_counter()
+    verdict = _verdict(form.replace("{}", _LONG_WORDS[shape]), ws)
+    assert time.perf_counter() - start < 1.0
+    assert "brace" not in verdict.reason
+
+
+def test_a_long_word_the_shell_may_expand_is_still_not_read_only(ws: Path) -> None:
+    word = "{" * 2_000 + "," * 2_000 + "}"
+    assert _REASON in _verdict(f'cat "{word}"', ws).reason
+    assert "by braces" in _verdict(f'sort "-{word}" a.txt', ws).reason

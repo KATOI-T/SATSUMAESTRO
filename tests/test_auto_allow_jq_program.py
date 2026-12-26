@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import os
+import random
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -17,8 +19,11 @@ from satsumaestro.prompt.builder import SystemPromptBuilder
 from satsumaestro.security import state_write_guard
 from satsumaestro.security.auto_allow import (
     _DEFAULT_SECRET_PATTERNS,
+    _JQ_MODULE,
     AutoAllowVerdict,
     SecretMatcher,
+    _jq_module,
+    _jq_reads_elsewhere,
     evaluate_auto_allow,
 )
 from satsumaestro.security.enforcer import PermissionMode
@@ -339,3 +344,24 @@ async def test_the_runtime_asks_before_it_runs_such_a_program(
     with pytest.raises(MaxIterationsError):
         await runtime.run_turn("go", prompter=prompter)  # type: ignore[arg-type]
     assert prompter.calls == [command]
+
+
+def test_the_module_search_that_stops_at_the_last_quote_answers_as_the_whole_search() -> None:
+    rng = random.Random(1226)
+    pieces = [";", '"', " ", "import", "include", "x", "\n", "."]
+    words = ["".join(rng.choices(pieces, k=rng.randrange(9))) for _ in range(20_000)]
+    assert [word for word in words if _jq_module(word) != bool(_JQ_MODULE.search(word))] == []
+    assert any(_jq_module(word) for word in words)
+
+
+@pytest.mark.parametrize("word", ['include "', 'x; import "', 'import "a" as b; b::x'])
+def test_a_directive_that_ends_at_the_last_quote_is_a_module(word: str) -> None:
+    assert _jq_module(word)
+
+
+def test_a_long_filter_of_import_words_with_no_quote_after_them_is_read_quickly(ws: Path) -> None:
+    # Each import was read to the end of the word, which took over 3 seconds on this one
+    word = '"' + ";import " * 40_000
+    start = time.perf_counter()
+    assert _jq_reads_elsewhere("jq", [word], ws) is None
+    assert time.perf_counter() - start < 1.0

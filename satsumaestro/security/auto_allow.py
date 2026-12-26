@@ -191,12 +191,21 @@ _AUTO_ALLOW_COMMANDS = _NO_PATH_ARG_COMMANDS | _PATH_ARG_COMMANDS
 
 _SEPARATORS = frozenset({";", "&&", "||", "|"})
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
-# A word bash may expand by braces: a comma between two braces, or a sequence such as {1..3}.
-# Quotes are not seen here, so a brace between the two may be a quoted one
-_BRACE_WORD = re.compile(r"\{.*,.*\}|\{[^{}]*\.\.[^{}]*\}")
+# A pair of braces with no brace inside, which bash reads as a sequence such as {1..3}
+_BRACE_PAIR = re.compile(r"\{([^{}]*)\}")
 _GLOB_CHARS = frozenset("*?[")
 # A glob word that starts with one of these may expand to a file name that begins with a dash
 _OPTION_GLOB_STARTS = frozenset("-*?[")
+
+
+def _brace_word(word: str) -> bool:
+    """bash がブレースで展開しうる語か（引用は見えないので、間の { と } は問わない）。"""
+    # A comma between two braces, read in one pass each: a regex backtracks on long words
+    _, _, opened = word.partition("{")
+    _, comma, rest = opened.partition(",")
+    if comma and "}" in rest:
+        return True
+    return any(".." in pair.group(1) for pair in _BRACE_PAIR.finditer(word))
 
 
 def _forbidden_option(tok: str, prefixes: tuple[str, ...], short: frozenset[str]) -> bool:
@@ -675,7 +684,7 @@ def _check_path(
         return f"tilde expansion: {tok}"
     # A word bash may expand by braces is refused after it is read as written,
     # so a secret name is still reported as a secret
-    why = f"brace expansion: {tok}" if _BRACE_WORD.search(tok) else None
+    why = f"brace expansion: {tok}" if _brace_word(tok) else None
     # Windows の Git Bash は .. を自分の名前空間で畳み、/proc/self/cwd を今の場所と読む。
     # 読み方のどれでも、作業場所の中で秘密でないときだけ通す
     reads = _as_read(tok, cwd)
@@ -870,7 +879,7 @@ def _apply_cd(
     if tok.startswith("~") or any(c in tok for c in _GLOB_CHARS):
         return None, [], f"cd target not literal: {tok}"
     # A target bash may expand by braces is read as written, and refused after the paths are checked
-    later = f"cd target not literal: {tok}" if _BRACE_WORD.search(tok) else None
+    later = f"cd target not literal: {tok}" if _brace_word(tok) else None
     # Git Bash の cd は .. を場所の名前の上で畳む。置き場所の外へ上がる cd とリンクを通る cd は、
     # 後ろのコマンドの場所を決められない
     if _as_read(tok, cwd) != [(tok, cwd)]:
@@ -957,7 +966,7 @@ def _option_brace(head: str, rule: CommandRule | None, args: list[str]) -> str |
     if rule is None and head not in _PATH_ARG_COMMANDS:
         return None
     # The rules compare an option as written, and bash may make other options of such a word
-    word = next((a for a in args if a.startswith("-") and _BRACE_WORD.search(a)), None)
+    word = next((a for a in args if a.startswith("-") and _brace_word(a)), None)
     return None if word is None else f"option the shell may expand by braces: {word}"
 
 
@@ -967,12 +976,18 @@ _JQ_MODULE = re.compile(r'(?:^|;)\s*(?:include|import)\b[^"]*"', re.MULTILINE)
 _JQ_ENV_NAME = re.compile(r"(?<![.\w])env\b|\$ENV\b")
 
 
+def _jq_module(word: str) -> bool:
+    """``word`` に、jq が読む位置の include か import の指示があるか。"""
+    # A directive ends at a quote, so the search stops at the last one and stays linear
+    return _JQ_MODULE.search(word, 0, word.rfind('"') + 1) is not None
+
+
 def _jq_reads_elsewhere(head: str, args: list[str], cwd: Path) -> str | None:
     """jq がモジュールを読むか、グロブがプログラムになる名前に展開されうれば、断る理由を返す。"""
     if head != "jq":
         return None
     for tok in args:
-        if _JQ_MODULE.search(tok):
+        if _jq_module(tok):
             return "jq include or import reads a module"
         if not any(c in tok for c in _GLOB_CHARS):
             continue
@@ -982,7 +997,7 @@ def _jq_reads_elsewhere(head: str, args: list[str], cwd: Path) -> str | None:
         # The shell hands jq the names a glob matches, and the first of them may be its program
         for one in globs:
             for name in glob.iglob(host_path(one), root_dir=str(cwd)):
-                if _JQ_ENV_NAME.search(name) or _JQ_MODULE.search(name):
+                if _JQ_ENV_NAME.search(name) or _jq_module(name):
                     return f"glob the shell may expand to a jq program: {tok}"
     return None
 
