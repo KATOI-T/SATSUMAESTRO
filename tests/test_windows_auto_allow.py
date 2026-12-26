@@ -339,6 +339,23 @@ def test_a_home_on_another_share_stops_no_other_command(
     assert touched == []
 
 
+@pytest.mark.parametrize("command", ["jq . a.txt", "jq -n keys", "cd sub && jq . f.txt"])
+def test_jq_asks_when_the_environment_names_no_home(ws: Path, command: str) -> None:
+    # With no home named, Git Bash takes one from the account of the user
+    verdict = _jq_verdict(ws, command, {"PATH": "C:\\Windows"})
+    assert verdict.kind == "reject"
+    assert verdict.reason == (
+        "jq: jq may read the file .jq of a home folder the environment does not name"
+    )
+    assert _jq_verdict(ws, command, {"USERPROFILE": "/m/ws/sub"}).kind == "allow"
+    assert _jq_verdict(ws, command, {"HOMEDRIVE": "M:", "HOMEPATH": "\\ws\\sub"}).kind == "allow"
+
+
+def test_a_home_the_environment_does_not_name_stops_no_other_command(ws: Path) -> None:
+    assert _jq_verdict(ws, "jq . a.txt .env", {}).kind == "secret"
+    assert _jq_verdict(ws, "cat a.txt", {}).kind == "allow"
+
+
 # ── Windows が読み替える名前 ──
 
 

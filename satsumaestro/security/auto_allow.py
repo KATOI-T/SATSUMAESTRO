@@ -1021,7 +1021,10 @@ def _jq_home_file(head: str, cwd: Path, jail: WorkspaceJail, env: Mapping[str, s
     """jq が起動のたびに読むホームの ``.jq`` のファイルが作業場所の中にあれば、断る理由を返す。"""
     if head != "jq":
         return None
-    for home in child_homes(env):
+    homes = child_homes(env)
+    if homes is None:
+        return "jq may read the file .jq of a home folder the environment does not name"
+    for home in homes:
         # jq reads a relative HOME from where it runs, and an empty one there or at the root
         for word in [home] + (["/"] if home == "" else []):
             # A home on another share is refused unseen: jq would read its .jq from there

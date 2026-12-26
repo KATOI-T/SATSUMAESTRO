@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from satsumaestro.config.models import HookConfig, RuntimeConfig
+from satsumaestro.config.models import HookConfig, RuntimeConfig, SandboxConfig
 from satsumaestro.engine.events import MessageStop, ToolUse
 from satsumaestro.engine.runtime import ConversationRuntime
 from satsumaestro.hooks.runner import HookRunner
@@ -293,7 +293,7 @@ def test_git_bash_takes_a_missing_home_from_windows() -> None:
     assert child_homes(drive, windows) == ["C:\\Users\\me"]
     assert child_homes({"HOME": "/c/Users/me", **drive, **profile}, windows) == ["/c/Users/me"]
     assert child_homes({"HOME": "", **profile}, windows) == [""]
-    assert child_homes({}, windows) == []
+    assert child_homes({}, windows) is None
 
 
 def test_a_posix_shell_does_not_set_a_missing_home() -> None:
@@ -422,7 +422,9 @@ class _CapturePrompter:
         return PermissionOutcome(decision="deny", reason="captured")
 
 
-async def _asked(ws: Path, mode: PermissionMode, command: str, home: Path) -> list[str]:
+async def _asked(
+    ws: Path, mode: PermissionMode, command: str, home: Path, sandbox: SandboxConfig | None = None
+) -> list[str]:
     provider = MockProvider(
         [ToolUse(id="b1", name="bash", input={"command": command}), MessageStop()]
     )
@@ -434,7 +436,7 @@ async def _asked(ws: Path, mode: PermissionMode, command: str, home: Path) -> li
         prompt_builder=SystemPromptBuilder(),
         store=JSONLSessionStore(),
         hooks=HookRunner(HookConfig(), ws),
-        config=RuntimeConfig(max_iterations=1),
+        config=RuntimeConfig(max_iterations=1, sandbox=sandbox or SandboxConfig()),
         env={**os.environ, "HOME": str(home)},
     )
     prompter = _CapturePrompter()
@@ -463,3 +465,31 @@ async def test_the_runtime_asks_before_jq_reads_the_file_of_such_a_home(
     _defs(ws)
     assert await _asked(ws, mode, command, ws) == [command]
     assert await _asked(ws, mode, command, ws / "sub") == []
+
+
+@pytest.mark.posix_only
+@pytest.mark.parametrize("mode", [PermissionMode.READ_ONLY, PermissionMode.WORKSPACE_WRITE])
+async def test_the_runtime_reads_the_home_it_gives_bash(ws: Path, mode: PermissionMode) -> None:
+    _defs(ws)
+    command = "jq -c keys data.json"
+    assert await _asked(ws, mode, command, ws, SandboxConfig(env_strip=["HOME"])) == []
+    assert await _asked(ws, mode, command, ws, SandboxConfig(env_strip=["HOM"])) == [command]
+    kept = SandboxConfig(env_strip=["HOME"], env_keep=["HOME"])
+    assert await _asked(ws, mode, command, ws, kept) == [command]
+    assert await _asked(ws, mode, command, ws, SandboxConfig(env_mode="allow-list")) == [command]
+
+
+@pytest.mark.posix_only
+@pytest.mark.skipif(_JQ is None, reason="jq is not installed")
+def test_a_shell_started_without_a_home_hands_none_to_jq(ws: Path) -> None:
+    _defs(ws)
+    env = {k: v for k, v in os.environ.items() if k != "HOME"}
+    done = subprocess.run(
+        ["/bin/sh", "-c", 'jq -c keys data.json; echo "[$HOME]"'],
+        cwd=ws,
+        env={**env, "PROBE_NAME": "probe-value"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.stdout == '["a"]\n[]\n'
