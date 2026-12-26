@@ -69,8 +69,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   glob, so `write_file` to `.satsum*/policy.md` was refused, and to `.en?` asked as a settings
   file, when `.satsuma/policy.md` and `.env` were there, although the tool writes to a folder
   named `.satsum*` and a file named `.en?`.
-- A read-only bash command no longer runs without asking when the shell may expand one of its
-  words to words the check did not read. The check compares an option as it is written, so with a
+- A read-only bash command no longer runs without asking in these cases where the shell may expand
+  a word to words the check did not read. The check compares an option as it is written, so with a
   file named `-delete` in the folder the command runs in, `find . -name notes.txt -[d]elete`
   deleted `notes.txt`, with one named `-exec`, `find . -maxdepth 0 -e* touch made.txt \;` ran
   `touch`, and with one named `-o`, `sort *` wrote over a file. A word that begins with `-`, `*`,
