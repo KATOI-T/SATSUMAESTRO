@@ -99,8 +99,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `def keys: env;` in its `.jq`, `jq -c keys data.json` printed the variables as well. Every `jq`
   now asks, also `jq . data.json`, when the `HOME` its shell is given holds a file `.jq` and that
   folder, or the file its links lead to, is inside the working directory. A home folder outside
-  it, and a folder named `.jq`, change nothing. On Windows, a home folder on a network share other
-  than the working directory's (`\\server\share\…`) is not looked at, and every `jq` asks.
+  it, and a folder named `.jq`, change nothing. On Windows, a home folder written as a network path
+  (`\\server\share\…`) to a share other than the working directory's is not looked at, and every
+  `jq` asks; a home on a drive letter is read as a local folder, also when the letter is mapped to
+  a share. Every `jq` asks there as well when the environment its shell is given names no home
+  folder (`HOME`, `HOMEDRIVE`, `HOMEPATH`, `USERPROFILE`).
+- The auto-allow check reads `CDPATH` and `PWD` from the environment the command is given, not
+  from the one the session runs in. A `cd` asks when `CDPATH` is set, so with `CDPATH` exported,
+  `cd sub && ls` asked also under `sandbox.env_mode: allow-list` and with `CDPATH` in
+  `sandbox.env_strip`, where the command gets no `CDPATH`. It now runs without asking.
 
 ## [0.5.7] - 2026-12-21
 
