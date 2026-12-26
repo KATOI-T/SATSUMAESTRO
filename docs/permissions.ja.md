@@ -4,14 +4,14 @@
 
 既定の権限モードは`workspace-write`で、読み取り系のツールと作業場所の中への書き込みは確認なしで動き、bashのコマンドと削除は確認が必要です。`repl`（対話）は確認カード（`許可しますか？ [y=許可 / n=拒否 / a=永続許可 / d=詳細]:`）を出し、`prompt`（非対話）は確認が必要なツールを自動で拒否します（入力待ちで止まらないため）。
 
-権限は`.satsuma/policy.md`の1ファイル（Deny・Ask・Allowの規則と基準のモード）で設計できます。[`.satsuma/policy.md.example`](../.satsuma/policy.md.example)から始めてください。ファイルが無ければ既定のモードで動きます。`path`の規則は、作業ディレクトリから解決した形のパスと照らします。`./src/a.py`・`lib/../src/a.py`・絶対パスのどれで書かれても`src/a.py`の規則に当たり、リンクは先を辿り、作業ディレクトリの外のパスは絶対パスのままです。DenyとAskの規則は、書かれたままの形でも、大文字と小文字を区別しない読み方でも照らします。
+権限は`.satsuma/policy.md`の1ファイル（Deny・Ask・Allowの規則と基準のモード）で設計できます。[`.satsuma/policy.md.example`](../.satsuma/policy.md.example)から始めてください。ファイルが無ければ既定のモードで動きます。`path`の規則は、作業ディレクトリから解決した形のパスと照らします。`./src/a.py`・`lib/../src/a.py`・絶対パスのどれで書かれても`src/a.py`の規則に当たり、リンクは先を辿り、作業ディレクトリの外のパスは絶対パスのままです。DenyとAskの規則は、書かれたままの形でも、大文字と小文字を区別しない読み方でも照らします。`*`か`bash`の`path`の規則は、確認なしで動くbash（下を参照）にも効きます。そのコマンドが開くファイルかディレクトリがDenyの規則に当たれば拒否し、Askの規則に当たれば確認になります。ほかのbashのコマンドはパスを読まないので、`command`の規則で止めてください。`danger-full-access`では、bashはこの照らし合わせなしで動きます。`path`の規則は、ツールやコマンドが名指ししたパスと照らし、たどった先のファイルとは照らしません。ディレクトリを指した`grep_search`や、`git grep`・`git diff`・`git log -p`は、拒否したパスの下のファイルの中身を出すことがあります。`a`で覚えたbashのコマンドは、この照らし合わせなしで動きます（Denyの規則を書く前に覚えたものや、Askの規則を示したカードで覚えたもの）。`.satsuma/memory.md`か`~/.satsuma/memory.md`からその行を消し、REPLを起動し直してください。動いているREPLは、覚えたコマンドを持ち続けます。
 
 **既定で確認なしに動くもの**
 
 - 読み取り系のツール: `read_file`・`glob_search`・`list_directory`・`grep_search`・`rag_search`
 - 作業場所の中への書き込み: `write_file`・`edit_file`・`append_file`・`notebook_edit`（秘密ファイルとSATSUMAESTRO自身の設定ファイルは確認になります。下を参照）
-- 証明可能に読み取りだけのbash（`ls`・`cat`・`head`・`grep <file>`・`find`・`git status`・`git log`・`git diff`など）。次のものは確認（非対話では拒否）になります: 書き込み・リダイレクト（`>`）・`$`を含む変数展開・環境変数の前置（`FOO=1 cmd`）・作業場所の外のパス（`/etc/hosts`、`~/`）・秘密ファイル・再帰検索（`grep -r` / `rg`）。`.satsuma/policy.md`のDeny / Askの規則が常に優先されます。無効にするなら`"permission": {"bash_auto_allow": "off"}`
-- 確認なしで走らせたgitには`safe.bareRepository=explicit`と`core.fsmonitor=false`を重ね、作業ディレクトリに置かれたbareリポジトリを暗黙には開きません
+- 証明可能に読み取りだけのbash（`ls`・`cat`・`head`・`grep <file>`・`find`・`git status`・`git log`・`git diff`など）。次のものは確認（非対話では拒否）になります: 書き込み・リダイレクト（`>`）・`$`を含む変数展開・環境変数の前置（`FOO=1 cmd`）・作業場所の外のパス（`/etc/hosts`、`~/`）・動かないことがある`cd`（リダイレクトを付けたもの、`&&`の後ろにあり後に`;`か`||`が続くもの）・秘密ファイル・再帰検索（`grep -r` / `rg`）。`.satsuma/policy.md`のDeny / Askの規則が常に優先されます（これらのコマンドが開くファイルに対する`path`の規則も含みます）。無効にするなら`"permission": {"bash_auto_allow": "off"}`
+- この形で読み取りだけと読んだgitには、`safe.bareRepository=explicit`と`core.fsmonitor=false`を重ね、作業ディレクトリに置かれたbareリポジトリを暗黙には開きません。`path`の規則や秘密ファイルのカードで許可したときと、`a`で覚えて動くときも同じです
 
 **秘密ファイル**（`.env`・`.env.*`・`*.pem`・`*.key`・`.ssh/`など）: ファイルのツール（`read_file`・`edit_file`・`write_file`・`append_file`・`notebook_edit`）は、ほかで読み書きを許していても、秘密ファイルを指すときは確認になります（非対話では拒否）。`grep_search`は秘密ファイルを読まずに飛ばし、飛ばしたファイルを1行で書きます。`rag ingest`も索引に入れません。確認なしで読ませたいファイルは、`.satsuma/policy.md`の`## Allow`に`- read_file when path glob: .env`のようにパスを名指しして書くか、確認カードで`a`を選びます。`"permission": {"secret_access": "deny"}`で確認でなく拒否になります。
 
