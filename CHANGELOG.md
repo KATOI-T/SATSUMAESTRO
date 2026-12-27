@@ -115,7 +115,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   or directory it opens is under a Deny rule, and asks, with the rule on the card, when it is under
   an Ask rule. A rule for `*` or `bash` applies, and a rule for `read_file` alone still applies
   only to `read_file`. The file `grep` and `rg` read patterns from with `-f` is matched, and the
-  pattern itself, given first or with `-e`, is not. The paths in a git command are matched where
+  pattern itself, given first or with `-e`, is not, nor is the program of `jq` in a command whose
+  options the check knows. The paths in a git command are matched where
   git reads them: in the directory its `-C` options lead to, and for `HEAD:path`, `:path` and
   `:(top)path` at the top of the repository. A git read keeps
   `safe.bareRepository=explicit` and `core.fsmonitor=false` when it runs after such a card or after
@@ -164,20 +165,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `!` or `-` in a bracket otherwise than the shell, and never gives `.` or `..`, while sh and dash
   match `.?` and `.*` to `..`. So `cat .e[[:alpha:]]v` and `cat .[^x]nv` showed the secret file
   `.env`, and `head .?/notes.txt` and `ls .?` showed a file in the directory above the working
-  directory and the list of that directory, with no card. The names the shell may give such a glob
-  are now checked as paths, so a secret file or a path outside the working directory among them
-  asks, and so does a bracket that may give the shell other names than the check finds. The
-  pattern of `grep` and `rg` and the program of `jq` are words the command does not open, and the
-  shell leaves such a word one word while a glob in it gives one name at most, so there the one
-  name is only checked for a secret file: `jq '.[0].items[1]' data.json` and
-  `jq '[.[] | .name]' data.json` still run without asking. They ask in a folder with two or more
-  names the check takes the brackets to fit, the first beside a file `.x` and the second beside
-  files named `a` and `e`. A range is
+  directory and the list of that directory, with no card. Every name a shell may give such a glob
+  is now checked as a path and held against the path rules: a secret file or a path outside the
+  working directory among them asks, and where `lock` holds `a.txt` and `b.txt`,
+  `cat lock/[^a].txt` still runs without asking and is refused under a Deny rule on `lock/b.txt`.
+  The pattern of `grep` and `rg` and the program of `jq` are words the command does not open, and
+  the shell leaves such a word one word while a glob in it gives one name at most, so there the
+  one name is only checked for a secret file: `jq '.[0].items[1]' data.json` and
+  `jq '[.[] | .name]' data.json` still run without asking. Where the brackets may fit two or more
+  names, the command opens the names after the first as files, so `grep` and `rg` ask, and `jq`
+  asks when one of the names is a secret file or outside the working directory, as
+  `jq '.[0].items[1]' data.json` does beside a file `.x`, where `..` fits as well. A range is
   read as what some locale may put in it: under `en_US.UTF-8`, `/bin/sh` of macOS expands
   `.e[A-Z]v` to `.env`, so `cat .e[A-Z]v` showed that file with no card and is now checked as the
-  secret file, and a range that may take a name Python's glob leaves out asks, as `ls [a-z]*` does
-  in a folder with a `README.md`, while `cat lock/[a-z].txt` still runs where `lock` holds `a.txt`
-  and `b.txt`. Globs such as `*.txt`, `lock/[ab].txt` and `.??*` are read as before.
+  secret file. Globs such as `*.txt`, `lock/[ab].txt` and `.??*` are read as before.
 
 ## [0.5.7] - 2026-12-21
 

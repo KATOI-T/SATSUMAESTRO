@@ -34,11 +34,10 @@ start the REPL again, because a running REPL keeps the commands it has remembere
   `git status`, `git log` and `git diff`. These still ask (and are refused in `prompt`): writes and
   redirections (`>`), variable expansion with `$`, environment prefixes (`FOO=1 cmd`), paths outside
   the workspace (`/etc/hosts`, `~/`), a `cd` that may not run (one with a redirection, or one after
-  `&&` that a `;` or `||` follows), secret files, recursive searches (`grep -r`, `rg`), a glob the
-  shell may expand to other names than the check finds (such as `[[:alpha:]]` or `[^x]`), and a
-  glob in the pattern of `grep` or `rg` that matches several names. Deny and Ask rules in
-  `.satsuma/policy.md` always come first, including path rules for the files these commands open.
-  Turn this off with
+  `&&` that a `;` or `||` follows), secret files, recursive searches (`grep -r`, `rg`), and a
+  glob in the pattern of `grep` or `rg` that matches several names. A glob is checked as every
+  name a shell may expand it to. Deny and Ask rules in `.satsuma/policy.md` always come first,
+  including path rules for the files these commands open. Turn this off with
   `"permission": {"bash_auto_allow": "off"}`.
 - git commands read as read-only this way get `safe.bareRepository=explicit` and
   `core.fsmonitor=false`, also when they run after a card for a path rule or a secret file, or

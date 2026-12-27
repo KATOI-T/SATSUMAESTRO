@@ -37,9 +37,6 @@ from tests.fixtures.mock_provider import MockProvider
 _MODULE = "jq include or import reads a module"
 _PROGRAM = "glob the shell may expand to a jq program"
 _TOO_MANY = "glob that may stand for too many names"
-# With a ] quoted, the brackets of this word may match the folder names keys and sub, and the
-# path check asks about a glob whose brackets the shell may read otherwise
-_READ_OTHERWISE = "jq -n [^a][^a][^a][^a][^a]"
 
 _FILES = {
     "prog.jq": "env\n",
@@ -153,12 +150,8 @@ def test_a_glob_that_may_expand_to_such_a_program_is_not_read_only(
 
 @pytest.mark.parametrize(("name", "command"), _GLOBS)
 def test_without_a_file_of_that_name_the_glob_runs_as_before(
-    ws: Path, name: str, command: str, request: pytest.FixtureRequest
+    ws: Path, name: str, command: str
 ) -> None:
-    if command == _READ_OTHERWISE:
-        request.applymarker(
-            pytest.mark.xfail(strict=True, reason="the brackets may be read to two names")
-        )
     expected = "reject" if "env" in command else "allow"
     assert _verdict(command, ws).kind == expected
 

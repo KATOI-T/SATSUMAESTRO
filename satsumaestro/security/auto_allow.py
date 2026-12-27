@@ -751,12 +751,11 @@ def _check_path(
 def _glob_targets(
     word: str, cwd: Path, one_word: bool = False
 ) -> tuple[list[str], str | None, list[str]]:
-    """シェルが ``word`` から開きうる名前、Python の glob と違いうるときの理由、開かない名前。"""
+    """シェルが ``word`` から開きうる名前、読みを並べきれないときの理由、開かない名前。"""
     root = str(cwd)
     written = written_glob(word)
     found = glob.glob(written, root_dir=root)
     targets = list(found)
-    why: str | None = None
     wide = bracket_globs(word)
     # Past the limit of readings the brackets stand for any rest, and each name found is tried
     listed = wide_globs(word) is not None
@@ -766,10 +765,9 @@ def _glob_targets(
         return names if listed else expansions(word, names)
 
     if wide != [written]:
-        names = set(matched(wide))
-        if names != set(targets):
-            why = f"bracket the shell may match otherwise: {word}"
-            targets = sorted(names)
+        # A shell may read a bracket otherwise than Python's glob: the names of every reading
+        # are the names the word may open
+        targets.extend(t for t in sorted(set(matched(wide))) if t not in targets)
     # A quoted bracket stays as it is, so a file with that very name is what the shell opens
     if "[" in word and word not in targets and os.path.lexists(_word_path(word, cwd)):
         targets.append(word)
@@ -783,7 +781,7 @@ def _glob_targets(
         # The shell leaves the word one word, which the command does not open: it is read as
         # written, and the one name it may become is only looked at as a secret
         return found or [word], None, [t for t in targets if t not in found]
-    return targets or [word], why, []
+    return targets or [word], None, []
 
 
 def _check_reading(
@@ -1380,21 +1378,23 @@ def evaluate_auto_allow(
             # 外と秘密の検査は、ほかの語と同じに掛ける
             refused = [] if i in unopened else unusable
             opened = None if i in unopened or i in elsewhere else reads
-            if i in one_word and any(c in tok for c in _GLOB_CHARS):
-                # The shell makes a glob that matches several names several words, and grep and rg
-                # read the names after the first as files
+            single = i in one_word or i == program
+            if single and any(c in tok for c in _GLOB_CHARS):
+                # The shell makes a glob that matches several names several words, and grep, rg
+                # and jq read the names after the first as files
                 matched: list[tuple[str, str]] = []
                 # A value grep or rg opens as a file is checked as each name it may become
-                stays = i in unopened
+                stays = i in unopened or i == program
                 why = _check_path(tok, cwd, jail, secrets, hits, refused, matched, stays)
                 several = len({path for _, path in matched}) > 1
-                if several or opened is not None:
+                # The program of jq is not a file it opens, so it is not a read while one word
+                if several or (opened is not None and i != program):
                     reads.extend(matched)
-                if several:
+                if several and i != program:
                     why = why or f"{head}: glob that the shell makes several words: {tok}"
             else:
-                # A glob in the program of jq that the shell makes several words names files
-                why = _check_path(tok, cwd, jail, secrets, hits, refused, opened, i == program)
+                read_to = None if i == program else opened
+                why = _check_path(tok, cwd, jail, secrets, hits, refused, read_to)
             unresolved = unresolved or why
         if git is not None:
             why = _check_git_places(git, cwd, jail, secrets, hits, unusable, reads)

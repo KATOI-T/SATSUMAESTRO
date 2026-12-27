@@ -32,7 +32,6 @@ from tests.fixtures.mock_provider import MockProvider
 OUTSIDE = "OUTSIDE-12345"
 SECRET = "TOP-SECRET-12345"
 MODES = [PermissionMode.READ_ONLY, PermissionMode.WORKSPACE_WRITE]
-_UNSURE = "bracket the shell may match otherwise"
 # Seven brackets have more readings than are listed
 _OVER = "[ab][cd][ef][gh][ij][kl][mn]"
 
@@ -207,12 +206,53 @@ def test_a_program_whose_brackets_may_be_one_name_runs(ws: Path) -> None:
     assert "x" not in _reads(verdict, ws)
 
 
-def test_a_program_whose_brackets_may_be_two_names_asks(ws: Path) -> None:
+def test_a_program_whose_brackets_may_be_two_names_reads_them_as_files(ws: Path) -> None:
     for name in ("x", "y"):
         (ws / name).write_text("x\n", encoding="utf-8")
+    # The shell would hand jq the two names, and jq opens the second as a file
     verdict = _verdict(ws, "jq '[.[] | .name]' data.json")
-    assert verdict.kind == "reject"
-    assert _UNSURE in verdict.reason
+    assert verdict.kind == "allow", verdict.reason
+    assert _reads(verdict, ws) == {"x", "y", "data.json"}
+
+
+def test_a_program_that_may_be_a_secret_name_and_another_names_the_secret(ws: Path) -> None:
+    for name in ("x", "y.key"):
+        (ws / "sub" / name).write_text("x\n", encoding="utf-8")
+    verdict = _verdict(ws, "cd sub && jq -n '[.[] | .name]*'")
+    assert verdict.kind == "secret"
+    assert "sub/y.key" in verdict.paths
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "jq '.items' data.json",
+        "jq -c '.[0].items[1]' data.json",
+        "jq -r '.[] | [.a, .b]' data.json",
+        "jq -n '[1, 2] | length'",
+        "cat data.json | jq '.[0]'",
+    ],
+)
+def test_the_program_of_jq_is_not_a_read(ws: Path, command: str) -> None:
+    verdict = _verdict(ws, command)
+    assert verdict.kind == "allow", verdict.reason
+    assert _reads(verdict, ws) <= {"data.json"}
+
+
+def test_a_program_that_is_the_name_of_a_file_is_not_a_read(ws: Path) -> None:
+    (ws / ".items").write_text("x\n", encoding="utf-8")
+    (ws / ".[0]").write_text("x\n", encoding="utf-8")
+    for command in ("jq .items data.json", "jq '.[0]' data.json"):
+        verdict = _verdict(ws, command)
+        assert verdict.kind == "allow", verdict.reason
+        assert _reads(verdict, ws) == {"data.json"}
+
+
+def test_with_an_option_the_check_does_not_know_the_first_operand_is_a_read(ws: Path) -> None:
+    # The place of the program is not settled then, so the word is still read as a file
+    verdict = _verdict(ws, "jq -- .items data.json")
+    assert verdict.kind == "allow", verdict.reason
+    assert _reads(verdict, ws) == {".items", "data.json"}
 
 
 @pytest.mark.parametrize(
@@ -268,11 +308,26 @@ def test_a_value_grep_opens_that_may_be_one_name_outside_asks(ws: Path, command:
 @pytest.mark.parametrize(
     "command", ["grep -f sub/[[:alpha:]].json notes.txt", "rg -f sub/[^b].json notes.txt"]
 )
-def test_a_value_grep_opens_is_not_left_as_written(ws: Path, command: str) -> None:
+def test_a_value_grep_opens_is_read_as_the_name_the_shell_gives(ws: Path, command: str) -> None:
     # The shell makes the value sub/a.json, a name Python's glob does not find for it
     verdict = _verdict(ws, command)
-    assert verdict.kind == "reject"
-    assert _UNSURE in verdict.reason
+    assert verdict.kind == "allow", verdict.reason
+    assert _reads(verdict, ws) == {"sub/a.json", "notes.txt"}
+
+
+@pytest.mark.parametrize(
+    ("command", "kind"),
+    [
+        ("grep -f keys/server.[[:alpha:]]ey notes.txt", "secret"),
+        ("rg -f .e[^x]v notes.txt", "secret"),
+        ("grep -f ../[[:alpha:]].txt notes.txt", "reject"),
+        ("grep -c x notes.txt -f ../[^x].txt", "reject"),
+    ],
+)
+def test_a_value_grep_opens_is_checked_as_the_name_the_shell_gives(
+    ws: Path, command: str, kind: str
+) -> None:
+    assert _verdict(ws, command).kind == kind
 
 
 @pytest.mark.parametrize(
@@ -304,12 +359,21 @@ def test_past_the_limit_of_readings_the_name_python_finds_is_read(long_names: Pa
     assert _reads(verdict, long_names) == {"acegikm"}
 
 
-def test_past_the_limit_of_readings_a_name_one_reading_fits_asks(long_names: Path) -> None:
+def test_past_the_limit_of_readings_a_name_one_reading_fits_is_read(long_names: Path) -> None:
     # With every ] but the last two quoted, the word is a bracket and [mn]
     (long_names / "am").write_text("x\n", encoding="utf-8")
     verdict = _verdict(long_names, f"cat {_OVER}")
+    assert verdict.kind == "allow", verdict.reason
+    assert _reads(verdict, long_names) == {"am"}
+
+
+def test_past_the_limit_of_readings_a_name_outside_one_reading_fits_asks(
+    long_names: Path,
+) -> None:
+    (long_names.parent / "am").write_text("x\n", encoding="utf-8")
+    verdict = _verdict(long_names, f"cat ../{_OVER}")
     assert verdict.kind == "reject"
-    assert _UNSURE in verdict.reason
+    assert "outside workspace: ../am" in verdict.reason
 
 
 def test_past_the_limit_of_readings_a_secret_name_that_fits_is_named(ws: Path) -> None:
@@ -339,11 +403,14 @@ class _Capture:
         return PermissionOutcome(decision="deny", reason="captured")
 
 
-def _policy(mode: PermissionMode) -> PermissionPolicy:
-    return parse_policy_markdown(f"---\nmode: {mode.value}\n---\n").policy
+def _policy(mode: PermissionMode, deny: str | None = None) -> PermissionPolicy:
+    rules = f"\n## Deny\n- {deny}\n" if deny else ""
+    return parse_policy_markdown(f"---\nmode: {mode.value}\n---\n{rules}").policy
 
 
-async def _run(ws: Path, mode: PermissionMode, command: str, prompter: _Capture) -> str:
+async def _run(
+    ws: Path, mode: PermissionMode, command: str, prompter: _Capture, deny: str | None = None
+) -> str:
     provider = MockProvider(
         [ToolUse(id="b1", name="bash", input={"command": command}), MessageStop()]
     )
@@ -351,7 +418,7 @@ async def _run(ws: Path, mode: PermissionMode, command: str, prompter: _Capture)
         session=new_session(ws, "mock-model"),
         provider=provider,
         tools=default_registry(),
-        policy=_policy(mode),
+        policy=_policy(mode, deny),
         prompt_builder=SystemPromptBuilder(),
         store=JSONLSessionStore(),
         hooks=HookRunner(HookConfig(), ws),
@@ -391,3 +458,36 @@ async def test_a_file_glob_that_reaches_the_parent_still_shows_a_card(
     output = await _run(ws, mode, command, prompter)
     assert prompter.calls == [command]
     assert OUTSIDE not in output
+
+
+@pytest.mark.skipif(shutil.which("jq") is None, reason="jq is not installed")
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("command", ["jq -c '.[0].items' data.json", "jq -c .[0].items data.json"])
+async def test_a_path_rule_on_dot_names_does_not_stop_a_filter_of_jq(
+    ws: Path, mode: PermissionMode, command: str
+) -> None:
+    prompter = _Capture()
+    output = await _run(ws, mode, command, prompter, deny="* when path glob:.*")
+    assert prompter.calls == []
+    assert "[1,2]" in output
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_a_path_rule_on_the_file_of_jq_still_denies(ws: Path, mode: PermissionMode) -> None:
+    rule = "* when path glob:data.json"
+    prompter = _Capture()
+    output = await _run(ws, mode, "jq -c '.[0].items' data.json", prompter, deny=rule)
+    assert prompter.calls == []
+    assert f"deny rule: {rule}" in output
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_a_path_rule_denies_a_file_a_glob_at_the_program_of_jq_gives(
+    ws: Path, mode: PermissionMode
+) -> None:
+    # The shell hands jq lock/a.txt as its program and lock/b.txt as a file
+    rule = "* when path glob:lock/b.txt"
+    prompter = _Capture()
+    output = await _run(ws, mode, "jq -n lock/?.txt", prompter, deny=rule)
+    assert prompter.calls == []
+    assert f"deny rule: {rule}" in output

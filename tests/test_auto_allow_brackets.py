@@ -34,7 +34,7 @@ from tests.test_shell_glob import _has_locale
 SECRET = "TOP-SECRET-12345"
 RULE = "* when path glob:lock/b.txt"
 MODES = [PermissionMode.READ_ONLY, PermissionMode.WORKSPACE_WRITE]
-_UNSURE = "bracket the shell may match otherwise"
+_SEVERAL = "glob that the shell makes several words"
 
 
 @pytest.fixture
@@ -78,32 +78,66 @@ def test_a_bracket_the_shell_reads_otherwise_names_the_secret_file(ws: Path, com
     assert ".env" in verdict.paths
 
 
+_BOTH = {"lock/a.txt", "lock/b.txt"}
+
+
 @pytest.mark.parametrize(
-    "command",
+    ("command", "reads"),
     [
-        "cat lock/[^a].txt",
-        "cat lock/[[:alpha:]].txt",
+        # Python's glob reads [^a] as ^ or a; the shell reads it as any letter but a
+        ("cat lock/[^a].txt", _BOTH),
+        ("cat lock/[[:alpha:]].txt", _BOTH),
         # A quoted ! is a character of the bracket, so [\!a] matches lock/a.txt
-        "cat lock/[!a].txt",
-        'cat lock/[ab"]"].txt',
+        ("cat lock/[!a].txt", _BOTH),
+        ('cat lock/[ab"]"].txt', _BOTH),
         # A quoted - is a character, so the bracket matches lock/a-b.txt, and [b"-"a] is not
         # an empty range but b, - and a
-        'cat lock/a[x"-"y]b.txt',
-        'cat lock/[b"-"a].txt',
+        ('cat lock/a[x"-"y]b.txt', {"lock/a-b.txt"}),
+        ('cat lock/[b"-"a].txt', _BOTH),
         # A quoted [ is itself, and leaves a * after it a glob
-        'cat lock/"["*]',
-        'cat lock/"["a-b]*',
-        "grep -v -e lock/[[:alpha:]].txt notes.txt",
-        "grep -v lock/[^a].txt notes.txt",
+        ('cat lock/"["*]', {"lock/[x]"}),
+        ('cat lock/"["a-b]*', {*_BOTH, "lock/a-b.txt", "lock/[x]", "lock/[a-b]x"}),
     ],
 )
-def test_a_bracket_the_shell_reads_otherwise_asks(ws: Path, command: str) -> None:
+def test_a_bracket_the_shell_reads_otherwise_is_read_as_every_name(
+    ws: Path, command: str, reads: set[str]
+) -> None:
     (ws / "lock" / "a-b.txt").write_text("a-b\n", encoding="utf-8")
     (ws / "lock" / "[x]").write_text("x\n", encoding="utf-8")
     (ws / "lock" / "[a-b]x").write_text("x\n", encoding="utf-8")
     verdict = _verdict(ws, command)
+    assert verdict.kind == "allow", verdict.reason
+    assert _reads(verdict, ws) == reads
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "grep -v -e lock/[[:alpha:]].txt notes.txt",
+        "grep -v lock/[^a].txt notes.txt",
+        "grep -v -e lock/[A-Z].txt notes.txt",
+    ],
+)
+def test_a_pattern_whose_bracket_may_be_several_names_asks(ws: Path, command: str) -> None:
+    verdict = _verdict(ws, command)
     assert verdict.kind == "reject"
-    assert _UNSURE in verdict.reason
+    assert _SEVERAL in verdict.reason
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat ../[^a].txt",
+        "cat ../[[:alpha:]].txt",
+        "cat ../[A-Z].txt",
+        'cat ../[ab"]"].txt',
+    ],
+)
+def test_a_name_outside_that_only_the_shell_reading_gives_asks(ws: Path, command: str) -> None:
+    (ws.parent / "b.txt").write_text(f"{SECRET}\n", encoding="utf-8")
+    verdict = _verdict(ws, command)
+    assert verdict.kind == "reject"
+    assert "outside workspace: ../b.txt" in verdict.reason
 
 
 @pytest.mark.parametrize(
@@ -124,24 +158,20 @@ def test_a_range_a_locale_may_order_otherwise_names_the_secret_file(ws: Path, co
 
 
 @pytest.mark.parametrize(
-    "command",
-    [
-        "cat lock/[A-Z].txt",
-        "cat lock/[B-Z].txt",
-        "cat lock/[0-Z].txt",
-        "grep -v -e lock/[A-Z].txt notes.txt",
-    ],
+    "command", ["cat lock/[A-Z].txt", "cat lock/[B-Z].txt", "cat lock/[0-Z].txt"]
 )
-def test_a_range_a_locale_may_order_otherwise_asks(ws: Path, command: str) -> None:
+def test_a_range_a_locale_may_order_otherwise_is_read_as_every_name(ws: Path, command: str) -> None:
     verdict = _verdict(ws, command)
-    assert verdict.kind == "reject"
-    assert _UNSURE in verdict.reason
+    assert verdict.kind == "allow", verdict.reason
+    assert _reads(verdict, ws) == _BOTH
 
 
 @pytest.mark.posix_only
 @pytest.mark.parametrize("locale", ["C", "en_US.UTF-8"])
 @pytest.mark.parametrize("word", [".e[A-Z]v", ".e[R-_]v", "lock/[A-Z].txt", "lock/[0-Z].txt"])
-def test_no_shell_expands_a_range_the_check_lets_run(ws: Path, word: str, locale: str) -> None:
+def test_a_shell_expands_a_range_only_to_names_the_check_read(
+    ws: Path, word: str, locale: str
+) -> None:
     if not _has_locale(locale):
         pytest.skip(f"no locale {locale} on this machine")
     for name in ("sh", "bash", "dash", "zsh"):
@@ -157,8 +187,10 @@ def test_no_shell_expands_a_range_the_check_lets_run(ws: Path, word: str, locale
             check=False,
         )
         expanded = [line for line in done.stdout.splitlines() if line and line != word]
-        if expanded:
-            assert _verdict(ws, f"cat {word}").kind != "allow", (name, locale, expanded)
+        verdict = _verdict(ws, f"cat {word}")
+        if verdict.kind == "allow":
+            assert ".env" not in expanded, (name, locale)
+            assert set(expanded) <= _reads(verdict, ws), (name, locale, expanded)
 
 
 @pytest.mark.parametrize(
@@ -203,13 +235,14 @@ def test_a_file_named_as_the_bracket_is_read_too(ws: Path) -> None:
     assert _reads(verdict, ws) == {"lock/a.txt", "lock/b.txt", "lock/[ab].txt"}
 
 
-def test_many_brackets_widen_to_the_whole_name(ws: Path) -> None:
+def test_many_brackets_are_read_as_every_name_they_may_fit(ws: Path) -> None:
+    # With each ] but the last quoted, the forty brackets are one, which a and b fit
     command = "cat lock/" + "[^x]" * 40 + ".txt"
     started = time.monotonic()
     verdict = _verdict(ws, command)
     assert time.monotonic() - started < 2
-    assert verdict.kind == "reject"
-    assert _UNSURE in verdict.reason
+    assert verdict.kind == "allow", verdict.reason
+    assert _reads(verdict, ws) == _BOTH
 
 
 def test_brackets_that_do_not_close_stay_fast(ws: Path) -> None:
@@ -272,12 +305,46 @@ async def _run(
         "cat lock/[^a].txt",
         "cat lock/[[:alpha:]].txt",
         "cat lock/[A-Z].txt",
-        "grep -v -e lock/[[:alpha:]].txt notes.txt",
+        'cat lock/[ab"]"].txt',
+        "cat lock/" + "[^x]" * 40 + ".txt",
     ],
 )
-async def test_a_bracket_the_shell_reads_otherwise_does_not_pass_a_deny_rule(
+async def test_a_deny_rule_denies_a_name_only_the_shell_reading_gives(
     ws: Path, mode: PermissionMode, command: str
 ) -> None:
+    prompter = _Capture()
+    block = await _run(ws, _policy(mode, "Deny"), command, prompter)
+    assert prompter.calls == []
+    assert f"deny rule: {RULE}" in block.output
+    assert SECRET not in block.output
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_an_ask_rule_asks_for_a_name_only_the_shell_reading_gives(
+    ws: Path, mode: PermissionMode
+) -> None:
+    prompter = _Capture()
+    block = await _run(ws, _policy(mode, "Ask"), "cat lock/[^a].txt", prompter)
+    assert prompter.calls == ["cat lock/[^a].txt"]
+    assert f"ask rule: {RULE}" in (prompter.warnings[0] or "")
+    assert SECRET not in block.output
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_without_a_rule_a_bracket_the_shell_reads_otherwise_runs(
+    ws: Path, mode: PermissionMode
+) -> None:
+    prompter = _Capture()
+    block = await _run(ws, _policy(mode), "cat lock/[^a].txt", prompter)
+    assert prompter.calls == []
+    assert SECRET in block.output
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_a_pattern_whose_bracket_may_be_several_names_shows_a_card(
+    ws: Path, mode: PermissionMode
+) -> None:
+    command = "grep -v -e lock/[[:alpha:]].txt notes.txt"
     prompter = _Capture()
     block = await _run(ws, _policy(mode, "Deny"), command, prompter)
     assert prompter.calls == [command]
