@@ -31,6 +31,7 @@ from tests.fixtures.mock_provider import MockProvider
 
 OUTSIDE = "OUTSIDE-12345"
 SECRET = "TOP-SECRET-12345"
+TWIN = "TWIN-LINE-12345"
 MODES = [PermissionMode.READ_ONLY, PermissionMode.WORKSPACE_WRITE]
 # Seven brackets have more readings than are listed
 _OVER = "[ab][cd][ef][gh][ij][kl][mn]"
@@ -50,6 +51,19 @@ def ws(tmp_path: Path) -> Path:
     (root / "keys" / "server.key").write_text(f"{SECRET}\n", encoding="utf-8")
     (root / ".env").write_text(f"KEY={SECRET}\n", encoding="utf-8")
     return root
+
+
+@pytest.fixture
+def twins(ws: Path) -> Path:
+    (ws / "real").mkdir()
+    (ws / "real" / "target.txt").write_text(f"{TWIN}\n", encoding="utf-8")
+    (ws / "twin").mkdir()
+    for name in ("a", "b"):
+        (ws / "twin" / name).symlink_to(ws / "real" / "target.txt")
+    # Two names of one character that lead to one file, for a glob in an option value
+    for name in ("1", "2"):
+        (ws / name).symlink_to(ws / "real" / "target.txt")
+    return ws
 
 
 @pytest.fixture
@@ -392,6 +406,56 @@ def test_a_filter_of_many_brackets_is_read_quickly(ws: Path) -> None:
     assert verdict.kind == "allow", verdict.reason
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "rg -v -e twin/* notes.txt",
+        "grep -c -e twin/? notes.txt",
+        "grep -c twin/[ab] notes.txt",
+        "rg -c twin/? notes.txt",
+    ],
+)
+def test_a_search_pattern_of_two_names_for_one_file_asks(twins: Path, command: str) -> None:
+    # The two links are two words for the shell, and grep and rg read the second as a file
+    verdict = _verdict(twins, command)
+    assert verdict.kind == "reject"
+    assert "several words" in verdict.reason
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # The shell hands grep -m 1 2: the word after the value is then a file, not the pattern
+        "grep -m [12] .?/o.txt notes.txt",
+        "grep -c -A [12] .?/o.txt notes.txt",
+        "rg -m [12] .?/o.txt notes.txt",
+        "grep -m [12] lock/b.txt notes.txt",
+        "grep -c --include [12] lock/b.txt notes.txt",
+        "grep -f twin/? notes.txt",
+    ],
+)
+def test_an_option_value_of_two_names_for_one_file_asks(twins: Path, command: str) -> None:
+    verdict = _verdict(twins, command)
+    assert verdict.kind == "reject"
+    assert "several words" in verdict.reason
+
+
+def test_a_program_glob_of_two_names_for_one_file_is_read_as_files(twins: Path) -> None:
+    # jq takes twin/a as its program and opens twin/b
+    verdict = _verdict(twins, "jq -n twin/?")
+    assert verdict.kind == "allow", verdict.reason
+    assert _reads(verdict, twins) == {"real/target.txt"}
+
+
+@pytest.mark.parametrize(
+    "command", ["grep -c -e twin/a notes.txt", "grep -m [1] x notes.txt", "jq -n twin/[a]"]
+)
+def test_one_name_that_is_a_link_stays_one_word(twins: Path, command: str) -> None:
+    verdict = _verdict(twins, command)
+    assert verdict.kind == "allow", verdict.reason
+    assert _reads(verdict, twins) <= {"notes.txt"}
+
+
 class _Capture:
     def __init__(self) -> None:
         self.calls: list[str] = []
@@ -489,5 +553,35 @@ async def test_a_path_rule_denies_a_file_a_glob_at_the_program_of_jq_gives(
     rule = "* when path glob:lock/b.txt"
     prompter = _Capture()
     output = await _run(ws, mode, "jq -n lock/?.txt", prompter, deny=rule)
+    assert prompter.calls == []
+    assert f"deny rule: {rule}" in output
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize(
+    "command",
+    [
+        "grep -v -e twin/? notes.txt",
+        "grep -m [12] .?/o.txt notes.txt",
+        "grep -m [12] lock/b.txt notes.txt",
+    ],
+)
+async def test_two_names_for_one_file_where_one_word_is_read_show_a_card(
+    twins: Path, mode: PermissionMode, command: str
+) -> None:
+    prompter = _Capture()
+    output = await _run(twins, mode, command, prompter, deny="* when path glob:lock/b.txt")
+    assert prompter.calls == [command]
+    assert TWIN not in output
+    assert OUTSIDE not in output
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_a_path_rule_denies_the_file_two_links_at_the_program_of_jq_lead_to(
+    twins: Path, mode: PermissionMode
+) -> None:
+    rule = "* when path glob:real/target.txt"
+    prompter = _Capture()
+    output = await _run(twins, mode, "jq -n twin/?", prompter, deny=rule)
     assert prompter.calls == []
     assert f"deny rule: {rule}" in output

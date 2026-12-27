@@ -715,6 +715,15 @@ def _drop_trailing_fd(seg: _Segment) -> None:
         seg.words.pop()
 
 
+@dataclass
+class _OneWord:
+    """A position that has to stay one word, and how many names the shell may make of it."""
+
+    # Whether nothing opens the word there, so that it is read as written while it stays one
+    stays: bool
+    names: int = 0
+
+
 def _check_path(
     tok: str,
     cwd: Path,
@@ -723,7 +732,7 @@ def _check_path(
     hits: list[str],
     unusable: list[str],
     opened: list[tuple[str, str]] | None = None,
-    one_word: bool = False,
+    one_word: _OneWord | None = None,
 ) -> str | None:
     """``tok`` を検査し、秘密該当を ``hits`` へ、開く先を ``opened`` へ積む。"""
     if tok.startswith("~") or "=~" in tok or ":~" in tok:
@@ -792,7 +801,7 @@ def _check_reading(
     hits: list[str],
     unusable: list[str],
     opened: list[tuple[str, str]] | None = None,
-    one_word: bool = False,
+    one_word: _OneWord | None = None,
 ) -> str | None:
     """``cwd`` で読んだ ``text`` を検査する（:func:`_check_path` の読み方 1 つ分）。"""
     # Windows は、展開の前に Git Bash の読み方で写す（写さずに /c/proj/.en* を展開すると 0 件）。
@@ -803,7 +812,11 @@ def _check_reading(
     glob_why: str | None = None
     unopened: list[str] = []
     if any(c in word for c in _GLOB_CHARS):
-        targets, glob_why, unopened = _glob_targets(word, cwd, one_word)
+        stays = one_word is not None and one_word.stays
+        targets, glob_why, unopened = _glob_targets(word, cwd, stays)
+        if one_word is not None:
+            # Each name is a word of its own for the shell, also when two lead to one file
+            one_word.names = max(one_word.names, len(targets))
     else:
         targets = [word]
     for k, t in enumerate((*targets, *unopened)):
@@ -1384,9 +1397,9 @@ def evaluate_auto_allow(
                 # and jq read the names after the first as files
                 matched: list[tuple[str, str]] = []
                 # A value grep or rg opens as a file is checked as each name it may become
-                stays = i in unopened or i == program
-                why = _check_path(tok, cwd, jail, secrets, hits, refused, matched, stays)
-                several = len({path for _, path in matched}) > 1
+                word = _OneWord(stays=i in unopened or i == program)
+                why = _check_path(tok, cwd, jail, secrets, hits, refused, matched, word)
+                several = word.names > 1
                 # The program of jq is not a file it opens, so it is not a read while one word
                 if several or (opened is not None and i != program):
                     reads.extend(matched)
