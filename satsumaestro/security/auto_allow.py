@@ -1384,7 +1384,9 @@ def evaluate_auto_allow(
                 # The shell makes a glob that matches several names several words, and grep and rg
                 # read the names after the first as files
                 matched: list[tuple[str, str]] = []
-                why = _check_path(tok, cwd, jail, secrets, hits, refused, matched, one_word=True)
+                # A value grep or rg opens as a file is checked as each name it may become
+                stays = i in unopened
+                why = _check_path(tok, cwd, jail, secrets, hits, refused, matched, stays)
                 several = len({path for _, path in matched}) > 1
                 if several or opened is not None:
                     reads.extend(matched)

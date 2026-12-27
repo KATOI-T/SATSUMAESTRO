@@ -247,6 +247,50 @@ def test_a_search_pattern_that_may_be_one_name_outside_runs(ws: Path) -> None:
     assert _reads(verdict, ws) == {"notes.txt"}
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "grep -f .?/o.txt notes.txt",
+        "grep -c --file .?/o.txt notes.txt",
+        "rg -f .?/o.txt notes.txt",
+        # Written after an operand, a value is an operand where POSIXLY_CORRECT ends the options
+        "grep -c x notes.txt -f .?/o.txt",
+        "grep -c x notes.txt --include .?/o.txt",
+    ],
+)
+def test_a_value_grep_opens_that_may_be_one_name_outside_asks(ws: Path, command: str) -> None:
+    # sh and dash make the value ../o.txt, and grep and rg open the file a value of -f names
+    verdict = _verdict(ws, command)
+    assert verdict.kind == "reject"
+    assert "outside workspace" in verdict.reason
+
+
+@pytest.mark.parametrize(
+    "command", ["grep -f sub/[[:alpha:]].json notes.txt", "rg -f sub/[^b].json notes.txt"]
+)
+def test_a_value_grep_opens_is_not_left_as_written(ws: Path, command: str) -> None:
+    # The shell makes the value sub/a.json, a name Python's glob does not find for it
+    verdict = _verdict(ws, command)
+    assert verdict.kind == "reject"
+    assert _UNSURE in verdict.reason
+
+
+@pytest.mark.parametrize(
+    ("command", "reads"),
+    [
+        ("grep -f note?.txt notes.txt", {"notes.txt"}),
+        ("grep -c -f sub/?.json notes.txt", {"sub/a.json", "notes.txt"}),
+        # A value that names no file stays as written while it may be one name at most
+        ("grep -c --include .?/o.txt x notes.txt", {"notes.txt"}),
+        ("rg -c -g sub/[[:alpha:]].json x notes.txt", {"notes.txt"}),
+    ],
+)
+def test_a_value_of_one_name_inside_runs(ws: Path, command: str, reads: set[str]) -> None:
+    verdict = _verdict(ws, command)
+    assert verdict.kind == "allow", verdict.reason
+    assert _reads(verdict, ws) == reads
+
+
 def test_past_the_limit_of_readings_a_glob_that_fits_no_name_runs(long_names: Path) -> None:
     assert wide_globs(_OVER) is None
     verdict = _verdict(long_names, f"cat {_OVER}")
@@ -337,7 +381,9 @@ async def test_an_ordinary_filter_of_jq_runs_without_a_card(
 
 
 @pytest.mark.parametrize("mode", MODES)
-@pytest.mark.parametrize("command", ["jq . .?/o.txt", "grep -c -e x .?/o.txt"])
+@pytest.mark.parametrize(
+    "command", ["jq . .?/o.txt", "grep -c -e x .?/o.txt", "grep -f .?/o.txt notes.txt"]
+)
 async def test_a_file_glob_that_reaches_the_parent_still_shows_a_card(
     ws: Path, mode: PermissionMode, command: str
 ) -> None:
