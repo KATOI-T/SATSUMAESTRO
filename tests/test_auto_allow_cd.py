@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from satsumaestro.config.models import HookConfig, RuntimeConfig
+from satsumaestro.config.models import HookConfig, RuntimeConfig, SandboxConfig
 from satsumaestro.engine.events import MessageStop, ToolUse
 from satsumaestro.engine.runtime import ConversationRuntime
 from satsumaestro.hooks.runner import HookRunner
@@ -295,7 +295,9 @@ class _CountingPrompter:
         return PermissionOutcome(decision="deny", reason="counted")
 
 
-async def _cards(root: Path, command: str, env: dict[str, str]) -> int:
+async def _cards(
+    root: Path, command: str, env: dict[str, str] | None, sandbox: SandboxConfig | None = None
+) -> int:
     """``env`` を持つ実行で ``command`` を出したとき、確認のカードが開いた数。"""
     rt = ConversationRuntime(
         session=new_session(root, "mock-model"),
@@ -307,7 +309,7 @@ async def _cards(root: Path, command: str, env: dict[str, str]) -> int:
         prompt_builder=SystemPromptBuilder(),
         store=JSONLSessionStore(),
         hooks=HookRunner(HookConfig(), root),
-        config=RuntimeConfig(max_iterations=1),
+        config=RuntimeConfig(max_iterations=1, sandbox=sandbox or SandboxConfig()),
         env=env,
     )
     prompter = _CountingPrompter()
@@ -326,3 +328,42 @@ async def test_the_runtime_checks_with_the_environment_it_gives_bash(
     command = f"{_CLIMB} && cat f.txt {root}/sub/f.txt"
     assert await _cards(root, command, {**env, "PWD": str(named)}) == 1
     assert await _cards(root, command, env) == 0
+
+
+@pytest.mark.parametrize(
+    "sandbox", [SandboxConfig(env_strip=["PWD"]), SandboxConfig(env_mode="allow-list")]
+)
+async def test_the_runtime_names_the_place_as_the_bash_it_starts_does(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sandbox: SandboxConfig
+) -> None:
+    root, named = _named_workspace(tmp_path)
+    monkeypatch.delenv("PWD", raising=False)
+    env = {**os.environ, "PWD": str(named)}
+    command = f"{_CLIMB} && cat f.txt {root}/sub/f.txt"
+    # A bash that is handed no PWD starts at the place under its own name, as _bash_place shows
+    assert _bash_place(_CLIMB, root) == root / "sub"
+    assert await _cards(root, command, env, sandbox) == 0
+    kept = sandbox.model_copy(update={"env_keep": ["PWD"]})
+    assert await _cards(root, command, env, kept) == 1
+
+
+@pytest.mark.parametrize(
+    "sandbox", [SandboxConfig(env_strip=["CDPATH"]), SandboxConfig(env_mode="allow-list")]
+)
+async def test_the_runtime_reads_the_cdpath_it_gives_bash(ws: Path, sandbox: SandboxConfig) -> None:
+    env = {**os.environ, "CDPATH": str(ws / "a")}
+    assert await _cards(ws, "cd sub && ls", env) == 1
+    assert await _cards(ws, "cd sub && ls", env, sandbox) == 0
+    kept = sandbox.model_copy(update={"env_keep": ["CDPATH"]})
+    assert await _cards(ws, "cd sub && ls", env, kept) == 1
+
+
+async def test_the_runtime_reads_its_own_environment_when_it_is_given_none(
+    ws: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert await _cards(ws, "cd sub && ls", None) == 0
+    monkeypatch.setenv("CDPATH", str(ws / "a"))
+    assert await _cards(ws, "cd sub && ls", None) == 1
+    assert await _cards(ws, "cd sub && ls", None, SandboxConfig(env_strip=["CDPATH"])) == 0
+    # An empty environment is one that was given: bash gets it, not the one of this process
+    assert await _cards(ws, "cd sub && ls", {}) == 0

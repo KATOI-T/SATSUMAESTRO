@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import glob
+import os
 import subprocess
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path, PureWindowsPath
+from typing import Any
 
 import pytest
 
@@ -138,6 +140,14 @@ def test_a_secret_in_the_git_bash_form_is_reported(ws: Path, command: str, secre
     assert v.kind == "secret" and v.paths == (secret,)
 
 
+def test_a_jq_glob_in_the_git_bash_form_is_read_where_git_bash_reads_it(ws: Path) -> None:
+    assert _verdict(ws, "jq -n /m/ws/e*").kind == "allow"
+    (ws / "env").write_text("")
+    verdict = _verdict(ws, "jq -n /m/ws/e*")
+    assert verdict.kind == "reject"
+    assert "glob the shell may expand to a jq program" in (verdict.reason or "")
+
+
 def test_a_path_in_the_git_bash_form_outside_the_workspace_is_refused(ws: Path) -> None:
     assert _verdict(ws, "cat /usr/bin/x").kind == "reject"
     assert _verdict(ws, "cat /tmp/x").kind == "reject"
@@ -221,6 +231,144 @@ def test_another_share_is_refused_without_touching_it(
     for command in ("cat //server/share/x", "cat //server/share/*.txt", "rg x //server/s/a.txt"):
         assert _verdict(ws, command).kind == "reject", command
     assert not [t for t in touched if "server" in t]
+
+
+def _touched(monkeypatch: pytest.MonkeyPatch, mark: str) -> list[str]:
+    """``mark`` を含むパスに触れた呼び出しを控える一覧。"""
+    touched: list[str] = []
+
+    def watch(module: Any, name: str) -> None:
+        real = getattr(module, name)
+
+        def call(path: Any, *args: Any, **kwargs: Any) -> Any:
+            if mark in str(path):
+                touched.append(f"{name} {path}")
+            return real(path, *args, **kwargs)
+
+        monkeypatch.setattr(module, name, call)
+
+    for name in ("stat", "lstat", "scandir", "listdir", "readlink", "access"):
+        watch(os, name)
+    for name in ("glob", "iglob"):
+        watch(glob, name)
+    return touched
+
+
+def _jq_verdict(root: Path, command: str, env: Mapping[str, str]) -> AutoAllowVerdict:
+    jail = WorkspaceJail(root, host=WINDOWS)
+    matcher = SecretMatcher(_DEFAULT_SECRET_PATTERNS)
+    return evaluate_auto_allow(command, jail=jail, secrets=matcher, env=env)
+
+
+def _mount_on_a_share(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Git Bash の ``/net`` を、別の共有 ``\\\\server\\share`` に写して見せる。"""
+    real = auto_allow.host_path
+
+    def host_path(word: str, host: Host | None = None) -> str:
+        if not word.startswith("/net"):
+            return real(word, host)
+        return "\\\\server\\share" + word[4:].replace("/", "\\")
+
+    monkeypatch.setattr(auto_allow, "host_path", host_path)
+
+
+@pytest.mark.parametrize("names", [False, True])
+@pytest.mark.parametrize(
+    "command",
+    [
+        "jq . //server/share/*.json",
+        "jq -n //server/share/e*",
+        "jq . a.txt //server/share/[ab].json",
+        "jq . '\\\\server\\share\\*.json'",
+        "jq . a.txt --arg x //server/share/*",
+        "jq . /net/*.json",
+    ],
+)
+def test_a_jq_glob_on_another_share_is_refused_without_touching_it(
+    ws: Path, monkeypatch: pytest.MonkeyPatch, command: str, names: bool
+) -> None:
+    _mount_on_a_share(monkeypatch)
+    touched = _touched(monkeypatch, "server")
+    verdict = _verdict(ws, command, names=names)
+    assert (verdict.kind, touched) == ("reject", [])
+    assert "outside workspace" in verdict.reason
+
+
+def test_the_jq_glob_reading_refuses_another_share_without_the_path_check(ws: Path) -> None:
+    jail = WorkspaceJail(ws, host=WINDOWS)
+    why = auto_allow._jq_reads_elsewhere("jq", ["//server/share/*.json"], ws, jail)
+    assert why == "outside workspace: \\\\server\\share\\*.json"
+
+
+@pytest.mark.parametrize(
+    "env",
+    [
+        {"HOME": "//server/share"},
+        {"HOME": "\\\\server\\share\\me"},
+        {"HOME": "/net/me"},
+        {"HOMEDRIVE": "\\\\server\\share", "HOMEPATH": "\\me"},
+        {"USERPROFILE": "\\\\server\\share\\me"},
+        {"HOMEDRIVE": "M:", "HOMEPATH": "\\ws", "USERPROFILE": "//server/share"},
+    ],
+)
+def test_jq_with_a_home_on_another_share_is_refused_without_touching_it(
+    ws: Path, monkeypatch: pytest.MonkeyPatch, env: dict[str, str]
+) -> None:
+    _mount_on_a_share(monkeypatch)
+    touched = _touched(monkeypatch, "server")
+    verdict = _jq_verdict(ws, "jq . a.txt", env)
+    assert (verdict.kind, touched) == ("reject", [])
+    assert verdict.reason == "jq: jq may read the file .jq of a home folder on another share"
+
+
+def test_a_secret_file_named_beside_another_share_is_still_a_secret(
+    ws: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    touched = _touched(monkeypatch, "server")
+    assert _verdict(ws, "jq . //server/share/*.json k.pem").kind == "secret"
+    assert _jq_verdict(ws, "jq . k.pem", {"HOME": "//server/share"}).kind == "secret"
+    assert touched == []
+
+
+def test_a_home_on_another_share_stops_no_other_command(
+    ws: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    touched = _touched(monkeypatch, "server")
+    assert _jq_verdict(ws, "cat a.txt", {"HOME": "//server/share"}).kind == "allow"
+    assert _jq_verdict(ws, "jq . a.txt", {"HOME": "/m/ws/sub"}).kind == "allow"
+    assert touched == []
+
+
+@pytest.mark.parametrize("command", ["jq . a.txt", "jq -n keys", "cd sub && jq . f.txt"])
+def test_jq_asks_when_the_environment_names_no_home(ws: Path, command: str) -> None:
+    # With no home named, Git Bash takes one from the account of the user
+    verdict = _jq_verdict(ws, command, {"PATH": "C:\\Windows"})
+    assert verdict.kind == "reject"
+    assert verdict.reason == (
+        "jq: jq may read the file .jq of a home folder the environment does not name"
+    )
+    assert _jq_verdict(ws, command, {"USERPROFILE": "/m/ws/sub"}).kind == "allow"
+    assert _jq_verdict(ws, command, {"HOMEDRIVE": "M:", "HOMEPATH": "\\ws\\sub"}).kind == "allow"
+
+
+@pytest.mark.parametrize("lone", [{"HOMEDRIVE": "M:"}, {"HOMEPATH": "\\ws\\sub"}])
+def test_jq_asks_when_the_environment_names_half_a_drive_home(
+    ws: Path, monkeypatch: pytest.MonkeyPatch, lone: dict[str, str]
+) -> None:
+    # Git Bash joins the two only when both are set, so one of them names no home
+    touched = _touched(monkeypatch, ".jq")
+    verdict = _jq_verdict(ws, "jq . a.txt", lone)
+    assert (verdict.kind, touched) == ("reject", [])
+    assert verdict.reason == (
+        "jq: jq may read the file .jq of a home folder the environment does not name"
+    )
+    assert _jq_verdict(ws, "jq . a.txt", {**lone, "USERPROFILE": "/m/ws/sub"}).kind == "allow"
+    assert _jq_verdict(ws, "jq . a.txt .env", lone).kind == "secret"
+
+
+def test_a_home_the_environment_does_not_name_stops_no_other_command(ws: Path) -> None:
+    assert _jq_verdict(ws, "jq . a.txt .env", {}).kind == "secret"
+    assert _jq_verdict(ws, "cat a.txt", {}).kind == "allow"
 
 
 # ── Windows が読み替える名前 ──

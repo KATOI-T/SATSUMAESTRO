@@ -8,6 +8,7 @@ import itertools
 import json
 import logging
 import math
+import os
 import re
 import signal
 import statistics
@@ -188,6 +189,7 @@ from satsumaestro.security.policy import (
     RuleInput,
     rule_input,
 )
+from satsumaestro.security.sandbox import bash_environment, isolation_for
 from satsumaestro.security.self_invocation_guard import (
     PROHIBITED_SELF_INVOCATION_GUIDANCE,
     PROHIBITED_SELF_INVOCATION_REPEAT,
@@ -2432,8 +2434,13 @@ class ConversationRuntime:
         if not base.escalates(required):
             return None
         command = str(getattr(inp, "command", ""))
+        # The check reads the environment that the bash tool hands to the command
+        given = self._ctx.env if self._ctx.env is not None else os.environ
         return evaluate_auto_allow(
-            command, jail=self._ctx.jail, secrets=self._secret_matcher, env=self._ctx.env
+            command,
+            jail=self._ctx.jail,
+            secrets=self._secret_matcher,
+            env=bash_environment(given, isolation=isolation_for(self.config.sandbox)),
         )
 
     def _read_path_rule(self, verdict: AutoAllowVerdict) -> PermissionOutcome | None:
