@@ -32,6 +32,7 @@ from tests.fixtures.mock_provider import MockProvider
 OUTSIDE = "OUTSIDE-12345"
 SECRET = "TOP-SECRET-12345"
 TWIN = "TWIN-LINE-12345"
+ITEMS = "ITEMS-LINE-12345"
 MODES = [PermissionMode.READ_ONLY, PermissionMode.WORKSPACE_WRITE]
 # Seven brackets have more readings than are listed
 _OVER = "[ab][cd][ef][gh][ij][kl][mn]"
@@ -63,6 +64,15 @@ def twins(ws: Path) -> Path:
     # Two names of one character that lead to one file, for a glob in an option value
     for name in ("1", "2"):
         (ws / name).symlink_to(ws / "real" / "target.txt")
+    return ws
+
+
+@pytest.fixture
+def pair(ws: Path) -> Path:
+    # Two names a glob in an option value of jq may become, the second one a filter of jq
+    for name in ("a", "values"):
+        (ws / name).write_text("[]\n", encoding="utf-8")
+    (ws / ".items").write_text(f'"{ITEMS}"\n', encoding="utf-8")
     return ws
 
 
@@ -456,6 +466,70 @@ def test_one_name_that_is_a_link_stays_one_word(twins: Path, command: str) -> No
     assert _reads(verdict, twins) <= {"notes.txt"}
 
 
+# The shell hands jq --arg k a values: values is then the program, and the word after it a file
+_SHIFTED = [
+    "jq -c --arg k [av]* {word}",
+    "jq -c --arg [av]* v {word}",
+    "jq --indent [av]* {word}",
+    "jq -c --argjson k [av]* {word}",
+    "jq -c --slurpfile k [av]* {word}",
+    "jq -c --rawfile k [av]* {word}",
+    "jq -rc --arg x y --arg k [av]* {word}",
+    "jq -c --arg k ?alues {word}",
+    "jq -c --arg k v* {word}",
+    # One name here, and two beside a file named v
+    "jq -c --arg k [av] {word}",
+    "jq -c --arg k -[av]* {word}",
+]
+
+
+@pytest.mark.parametrize("command", _SHIFTED)
+def test_past_a_glob_in_an_option_value_of_jq_the_next_word_is_a_read(
+    pair: Path, command: str
+) -> None:
+    verdict = _verdict(pair, command.format(word=".items"))
+    assert verdict.kind == "allow", verdict.reason
+    assert ".items" in _reads(verdict, pair)
+
+
+@pytest.mark.parametrize("command", _SHIFTED)
+def test_past_a_glob_in_an_option_value_of_jq_a_word_that_may_be_outside_asks(
+    pair: Path, command: str
+) -> None:
+    verdict = _verdict(pair, command.format(word=".?/o.txt"))
+    assert verdict.kind == "reject"
+    assert "outside workspace" in verdict.reason
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "jq -c --arg k v .items data.json",
+        "jq -c --arg k values .items data.json",
+        "jq -c --indent 2 .items data.json",
+        # After the program, a value of several words leaves the program where it is
+        "jq -c .items data.json --arg k [av]*",
+        "jq -c .items --arg k [av]* data.json",
+        "jq -c .items --indent [av]* data.json",
+    ],
+)
+def test_without_a_glob_in_a_value_before_it_the_program_of_jq_is_not_a_read(
+    pair: Path, command: str
+) -> None:
+    verdict = _verdict(pair, command)
+    assert verdict.kind == "allow", verdict.reason
+    reads = _reads(verdict, pair)
+    assert ".items" not in reads
+    assert "data.json" in reads
+
+
+def test_a_value_of_several_words_after_the_program_of_jq_is_read_as_files(pair: Path) -> None:
+    # The shell hands jq .items data.json --arg k a values, and jq opens values as well
+    verdict = _verdict(pair, "jq -c .items data.json --arg k [av]*")
+    assert verdict.kind == "allow", verdict.reason
+    assert {"a", "values", "data.json"} <= _reads(verdict, pair)
+
+
 class _Capture:
     def __init__(self) -> None:
         self.calls: list[str] = []
@@ -585,3 +659,31 @@ async def test_a_path_rule_denies_the_file_two_links_at_the_program_of_jq_lead_t
     output = await _run(twins, mode, "jq -n twin/?", prompter, deny=rule)
     assert prompter.calls == []
     assert f"deny rule: {rule}" in output
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize(
+    "command", ["jq -c --arg k [av]* .items", "jq --indent [av]* .items", "jq --arg [av]* v .items"]
+)
+async def test_a_path_rule_denies_the_file_after_a_glob_in_an_option_value_of_jq(
+    pair: Path, mode: PermissionMode, command: str
+) -> None:
+    rule = "* when path glob:.items"
+    prompter = _Capture()
+    output = await _run(pair, mode, command, prompter, deny=rule)
+    assert prompter.calls == []
+    assert f"deny rule: {rule}" in output
+    assert ITEMS not in output
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize(
+    "command", ["jq -R --arg k [av]* .?/o.txt", "jq -R --rawfile k [av]* .?/o.txt"]
+)
+async def test_a_word_outside_after_a_glob_in_an_option_value_of_jq_shows_a_card(
+    pair: Path, mode: PermissionMode, command: str
+) -> None:
+    prompter = _Capture()
+    output = await _run(pair, mode, command, prompter)
+    assert prompter.calls == [command]
+    assert OUTSIDE not in output

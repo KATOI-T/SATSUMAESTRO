@@ -1204,6 +1204,9 @@ def _jq_program(args: list[str]) -> int | None:
     values = 0
     for tok in args:
         if values:
+            if program is None and any(c in tok for c in _GLOB_CHARS):
+                # The shell may make the value several words, and one of them is then the program
+                return None
             values -= 1
             at += not tok.startswith("-")
         elif not tok.startswith("-"):
