@@ -166,7 +166,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `.env`, and `head .?/notes.txt` and `ls .?` showed a file in the directory above the working
   directory and the list of that directory, with no card. The names the shell may give such a glob
   are now checked as paths, so a secret file or a path outside the working directory among them
-  asks, and so does a bracket that may give the shell other names than the check finds. A range is
+  asks, and so does a bracket that may give the shell other names than the check finds. The
+  pattern of `grep` and `rg` and the program of `jq` are words the command does not open, and the
+  shell leaves such a word one word while a glob in it gives one name at most, so there the one
+  name is only checked for a secret file: `jq '.[0].items[1]' data.json` and
+  `jq '[.[] | .name]' data.json` still run without asking. They ask in a folder with two or more
+  names the check takes the brackets to fit, the first beside a file `.x` and the second beside
+  files named `a` and `e`. A range is
   read as what some locale may put in it: under `en_US.UTF-8`, `/bin/sh` of macOS expands
   `.e[A-Z]v` to `.env`, so `cat .e[A-Z]v` showed that file with no card and is now checked as the
   secret file, and a range that may take a name Python's glob leaves out asks, as `ls [a-z]*` does

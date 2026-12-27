@@ -65,7 +65,6 @@ def _reads(verdict: AutoAllowVerdict, ws: Path) -> set[str]:
         "head .?/notes.txt",
         "ls .?",
         "grep -c x .?/notes.txt",
-        "grep -v -e .? t.txt",
         "cd a && cat .?/.?/o.txt",
     ],
 )
@@ -108,6 +107,19 @@ def test_a_glob_that_cannot_match_a_dot_name_runs_as_before(
     verdict = _verdict(ws, command)
     assert verdict.kind == "allow", verdict.reason
     assert _reads(verdict, ws) == reads
+
+
+def test_a_dot_glob_grep_does_not_open_runs_while_it_stays_one_word(ws: Path) -> None:
+    # sh and dash hand grep the pattern .., which it opens nothing by
+    verdict = _verdict(ws, "grep -v -e .? t.txt")
+    assert verdict.kind == "allow", verdict.reason
+    assert _reads(verdict, ws) == {"t.txt"}
+
+
+def test_a_dot_glob_grep_does_not_open_asks_when_it_may_be_two_words(ws: Path) -> None:
+    # With .. and .x for the glob, grep reads the name after the first as a file
+    (ws / ".x").write_text("x\n", encoding="utf-8")
+    assert _verdict(ws, "grep -v -e .? t.txt").kind == "reject"
 
 
 def test_many_dot_globs_ask(ws: Path) -> None:

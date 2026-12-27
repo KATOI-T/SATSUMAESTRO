@@ -15,7 +15,13 @@ from typing import Literal
 from satsumaestro.config.models import PermissionConfig
 from satsumaestro.osdep.paths import foreign_share
 from satsumaestro.osdep.shell import child_homes, host_path
-from satsumaestro.osdep.shell_glob import bracket_globs, path_globs, written_glob
+from satsumaestro.osdep.shell_glob import (
+    bracket_globs,
+    expansions,
+    path_globs,
+    wide_globs,
+    written_glob,
+)
 from satsumaestro.security.deletion_guard import _as_read
 from satsumaestro.security.jail import WorkspaceJail
 from satsumaestro.security.policy import _glob_to_regex
@@ -717,6 +723,7 @@ def _check_path(
     hits: list[str],
     unusable: list[str],
     opened: list[tuple[str, str]] | None = None,
+    one_word: bool = False,
 ) -> str | None:
     """``tok`` を検査し、秘密該当を ``hits`` へ、開く先を ``opened`` へ積む。"""
     if tok.startswith("~") or "=~" in tok or ":~" in tok:
@@ -736,20 +743,30 @@ def _check_path(
             why = why or f"path read from a place the command does not show: {tok}"
             continue
         # 断った読み方の後も、残りの読み方の秘密を見る
-        found = _check_reading(text, place, jail, secrets, hits, unusable, opened)
+        found = _check_reading(text, place, jail, secrets, hits, unusable, opened, one_word)
         why = why or found
     return why
 
 
-def _glob_targets(word: str, cwd: Path) -> tuple[list[str], str | None]:
-    """シェルが ``word`` から開きうる名前と、Python の glob の読みと違いうるときの理由。"""
+def _glob_targets(
+    word: str, cwd: Path, one_word: bool = False
+) -> tuple[list[str], str | None, list[str]]:
+    """シェルが ``word`` から開きうる名前、Python の glob と違いうるときの理由、開かない名前。"""
     root = str(cwd)
     written = written_glob(word)
-    targets = glob.glob(written, root_dir=root)
+    found = glob.glob(written, root_dir=root)
+    targets = list(found)
     why: str | None = None
     wide = bracket_globs(word)
+    # Past the limit of readings the brackets stand for any rest, and each name found is tried
+    listed = wide_globs(word) is not None
+
+    def matched(globs: list[str]) -> list[str]:
+        names = [t for g in globs for t in glob.glob(g, root_dir=root)]
+        return names if listed else expansions(word, names)
+
     if wide != [written]:
-        names = {t for g in wide for t in glob.glob(g, root_dir=root)}
+        names = set(matched(wide))
         if names != set(targets):
             why = f"bracket the shell may match otherwise: {word}"
             targets = sorted(names)
@@ -758,11 +775,15 @@ def _glob_targets(word: str, cwd: Path) -> tuple[list[str], str | None]:
         targets.append(word)
     every = path_globs(word)
     if every is None:
-        return targets or [word], f"glob the shell may match to . or ..: {word}"
+        return targets or [word], f"glob the shell may match to . or ..: {word}", []
     # sh and dash match a part that starts with a dot to . and .. as well
     dotted = [g for g in every if g not in wide]
-    targets.extend(t for g in dotted for t in glob.glob(g, root_dir=root) if t not in targets)
-    return targets or [word], why
+    targets.extend(t for t in matched(dotted) if t not in targets)
+    if one_word and len(targets) <= 1:
+        # The shell leaves the word one word, which the command does not open: it is read as
+        # written, and the one name it may become is only looked at as a secret
+        return found or [word], None, [t for t in targets if t not in found]
+    return targets or [word], why, []
 
 
 def _check_reading(
@@ -773,6 +794,7 @@ def _check_reading(
     hits: list[str],
     unusable: list[str],
     opened: list[tuple[str, str]] | None = None,
+    one_word: bool = False,
 ) -> str | None:
     """``cwd`` で読んだ ``text`` を検査する（:func:`_check_path` の読み方 1 つ分）。"""
     # Windows は、展開の前に Git Bash の読み方で写す（写さずに /c/proj/.en* を展開すると 0 件）。
@@ -781,24 +803,31 @@ def _check_reading(
     if foreign_share(word, jail.root):
         return f"outside workspace: {word}"
     glob_why: str | None = None
+    unopened: list[str] = []
     if any(c in word for c in _GLOB_CHARS):
-        targets, glob_why = _glob_targets(word, cwd)
+        targets, glob_why, unopened = _glob_targets(word, cwd, one_word)
     else:
         targets = [word]
-    for t in targets:
+    for k, t in enumerate((*targets, *unopened)):
+        # A name past the targets is what the word may become while it stays one word: nothing
+        # opens it there, so it is only looked at as a secret
+        opens = k < len(targets)
         candidate = _word_path(t, cwd)
         try:
             resolved = jail.resolve(candidate)
         except UnusablePathError:
             # Windows が読み替える名前（.env. は .env）。断るのは、読み替えた先の秘密を見てから
-            unusable.append(t)
+            if opens:
+                unusable.append(t)
             read_as = _as_windows_reads(candidate)
             if read_as is None or not read_as.is_relative_to(jail.root):
                 continue
             resolved = read_as
         except PathEscapeError:
-            return f"outside workspace: {t}"
-        if opened is not None:
+            if opens:
+                return f"outside workspace: {t}"
+            continue
+        if opened is not None and opens:
             opened.append((t, str(resolved)))
         rel = "" if resolved == jail.root else resolved.relative_to(jail.root).as_posix()
         if secrets.matches(rel) or secrets.matches(os.path.basename(t)):
@@ -1143,6 +1172,39 @@ def _option_brace(head: str, rule: CommandRule | None, args: list[str]) -> str |
     return None if word is None else f"option the shell may expand by braces: {word}"
 
 
+# The options of jq that take the words after them as values, and the ones that take none.
+# With any other option before it, the program of jq is not told from its files
+_JQ_VALUES = {"--arg": 2, "--argjson": 2, "--slurpfile": 2, "--rawfile": 2, "--indent": 1}
+_JQ_FLAGS = frozenset(
+    """
+    --args --ascii-output --color-output --compact-output --exit-status --join-output --jsonargs
+    --monochrome-output --null-input --raw-input --raw-output --raw-output0 --seq --slurp
+    --sort-keys --stream --stream-errors --tab --unbuffered
+    """.split()
+)
+_JQ_SHORT = frozenset("CMRSacejnrs")
+
+
+def _jq_program(args: list[str]) -> int | None:
+    """jq がプログラムと読む語の、:func:`_path_candidates` の中での位置（決まらなければ None）。"""
+    # The candidates begin with the values written to options, and go on with the other words
+    at = len(list(_option_values(args)))
+    program: int | None = None
+    values = 0
+    for tok in args:
+        if values:
+            values -= 1
+            at += not tok.startswith("-")
+        elif not tok.startswith("-"):
+            program = at if program is None else program
+        elif tok in _JQ_VALUES:
+            values = _JQ_VALUES[tok]
+        elif tok not in _JQ_FLAGS and not (len(tok) > 1 and _JQ_SHORT.issuperset(tok[1:])):
+            # An option after the program may still change what its first operand is
+            return None
+    return program
+
+
 # An include or import directive of jq: the word where a directive may stand, and a string after it
 _JQ_MODULE = re.compile(r'(?:^|;)\s*(?:include|import)\b[^"]*"', re.MULTILINE)
 # The environment in a program jq is handed as a file name (after a dot, env is a field)
@@ -1273,6 +1335,7 @@ def evaluate_auto_allow(
         unopened: frozenset[int] = frozenset()
         one_word: frozenset[int] = frozenset()
         elsewhere: frozenset[int] = frozenset()
+        program: int | None = None
         git: _GitWords | None = None
         if head == "cd":
             new_cwd, names, why = _apply_cd(seg, cwd, names, jail, env)
@@ -1307,6 +1370,10 @@ def evaluate_auto_allow(
             # tr reads its arguments as sets of characters
             if head == "tr":
                 unopened = frozenset(range(len(candidates), len(candidates) + len(words)))
+            # jq reads its first operand as its program, and the words after it as files
+            at = _jq_program(args) if head == "jq" else None
+            if at is not None:
+                program = len(candidates) + at
             candidates.extend(words)
         for i, tok in enumerate(candidates):
             # 開かない語（検索語・文字の集合）は、Windows が読み替える名前の形でも断らない。
@@ -1317,14 +1384,15 @@ def evaluate_auto_allow(
                 # The shell makes a glob that matches several names several words, and grep and rg
                 # read the names after the first as files
                 matched: list[tuple[str, str]] = []
-                why = _check_path(tok, cwd, jail, secrets, hits, refused, matched)
+                why = _check_path(tok, cwd, jail, secrets, hits, refused, matched, one_word=True)
                 several = len({path for _, path in matched}) > 1
                 if several or opened is not None:
                     reads.extend(matched)
                 if several:
                     why = why or f"{head}: glob that the shell makes several words: {tok}"
             else:
-                why = _check_path(tok, cwd, jail, secrets, hits, refused, opened)
+                # A glob in the program of jq that the shell makes several words names files
+                why = _check_path(tok, cwd, jail, secrets, hits, refused, opened, i == program)
             unresolved = unresolved or why
         if git is not None:
             why = _check_git_places(git, cwd, jail, secrets, hits, unusable, reads)

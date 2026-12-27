@@ -5,10 +5,14 @@ from __future__ import annotations
 import fnmatch
 import itertools
 import string
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 
 # The most globs one pattern is widened to before its brackets widen to the rest of the name
 MAX_GLOBS = 64
+# What reading names against a pattern past that limit may cost, before a name counts as matched:
+# the characters of one part of the pattern, and the steps of one call
+_MAX_PART = 2048
+_MAX_STEPS = 100_000
 
 _ALNUM = frozenset(string.ascii_letters + string.digits)
 # In some locale a range between two ASCII letters or digits also takes characters outside ASCII,
@@ -158,6 +162,75 @@ def path_globs(pat: str) -> list[str] | None:
             return None
         found.extend(dotted)
     return list(dict.fromkeys(found))
+
+
+def _starts(part: str, i: int) -> list[tuple[str, int]]:
+    """シェルが ``part[i]``（``*`` でない）を読みうる形（1 字の glob と、続きの位置）。"""
+    if part[i] != "[":
+        return [(part[i], i + 1)]
+    end = len(part)
+    close = _bracket_end(part, i, end)
+    if close < 0:
+        return [("[[]", i + 1)]
+    reads = _bracket_reads(part, i, close, end)
+    if reads is None:
+        return [(part[i : close + 1], close + 1)]
+    return [(one, stop + 1) for one, stop in reads]
+
+
+def _past_stars(part: str, at: set[int]) -> set[int]:
+    """``at`` の位置と、そこの ``*`` を 0 字と読んで進んだ位置。"""
+    found = set(at)
+    for i in sorted(at):
+        # A place that is already found has its run of stars walked from there
+        while part[i : i + 1] == "*" and i + 1 not in found:
+            i += 1
+            found.add(i)
+    return found
+
+
+def expansions(pat: str, paths: Iterable[str]) -> list[str]:
+    """``paths`` のうち、シェルが ``pat`` を展開しうるもの（読みを数え上げず、段ごとに照らす）。"""
+    parts = pat.split("/")
+    starts: list[dict[int, list[tuple[str, int]]]] = [{} for _ in parts]
+    left = _MAX_STEPS
+
+    def reads(k: int, name: str) -> bool:
+        nonlocal left
+        part, known = parts[k], starts[k]
+        end = len(part)
+        if end > _MAX_PART:
+            return True
+        # Every place of the pattern the readings may have come to, one character at a time
+        at = _past_stars(part, {0})
+        for ch in name:
+            found: set[int] = set()
+            left -= len(at)
+            for i in at:
+                if i == end:
+                    continue
+                if part[i] == "*":
+                    found.add(i)
+                    continue
+                if i not in known:
+                    known[i] = _starts(part, i)
+                left -= len(known[i])
+                # glob folds case on Windows, so one character is matched as it matches a name
+                found.update(to for one, to in known[i] if one == "?" or fnmatch.fnmatch(ch, one))
+            if left < 0:
+                return True
+            at = _past_stars(part, found)
+            if not at:
+                return False
+        return end in at
+
+    kept = []
+    for path in paths:
+        names = path.split("/")
+        # A path of another shape was not listed part by part, so it is kept
+        if len(names) != len(parts) or all(reads(k, name) for k, name in enumerate(names)):
+            kept.append(path)
+    return kept
 
 
 def may_match(name: str, pattern: str) -> bool:

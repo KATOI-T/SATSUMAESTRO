@@ -37,12 +37,9 @@ from tests.fixtures.mock_provider import MockProvider
 _MODULE = "jq include or import reads a module"
 _PROGRAM = "glob the shell may expand to a jq program"
 _TOO_MANY = "glob that may stand for too many names"
-# The path check reads the program of jq as a path glob in the widest reading of the shell,
-# and refuses these filters
-_READ_AS_PATHS = frozenset({"jq -n [^a][^a][^a][^a][^a]", "jq '[.[] | [.a[], .b[]]]' data.json"})
-_WIDE_PATH_READING = pytest.mark.xfail(
-    strict=True, reason="the path check reads a jq program as a path glob"
-)
+# With a ] quoted, the brackets of this word may match the folder names keys and sub, and the
+# path check asks about a glob whose brackets the shell may read otherwise
+_READ_OTHERWISE = "jq -n [^a][^a][^a][^a][^a]"
 
 _FILES = {
     "prog.jq": "env\n",
@@ -158,8 +155,10 @@ def test_a_glob_that_may_expand_to_such_a_program_is_not_read_only(
 def test_without_a_file_of_that_name_the_glob_runs_as_before(
     ws: Path, name: str, command: str, request: pytest.FixtureRequest
 ) -> None:
-    if command in _READ_AS_PATHS:
-        request.applymarker(_WIDE_PATH_READING)
+    if command == _READ_OTHERWISE:
+        request.applymarker(
+            pytest.mark.xfail(strict=True, reason="the brackets may be read to two names")
+        )
     expected = "reject" if "env" in command else "allow"
     assert _verdict(command, ws).kind == expected
 
@@ -240,7 +239,6 @@ def test_the_words_include_and_import_elsewhere_run_as_before(ws: Path, command:
     assert _verdict(command, ws).kind == "allow"
 
 
-@_WIDE_PATH_READING
 @pytest.mark.parametrize(
     "command",
     [
