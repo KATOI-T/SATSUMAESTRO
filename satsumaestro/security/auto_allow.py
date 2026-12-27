@@ -559,8 +559,12 @@ class _GitWords:
     words: list[str] = field(default_factory=list)
     # The places in words of the paths that git reads from the top of the repository
     from_top: set[int] = field(default_factory=set)
+    # The operands as written: the shell makes a glob among them names of its own directory
+    written: list[str] = field(default_factory=list)
 
-    def add(self, t: str) -> None:
+    def add(self, t: str, operand: bool = False) -> None:
+        if operand:
+            self.written.append(t)
         self.words.append(t)
         found = _git_inner(t)
         if found is None:
@@ -615,7 +619,7 @@ def _git_candidates(args: list[str]) -> tuple[_GitWords, str | None]:
         found.add(t)
     if sub in _GIT_UNCONDITIONAL:
         for t in _positionals(rest):
-            found.add(t)
+            found.add(t, operand=True)
         return found, None
     check = _GIT_CONDITIONAL.get(sub)
     if check is None:
@@ -623,7 +627,7 @@ def _git_candidates(args: list[str]) -> tuple[_GitWords, str | None]:
     if not check(rest):
         return found, f"git {sub} with non-listing arguments"
     for t in _positionals(rest):
-        found.add(t)
+        found.add(t, operand=True)
     return found, None
 
 
@@ -858,6 +862,9 @@ def _check_git_places(
     """git が -C を辿った場所とリポジトリの根から読む語を検査し、その読みを ``opened`` へ積む。"""
     place = cwd
     for word in found.dirs:
+        if place != cwd and any(c in word for c in _GLOB_CHARS):
+            # The names the shell hands on are those of its own directory, however many
+            return f"git -C glob the shell expands in another directory: {word}"
         entered: list[tuple[str, str]] = []
         why = _check_path(word, place, jail, secrets, hits, unusable, entered)
         if why is None and len(entered) != 1:
@@ -866,14 +873,32 @@ def _check_git_places(
             return why
         opened.extend(entered)
         place = Path(entered[0][1])
-    refused: list[str | None] = []
     top = _git_top(place)
-    for i, tok in enumerate(found.words):
-        if top is not None and top != place and i in found.from_top:
-            refused.append(_check_from_top(tok, top, jail, secrets, hits, unusable, opened))
-        else:
-            refused.append(_check_path(tok, place, jail, secrets, hits, unusable, opened))
+
+    def read(tok: str, from_top: bool) -> str | None:
+        if top is not None and top != place and from_top:
+            return _check_from_top(tok, top, jail, secrets, hits, unusable, opened)
+        return _check_path(tok, place, jail, secrets, hits, unusable, opened)
+
+    refused = [read(tok, i in found.from_top) for i, tok in enumerate(found.words)]
+    for word in found.written:
+        # git is handed the names the shell makes where it runs, and reads them from its place
+        for name in _shell_names(word, cwd, jail, secrets):
+            if place != cwd:
+                refused.append(read(name, False))
+            inner = _git_inner(name)
+            if inner is not None:
+                refused.append(read(*inner))
     return next((why for why in refused if why is not None), None)
+
+
+def _shell_names(word: str, cwd: Path, jail: WorkspaceJail, secrets: SecretMatcher) -> list[str]:
+    """シェルが ``cwd`` でグロブの語 ``word`` から作りうる、``word`` と違う名前。"""
+    if not any(c in word for c in _GLOB_CHARS):
+        return []
+    matched: list[tuple[str, str]] = []
+    _check_path(word, cwd, jail, secrets, [], [], matched)
+    return [name for name, _ in matched if name != word]
 
 
 def _check_from_top(

@@ -298,3 +298,219 @@ def test_the_reason_names_the_c_that_cannot_be_followed(ws: Path) -> None:
     # The shell hands git every match, so the directory is not known
     several = _verdict(ws, "git -C s* status")
     assert (several.kind, several.reason) == ("reject", "git -C does not name one directory: s*")
+
+
+@pytest.fixture
+def gone(ws: Path) -> Path:
+    """シェルの場所と docs に x.txt を置き、コミットした 2 つの x.txt を作業ツリーから消す。"""
+    (ws / "x.txt").write_text("plain\n", encoding="utf-8")
+    for name in ("x.txt", "only.txt"):
+        (ws / "docs" / name).write_text("plain\n", encoding="utf-8")
+    _repository(ws)
+    (ws / "secrets" / "x.txt").unlink()
+    (ws / "sub" / "secrets" / "x.txt").unlink()
+    return ws
+
+
+# The shell makes each glob the name x.txt where it runs, and git reads that name in secrets
+NAMES_THE_SHELL_MAKES = [
+    "git -C secrets diff -- *.txt",
+    "git --no-pager -C secrets log -p -- x*",
+    "git -C secrets diff -- [x]*",
+    "git -C secrets diff -- notes.txt ?.txt",
+    "cd docs && git -C ../secrets diff -- *.txt",
+]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [*NAMES_THE_SHELL_MAKES, "git -C secrets diff *.txt", "git -C secrets tag -l x*"],
+)
+def test_a_name_the_shell_makes_of_a_glob_is_read_from_the_place_of_git(
+    gone: Path, command: str
+) -> None:
+    assert "secrets/x.txt" in _opened(gone, command)
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("command", NAMES_THE_SHELL_MAKES)
+async def test_a_deny_rule_denies_a_name_the_shell_makes_that_git_reads_elsewhere(
+    gone: Path, mode: PermissionMode, command: str
+) -> None:
+    prompter = _Capture()
+    block = await _run(gone, _policy(mode, "Deny", FILE_RULE), command, prompter)
+    assert prompter.calls == []
+    assert block.is_error
+    assert f"deny rule: {FILE_RULE}" in block.output
+    assert SECRET not in block.output
+
+
+def test_a_name_the_shell_makes_is_read_past_every_c(gone: Path) -> None:
+    opened = _opened(gone, "git -C sub -C secrets diff -- x.*")
+    assert "sub/secrets/x.txt" in opened
+    assert "secrets/x.txt" not in opened
+    assert "sub/x.txt" not in opened
+
+
+def _sh(command: str, cwd: Path) -> str:
+    ran = subprocess.run(
+        ["/bin/sh", "-c", command], cwd=cwd, capture_output=True, text=True, check=True
+    )
+    return ran.stdout
+
+
+@pytest.mark.posix_only
+def test_the_shell_shows_git_the_names_of_its_own_place(gone: Path) -> None:
+    """本物のシェルでは、グロブはシェルの場所の名前になり、git が -C の先でその名前を読む。"""
+    assert f"-{SECRET}-1" in _sh("git --no-pager -C secrets diff -- *.txt", gone)
+
+
+def test_a_glob_that_fits_no_name_in_the_shell_place_is_read_as_written(ws: Path) -> None:
+    _repository(ws)
+    opened = _opened(ws, "git -C docs diff -- *.md")
+    assert "docs/a.md" in opened
+    assert "a.md" not in opened
+
+
+def test_a_name_the_shell_makes_is_not_read_where_git_does_not_read_it(gone: Path) -> None:
+    opened = _opened(gone, "git -C secrets diff -- *.txt")
+    assert "x.txt" not in opened
+    assert "notes.txt" not in opened
+    # Without -C the names are read where the shell made them, as before
+    assert {"x.txt", "notes.txt"} <= _opened(gone, "git diff -- *.txt")
+
+
+def test_every_name_the_shell_makes_is_read_from_the_place_of_git(gone: Path) -> None:
+    assert {"secrets/x.txt", "secrets/notes.txt"} <= _opened(gone, "git -C secrets diff -- *.txt")
+    # The names are those of the directory the shell is in, not of the working directory
+    opened = _opened(gone, "cd docs && git -C ../secrets diff -- *.txt")
+    assert {"secrets/x.txt", "secrets/only.txt"} <= opened
+    assert "secrets/notes.txt" not in opened
+
+
+def test_without_a_c_a_name_the_shell_makes_is_not_read_a_second_time(gone: Path) -> None:
+    # The shell does not expand a name it made, so one that starts with a tilde is only a name
+    (gone / "~old.txt").write_text("old\n", encoding="utf-8")
+    assert "~old.txt" in _opened(gone, "git diff -- *.txt")
+
+
+def test_a_glob_in_a_value_joined_to_an_option_is_not_names_of_the_shell(gone: Path) -> None:
+    # The shell expands the whole word --author=x*, which no file here is named
+    assert "secrets/x.txt" not in _opened(gone, "git -C secrets log --author=x* -- notes.txt")
+
+
+@pytest.fixture
+def revision(ws: Path) -> Path:
+    """``HEAD:notes.txt`` という名前のファイルを、作業場所の根と docs に置く。"""
+    for folder in (ws, ws / "docs"):
+        (folder / "HEAD:notes.txt").write_text("x\n", encoding="utf-8")
+    _repository(ws)
+    return ws
+
+
+# A file named HEAD:notes.txt makes the glob that word, and git then shows notes.txt of the top.
+# Where git finds a file of that name it wants the -- to take the word for a revision
+REVISIONS_THE_SHELL_MAKES = [
+    "git --no-pager show H* --",
+    "cd docs && git --no-pager show H* --",
+    "git --no-pager -C sub show H*",
+]
+
+
+@pytest.mark.posix_only
+@pytest.mark.parametrize("command", [*REVISIONS_THE_SHELL_MAKES, "git show H*"])
+def test_a_path_in_a_name_the_shell_makes_is_read_where_git_reads_it(
+    revision: Path, command: str
+) -> None:
+    assert "notes.txt" in _opened(revision, command)
+
+
+@pytest.mark.posix_only
+@pytest.mark.parametrize("command", REVISIONS_THE_SHELL_MAKES)
+def test_git_shows_the_file_of_the_top_for_a_name_the_shell_makes(
+    revision: Path, command: str
+) -> None:
+    """本物のシェルと git では、``HEAD:notes.txt`` という名前になった語が根の notes.txt を出す。"""
+    assert _sh(command, revision) == "notes\n"
+
+
+@pytest.mark.posix_only
+def test_a_path_from_here_in_a_name_the_shell_makes_is_read_from_the_place_of_git(
+    revision: Path,
+) -> None:
+    # The folder HEAD:. makes the glob the word HEAD:./a.md, which git reads in docs
+    (revision / "docs" / "HEAD:.").mkdir()
+    (revision / "docs" / "HEAD:." / "a.md").write_text("x\n", encoding="utf-8")
+    (revision / "a.md").write_text("top\n", encoding="utf-8")
+    opened = _opened(revision, "cd docs && git show H*/a.md")
+    assert "docs/a.md" in opened
+    assert "a.md" not in opened
+
+
+@pytest.mark.posix_only
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("command", REVISIONS_THE_SHELL_MAKES)
+async def test_a_deny_rule_denies_a_path_in_a_name_the_shell_makes(
+    revision: Path, mode: PermissionMode, command: str
+) -> None:
+    rule = "* when path glob:notes.txt"
+    prompter = _Capture()
+    block = await _run(revision, _policy(mode, "Deny", rule), command, prompter)
+    assert prompter.calls == []
+    assert block.is_error
+    assert f"deny rule: {rule}" in block.output
+    assert "notes\n" not in block.output
+
+
+@pytest.fixture
+def shifted(ws: Path) -> Path:
+    """シェルの場所に a と clean、``sub`` に a を置く（``[ac]*`` はシェルの場所で 2 語になる）。"""
+    (ws / "clean").write_text("x\n", encoding="utf-8")
+    (ws / "sub" / "a").mkdir()
+    (ws / "sub" / "a" / "kept.txt").write_text("kept\n", encoding="utf-8")
+    _repository(ws)
+    (ws / "sub" / "a" / "junk.txt").write_text("junk\n", encoding="utf-8")
+    return ws
+
+
+# The shell expands the glob where it runs, not in the directory the -C before it leads to
+GLOBS_AFTER_ANOTHER_C = [
+    "git -C sub -C [ac]* show -fdx .",
+    "git --no-pager -C sub -C [ac]* show -fdx .",
+    "git -C sub -C d* status",
+    "git -C sub -C dee? status",
+    "git -C sub -C dee[p] status",
+    "cd docs && git -C .. -C d* status",
+]
+
+
+@pytest.mark.parametrize("command", GLOBS_AFTER_ANOTHER_C)
+def test_a_glob_at_a_c_after_another_c_is_not_followed(shifted: Path, command: str) -> None:
+    verdict = _verdict(shifted, command)
+    assert verdict.kind == "reject"
+    assert verdict.reason.startswith("git -C glob the shell expands in another directory: ")
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_a_glob_at_a_later_c_that_makes_another_subcommand_asks(
+    shifted: Path, mode: PermissionMode
+) -> None:
+    # sh hands git -C sub -C a clean show -fdx . on, which removes the files git does not track
+    command = "git -C sub -C [ac]* show -fdx ."
+    prompter = _Capture()
+    await _run(shifted, _no_rules(mode), command, prompter)
+    assert prompter.calls == [command]
+    assert (shifted / "sub" / "a" / "junk.txt").exists()
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git -C sub -C deep status",
+        "git -C . -C doc* status",
+        "cd sub && git -C deep -C .. -C dee* status",
+        "cd sub && git -C dee* status",
+    ],
+)
+def test_a_c_the_shell_and_git_read_in_one_place_is_followed(shifted: Path, command: str) -> None:
+    assert _verdict(shifted, command).kind == "allow"
