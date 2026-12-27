@@ -121,6 +121,11 @@ def written_glob(pat: str) -> str:
     return _closed(pat)
 
 
+def bracket_globs(pat: str) -> list[str]:
+    """シェルが ``pat`` のブラケットを読みうる形を拾う glob（``.`` と ``..`` の段は足さない）。"""
+    return [_closed(glob) for glob in _wide_or_any(pat)]
+
+
 def _dot_globs(pat: str) -> list[str] | None:
     """``pat`` と、``.`` で始まる段を、その段が合いうる ``.`` か ``..`` に替えた glob。"""
     parts = pat.split("/")

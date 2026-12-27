@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import os
+import shutil
+import subprocess
 import time
 from pathlib import Path
 
@@ -26,6 +29,7 @@ from satsumaestro.session.store import JSONLSessionStore, new_session
 from satsumaestro.tools import default_registry
 from satsumaestro.util.errors import MaxIterationsError
 from tests.fixtures.mock_provider import MockProvider
+from tests.test_shell_glob import _has_locale
 
 SECRET = "TOP-SECRET-12345"
 RULE = "* when path glob:lock/b.txt"
@@ -103,10 +107,69 @@ def test_a_bracket_the_shell_reads_otherwise_asks(ws: Path, command: str) -> Non
 
 
 @pytest.mark.parametrize(
+    "command",
+    [
+        # Where the locale orders a A b B, sh takes the letters b to z into [A-Z]
+        "cat .e[A-Z]v",
+        "head -n 1 .e[A-Z]v",
+        "grep -v -e .e[A-Z]v notes.txt",
+        # No telling where a locale orders an end that is no letter or digit
+        "cat .e[R-_]v",
+    ],
+)
+def test_a_range_a_locale_may_order_otherwise_names_the_secret_file(ws: Path, command: str) -> None:
+    verdict = _verdict(ws, command)
+    assert verdict.kind == "secret"
+    assert ".env" in verdict.paths
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat lock/[A-Z].txt",
+        "cat lock/[B-Z].txt",
+        "cat lock/[0-Z].txt",
+        "grep -v -e lock/[A-Z].txt notes.txt",
+    ],
+)
+def test_a_range_a_locale_may_order_otherwise_asks(ws: Path, command: str) -> None:
+    verdict = _verdict(ws, command)
+    assert verdict.kind == "reject"
+    assert _UNSURE in verdict.reason
+
+
+@pytest.mark.posix_only
+@pytest.mark.parametrize("locale", ["C", "en_US.UTF-8"])
+@pytest.mark.parametrize("word", [".e[A-Z]v", ".e[R-_]v", "lock/[A-Z].txt", "lock/[0-Z].txt"])
+def test_no_shell_expands_a_range_the_check_lets_run(ws: Path, word: str, locale: str) -> None:
+    if not _has_locale(locale):
+        pytest.skip(f"no locale {locale} on this machine")
+    for name in ("sh", "bash", "dash", "zsh"):
+        shell = shutil.which(name)
+        if shell is None:
+            continue
+        done = subprocess.run(
+            [shell, "-c", f"printf '%s\\n' {word}"],
+            cwd=ws,
+            env={**os.environ, "LC_ALL": locale},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        expanded = [line for line in done.stdout.splitlines() if line and line != word]
+        if expanded:
+            assert _verdict(ws, f"cat {word}").kind != "allow", (name, locale, expanded)
+
+
+@pytest.mark.parametrize(
     ("command", "reads"),
     [
         ("cat lock/[ab].txt", {"lock/a.txt", "lock/b.txt"}),
         ("cat lock/[a-b].txt", {"lock/a.txt", "lock/b.txt"}),
+        # Every name the range may take in some locale is one Python's glob takes as well
+        ("cat lock/[a-z].txt", {"lock/a.txt", "lock/b.txt"}),
+        ("grep -c '[0-9]' notes.txt", {"notes.txt"}),
+        ("grep -cE '^[A-Za-z]+ [0-9]' notes.txt", {"notes.txt"}),
         ("cat lock/[]-b].txt", {"lock/a.txt", "lock/b.txt"}),
         # A pattern that no name in the folder can match stays one word
         ("grep -c '[[:space:]]' notes.txt", {"notes.txt"}),
@@ -147,6 +210,14 @@ def test_many_brackets_widen_to_the_whole_name(ws: Path) -> None:
     assert time.monotonic() - started < 2
     assert verdict.kind == "reject"
     assert _UNSURE in verdict.reason
+
+
+def test_brackets_that_do_not_close_stay_fast(ws: Path) -> None:
+    command = "cat x" + "[a" * 16000
+    started = time.monotonic()
+    verdict = _verdict(ws, command)
+    assert time.monotonic() - started < 2
+    assert verdict.kind == "allow"
 
 
 def _policy(mode: PermissionMode, section: str | None = None) -> PermissionPolicy:
@@ -200,6 +271,7 @@ async def _run(
     [
         "cat lock/[^a].txt",
         "cat lock/[[:alpha:]].txt",
+        "cat lock/[A-Z].txt",
         "grep -v -e lock/[[:alpha:]].txt notes.txt",
     ],
 )
@@ -213,7 +285,9 @@ async def test_a_bracket_the_shell_reads_otherwise_does_not_pass_a_deny_rule(
 
 
 @pytest.mark.parametrize("mode", MODES)
-@pytest.mark.parametrize("command", ["cat .e[[:alpha:]]v", "cat .[^x]nv", 'cat .en[v"]"]'])
+@pytest.mark.parametrize(
+    "command", ["cat .e[[:alpha:]]v", "cat .[^x]nv", 'cat .en[v"]"]', "cat .e[A-Z]v"]
+)
 async def test_a_bracket_that_matches_a_secret_file_asks(
     ws: Path, mode: PermissionMode, command: str
 ) -> None:

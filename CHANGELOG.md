@@ -166,8 +166,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `.env`, and `head .?/notes.txt` and `ls .?` showed a file in the directory above the working
   directory and the list of that directory, with no card. The names the shell may give such a glob
   are now checked as paths, so a secret file or a path outside the working directory among them
-  asks, and so does a bracket that may give the shell other names than the check finds. Globs such
-  as `*.txt`, `lock/[ab].txt` and `.??*` are read as before.
+  asks, and so does a bracket that may give the shell other names than the check finds. A range is
+  read as what some locale may put in it: under `en_US.UTF-8`, `/bin/sh` of macOS expands
+  `.e[A-Z]v` to `.env`, so `cat .e[A-Z]v` showed that file with no card and is now checked as the
+  secret file, and a range that may take a name Python's glob leaves out asks, as `ls [a-z]*` does
+  in a folder with a `README.md`, while `cat lock/[a-z].txt` still runs where `lock` holds `a.txt`
+  and `b.txt`. Globs such as `*.txt`, `lock/[ab].txt` and `.??*` are read as before.
 
 ## [0.5.7] - 2026-12-21
 

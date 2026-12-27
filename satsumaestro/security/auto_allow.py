@@ -15,7 +15,7 @@ from typing import Literal
 from satsumaestro.config.models import PermissionConfig
 from satsumaestro.osdep.paths import foreign_share
 from satsumaestro.osdep.shell import child_homes, host_path
-from satsumaestro.osdep.shell_glob import path_globs
+from satsumaestro.osdep.shell_glob import bracket_globs, path_globs, written_glob
 from satsumaestro.security.deletion_guard import _as_read
 from satsumaestro.security.jail import WorkspaceJail
 from satsumaestro.security.policy import _glob_to_regex
@@ -196,8 +196,6 @@ _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 # A pair of braces with no brace inside, which bash reads as a sequence such as {1..3}
 _BRACE_PAIR = re.compile(r"\{([^{}]*)\}")
 _GLOB_CHARS = frozenset("*?[")
-# The most globs one word is widened to before its brackets widen to the rest of the name
-_MAX_WIDE_GLOBS = 64
 # A glob word that starts with one of these may expand to a file name that begins with a dash
 _OPTION_GLOB_STARTS = frozenset("-*?[")
 
@@ -743,90 +741,27 @@ def _check_path(
     return why
 
 
-def _bracket_end(pat: str, start: int, end: int) -> int:
-    """``pat[start]`` の ``[`` を Python の glob が閉じる ``]`` の位置（閉じなければ -1）。"""
-    k = start + 1
-    if pat[k : k + 1] == "!":
-        k += 1
-    if pat[k : k + 1] == "]":
-        k += 1
-    return pat.find("]", k, end)
-
-
-def _bracket_reads(pat: str, start: int, close: int, end: int) -> list[tuple[str, int]] | None:
-    """シェルがこの ``[`` を読みうる形（1 字の glob と続きの位置。Python と同じなら None）。"""
-    body = pat[start + 1 : close]
-    # A leading ^ or a quoted !; a [ that opens a class like [:alpha:], or a [ * ? that works as a
-    # glob when the [ before it was quoted; a later ] that a quoted ] leaves the bracket open to.
-    # The shell keeps such a [ as it is or closes it at a ], and either way it is one character
-    if body[0] in "!^]" or any(c in body for c in "[*?") or "]" in pat[close + 1 : end]:
-        return [
-            ("?", stop) for stop in (start, *(k for k in range(start + 1, end) if pat[k] == "]"))
-        ]
-    if "-" in body[1:-1]:
-        # A quoted - stands for itself, between the two ends of what looked like a range
-        return [("[-" + body.replace("-", "") + body + "]", close), ("?", start)]
-    return None
-
-
-def _wide_globs(pat: str) -> list[str] | None:
-    """シェルが ``pat`` を展開しうる名前をすべて拾う glob の一覧（多すぎれば None）。"""
-    found: list[str] | None = [pat]
-    i = pat.find("[")
-    while i >= 0:
-        end = pat.find("/", i)
-        end = len(pat) if end < 0 else end
-        close = _bracket_end(pat, i, end)
-        reads = None if close < 0 else _bracket_reads(pat, i, close, end)
-        if reads is None:
-            i = pat.find("[", i + 1 if close < 0 else close + 1)
-            continue
-        found = []
-        for one, stop in reads:
-            rest = _wide_globs(pat[stop + 1 :])
-            if rest is None or len(found) + len(rest) > _MAX_WIDE_GLOBS:
-                found = None
-                break
-            found.extend(pat[:i] + one + r for r in rest)
-        break
-    return found
-
-
-def _dot_globs(pat: str) -> list[str] | None:
-    """シェルが ``.`` と ``..`` にも合わせる段をその名前に替えた glob（多すぎれば None）。"""
-    found: list[list[str]] = [[]]
-    for part in pat.split("/"):
-        names = [part]
-        # sh and dash match a glob that starts with a dot to . and .., which Python's glob skips
-        if part[:1] == "." and any(c in part for c in _GLOB_CHARS):
-            names += [dot for dot in (".", "..") if fnmatch.fnmatchcase(dot, part)]
-        found = [f + [name] for f in found for name in names]
-        if len(found) > _MAX_WIDE_GLOBS:
-            return None
-    return ["/".join(f) for f in found[1:]]
-
-
 def _glob_targets(word: str, cwd: Path) -> tuple[list[str], str | None]:
     """シェルが ``word`` から開きうる名前と、Python の glob の読みと違いうるときの理由。"""
     root = str(cwd)
-    targets = glob.glob(word, root_dir=root)
+    written = written_glob(word)
+    targets = glob.glob(written, root_dir=root)
     why: str | None = None
-    wide = _wide_globs(word) if "[" in word else [word]
-    if wide != [word]:
-        if wide is None:
-            wide = ["/".join(p[: p.index("[")] + "*" if "[" in p else p for p in word.split("/"))]
-        names = {t for p in wide for t in glob.glob(p, root_dir=root)}
+    wide = bracket_globs(word)
+    if wide != [written]:
+        names = {t for g in wide for t in glob.glob(g, root_dir=root)}
         if names != set(targets):
             why = f"bracket the shell may match otherwise: {word}"
             targets = sorted(names)
     # A quoted bracket stays as it is, so a file with that very name is what the shell opens
     if "[" in word and word not in targets and os.path.lexists(_word_path(word, cwd)):
         targets.append(word)
-    for pat in wide:
-        dots = _dot_globs(pat)
-        if dots is None:
-            return targets or [word], f"glob the shell may match to . or ..: {word}"
-        targets.extend(t for d in dots for t in glob.glob(d, root_dir=root) if t not in targets)
+    every = path_globs(word)
+    if every is None:
+        return targets or [word], f"glob the shell may match to . or ..: {word}"
+    # sh and dash match a part that starts with a dot to . and .. as well
+    dotted = [g for g in every if g not in wide]
+    targets.extend(t for g in dotted for t in glob.glob(g, root_dir=root) if t not in targets)
     return targets or [word], why
 
 

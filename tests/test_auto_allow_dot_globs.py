@@ -119,6 +119,11 @@ def test_many_dot_globs_ask(ws: Path) -> None:
     assert "glob the shell may match to . or .." in verdict.reason
 
 
+def test_many_dot_globs_still_name_a_secret_file(ws: Path) -> None:
+    verdict = _verdict(ws, "cat " + ".?/" * 7 + "server.key")
+    assert verdict.kind == "secret"
+
+
 class _Capture:
     def __init__(self) -> None:
         self.calls: list[str] = []
