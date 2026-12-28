@@ -123,8 +123,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   as its program and the word after as a file, so that word is matched as well: beside files named
   `a` and `values`, `jq -c --arg k [av]* .items` is refused under a Deny rule on `.items`. The
   paths in a git command are matched where git reads them: in the directory its `-C` options lead
-  to, and for `HEAD:path`, `:path` and `:(top)path` at the top of the repository. After `HEAD:` or
-  `:`, a path that begins with `./` or `../` is read from the directory git is in, so
+  to, and for `HEAD:path`, `:path` and `:(top)path` at the top of the repository, also when that
+  top is above the working directory: with the working directory at `repo/sub`,
+  `git show HEAD:blocked.txt` is refused under a Deny rule on `**/blocked.txt`, and a glob in such
+  a path asks. After `HEAD:` or `:`, a path that begins with `./` or `../` is read from the
+  directory git is in, so
   `cd docs && git show HEAD:./secrets/x.txt` is held against a rule on `docs/secrets/x.txt`, and
   `cd docs && git show HEAD:secrets/x.txt` against one on `secrets/x.txt`. A glob among the paths
   is expanded where the shell runs and its names are read where git is: with `x.txt` in the
@@ -145,8 +148,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   command and `&&` when a command after `;` or `||` follows it. `cd docs && cat x.txt` and
   `ls && cd docs && cat x.txt` still run without asking. `date -r` and `date --reference`, which
   print when a file was changed, now ask, and so does a git command whose `-C` directories, taken
-  one after another, lead out of the working directory. A glob at a `-C` asks unless it matches one
-  directory, and always after a `-C` that leads elsewhere, since git takes a second name as its
+  one after another, lead out of the working directory, or whose `-C` names a file or nothing,
+  where git stops with an error. A glob at a `-C` asks unless it matches one directory, and
+  always after a `-C` that leads elsewhere, since git takes a second name as its
   subcommand: beside a folder `a` and a file named `clean`, `git -C [ac]* show -fdx .` ran
   `git -C a clean show -fdx .` and removed the untracked files of `a`, with no card.
 - A read-only bash command no longer runs without asking when `git reflog` changes the record it
