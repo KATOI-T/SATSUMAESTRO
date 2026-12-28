@@ -18,6 +18,7 @@ from satsumaestro.osdep.shell import child_homes, host_path
 from satsumaestro.osdep.shell_glob import (
     bracket_globs,
     expansions,
+    may_match,
     path_globs,
     wide_globs,
     written_glob,
@@ -504,6 +505,11 @@ _GIT_BRANCH_PREFIXES = (
     "--format=",
 )
 _GIT_TAG_PREFIXES = ("-n", "--sort=", "--contains=", "--merged=", "--points-at=", "--format=")
+_GIT_REFLOG_READS = frozenset({"show", "list", "exists"})
+# The subcommands that change the record; newer versions of git have drop and write
+_GIT_REFLOG_WRITES = ("expire", "delete", "drop", "write")
+# A word of this form may be the name of a subcommand in a version of git the check does not know
+_GIT_SUBCOMMAND = re.compile(r"[a-z0-9-]+")
 
 
 def _git_branch_ok(rest: list[str]) -> bool:
@@ -538,6 +544,16 @@ def _git_reflog_ok(rest: list[str]) -> bool:
     return not any(t in ("expire", "delete") for t in rest)
 
 
+def _git_reflog_reads(rest: list[str]) -> bool:
+    """git reflog の語 ``rest`` が記録を読むだけか（サブコマンドになりうる最初の語は通さない）。"""
+    if any(may_match(name, t) for t in rest for name in _GIT_REFLOG_WRITES):
+        return False
+    if not rest or rest[0] in _GIT_REFLOG_READS or rest[0].startswith("-"):
+        return True
+    # The first word is the ref to show unless git has a subcommand of that name
+    return not (_GIT_SUBCOMMAND.fullmatch(rest[0]) or any(c in rest[0] for c in _GLOB_CHARS))
+
+
 _GIT_CONDITIONAL: dict[str, Callable[[list[str]], bool]] = {
     "branch": _git_branch_ok,
     "tag": _git_tag_ok,
@@ -561,6 +577,8 @@ class _GitWords:
     from_top: set[int] = field(default_factory=set)
     # The operands as written: the shell makes a glob among them names of its own directory
     written: list[str] = field(default_factory=list)
+    # A reason to ask for that waits until the words are checked, so a secret file still counts
+    asks: str | None = None
 
     def add(self, t: str, operand: bool = False) -> None:
         if operand:
@@ -626,6 +644,8 @@ def _git_candidates(args: list[str]) -> tuple[_GitWords, str | None]:
         return found, f"git subcommand {sub}"
     if not check(rest):
         return found, f"git {sub} with non-listing arguments"
+    if sub == "reflog" and not _git_reflog_reads(rest):
+        found.asks = "git reflog with non-listing arguments"
     for t in _positionals(rest):
         found.add(t, operand=True)
     return found, None
@@ -1393,6 +1413,7 @@ def evaluate_auto_allow(
             found, why = _git_candidates(args)
             if why is not None:
                 return _reject(why)
+            unresolved = unresolved or found.asks
             # git reads its paths from where -C takes it and from the top of the repository, so
             # their readings from the shell's place are checked here but not given to path rules
             count = len(found.dirs) + len(found.words)
