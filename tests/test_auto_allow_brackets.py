@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import glob
 import os
 import shutil
 import subprocess
@@ -15,6 +16,7 @@ from satsumaestro.engine.events import MessageStop, ToolUse
 from satsumaestro.engine.runtime import ConversationRuntime
 from satsumaestro.hooks.runner import HookRunner
 from satsumaestro.prompt.builder import SystemPromptBuilder
+from satsumaestro.security import auto_allow
 from satsumaestro.security.auto_allow import (
     AutoAllowVerdict,
     SecretMatcher,
@@ -235,6 +237,15 @@ def test_a_file_named_as_the_bracket_is_read_too(ws: Path) -> None:
     assert _reads(verdict, ws) == {"lock/a.txt", "lock/b.txt", "lock/[ab].txt"}
 
 
+@pytest.mark.posix_only
+def test_a_file_named_as_the_word_is_one_name(ws: Path) -> None:
+    # The reading x?* finds the file x[^1]* as well, and the word is still one word
+    (ws / "x[^1]*").write_text("x\n", encoding="utf-8")
+    verdict = _verdict(ws, "grep -c -e 'x[^1]*' notes.txt")
+    assert verdict.kind == "allow", verdict.reason
+    assert _reads(verdict, ws) == {"notes.txt"}
+
+
 def test_many_brackets_are_read_as_every_name_they_may_fit(ws: Path) -> None:
     # With each ] but the last quoted, the forty brackets are one, which a and b fit
     command = "cat lock/" + "[^x]" * 40 + ".txt"
@@ -251,6 +262,47 @@ def test_brackets_that_do_not_close_stay_fast(ws: Path) -> None:
     verdict = _verdict(ws, command)
     assert time.monotonic() - started < 2
     assert verdict.kind == "allow"
+
+
+class _Counted(str):
+    """A name that counts how often names are compared with it."""
+
+    compared = 0
+
+    def __eq__(self, other: object) -> bool:
+        _Counted.compared += 1
+        return str.__eq__(self, other)
+
+    __hash__ = str.__hash__
+
+
+@pytest.mark.parametrize(
+    ("word", "name"),
+    [
+        # The names of the wider reading of a bracket, and those of a dot part read as ..
+        ("src/[a-z]*", "src/f{:04d}.txt"),
+        ("src/.?/src/f*", "src/../src/f{:04d}.txt"),
+    ],
+)
+def test_the_names_of_another_reading_are_merged_in_one_pass(
+    ws: Path, monkeypatch: pytest.MonkeyPatch, word: str, name: str
+) -> None:
+    count = 1500
+    (ws / "src").mkdir()
+    for i in range(count):
+        (ws / "src" / f"f{i:04d}.txt").write_text("", encoding="utf-8")
+    real = glob.glob
+
+    def counted(pattern: str, *, root_dir: str | None = None) -> list[str]:
+        return [_Counted(found) for found in real(pattern, root_dir=root_dir)]
+
+    monkeypatch.setattr(glob, "glob", counted)
+    monkeypatch.setattr(_Counted, "compared", 0)
+    names, why, unopened = auto_allow._glob_targets(word, ws)
+    assert (why, unopened) == (None, [])
+    assert sorted(names) == [name.format(i) for i in range(count)]
+    # A name is looked up among the names found so far, not compared with each of them
+    assert _Counted.compared < 20 * count
 
 
 def _policy(mode: PermissionMode, section: str | None = None) -> PermissionPolicy:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 import time
 from pathlib import Path
 
@@ -122,6 +123,14 @@ def test_a_dot_glob_grep_does_not_open_asks_when_it_may_be_two_words(ws: Path) -
     assert _verdict(ws, "grep -v -e .? t.txt").kind == "reject"
 
 
+def test_a_name_two_readings_of_a_bracket_give_is_one_word(ws: Path) -> None:
+    # Read as [!x] and as a bracket with a quoted ], the glob fits the one file qw!x]z through ..
+    (ws / "qw!x]z").write_text("", encoding="utf-8")
+    verdict = _verdict(ws, "grep -c -e a/.?/q[!x]* t.txt")
+    assert verdict.kind == "allow", verdict.reason
+    assert _reads(verdict, ws) == {"t.txt"}
+
+
 def test_many_dot_globs_ask(ws: Path) -> None:
     command = "cat " + ".*/" * 40 + "o.txt"
     started = time.monotonic()
@@ -151,7 +160,7 @@ def _policy(mode: PermissionMode) -> PermissionPolicy:
     return parse_policy_markdown(f"---\nmode: {mode.value}\n---\n").policy
 
 
-async def _run(ws: Path, mode: PermissionMode, command: str, prompter: _Capture) -> str:
+async def _run(ws: Path, mode: PermissionMode, command: str, prompter: _Capture) -> ToolResultBlock:
     provider = MockProvider(
         [ToolUse(id="b1", name="bash", input={"command": command}), MessageStop()]
     )
@@ -169,7 +178,15 @@ async def _run(ws: Path, mode: PermissionMode, command: str, prompter: _Capture)
         await rt.run_turn("go", prompter=prompter)
     block = rt.session.messages[2].blocks[0]
     assert isinstance(block, ToolResultBlock)
-    return block.output
+    return block
+
+
+def _sh_matches_the_parent(ws: Path) -> bool:
+    """Whether /bin/sh matches .? to .. (bash leaves . and .. out of a glob from 5.2 on)."""
+    done = subprocess.run(
+        ["/bin/sh", "-c", "echo a/.?"], cwd=ws, capture_output=True, text=True, check=False
+    )
+    return done.stdout.split() == ["a/.."]
 
 
 @pytest.mark.parametrize("mode", MODES)
@@ -178,9 +195,9 @@ async def test_a_dot_glob_that_reaches_the_parent_shows_a_card(
     ws: Path, mode: PermissionMode, command: str
 ) -> None:
     prompter = _Capture()
-    output = await _run(ws, mode, command, prompter)
+    block = await _run(ws, mode, command, prompter)
     assert prompter.calls == [command]
-    assert OUTSIDE not in output
+    assert OUTSIDE not in block.output
 
 
 @pytest.mark.parametrize("mode", MODES)
@@ -188,7 +205,19 @@ async def test_a_dot_glob_that_stays_inside_runs_without_a_card(
     ws: Path, mode: PermissionMode
 ) -> None:
     prompter = _Capture()
-    output = await _run(ws, mode, "cat a/.?/notes.txt", prompter)
+    block = await _run(ws, mode, "cat a/.?/notes.txt", prompter)
     assert prompter.calls == []
-    assert "notes" in output
-    assert OUTSIDE not in output
+    assert OUTSIDE not in block.output
+
+
+@pytest.mark.posix_only
+@pytest.mark.parametrize("mode", MODES)
+async def test_a_dot_glob_that_stays_inside_prints_the_file_the_shell_names(
+    ws: Path, mode: PermissionMode
+) -> None:
+    if not _sh_matches_the_parent(ws):
+        pytest.skip("this /bin/sh does not match .? to ..")
+    block = await _run(ws, mode, "cat a/.?/notes.txt", _Capture())
+    # The file the check read, and not the message of a cat that found no file of that name
+    assert not block.is_error
+    assert block.output == "notes\n"

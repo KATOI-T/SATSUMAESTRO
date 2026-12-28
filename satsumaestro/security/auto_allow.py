@@ -7,7 +7,7 @@ import glob
 import os
 import re
 import shlex
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -789,6 +789,7 @@ def _glob_targets(
     written = written_glob(word)
     found = glob.glob(written, root_dir=root)
     targets = list(found)
+    seen = set(found)
     wide = bracket_globs(word)
     # Past the limit of readings the brackets stand for any rest, and each name found is tried
     listed = wide_globs(word) is not None
@@ -797,19 +798,25 @@ def _glob_targets(
         names = [t for g in globs for t in glob.glob(g, root_dir=root)]
         return names if listed else expansions(word, names)
 
+    def add(names: Iterable[str]) -> None:
+        for t in names:
+            if t not in seen:
+                seen.add(t)
+                targets.append(t)
+
     if wide != [written]:
         # A shell may read a bracket otherwise than Python's glob: the names of every reading
         # are the names the word may open
-        targets.extend(t for t in sorted(set(matched(wide))) if t not in targets)
+        add(sorted(set(matched(wide))))
     # A quoted bracket stays as it is, so a file with that very name is what the shell opens
-    if "[" in word and word not in targets and os.path.lexists(_word_path(word, cwd)):
-        targets.append(word)
+    if "[" in word and os.path.lexists(_word_path(word, cwd)):
+        add([word])
     every = path_globs(word)
     if every is None:
         return targets or [word], f"glob the shell may match to . or ..: {word}", []
     # sh and dash match a part that starts with a dot to . and .. as well
     dotted = [g for g in every if g not in wide]
-    targets.extend(t for t in matched(dotted) if t not in targets)
+    add(matched(dotted))
     if one_word and len(targets) <= 1:
         # The shell leaves the word one word, which the command does not open: it is read as
         # written, and the one name it may become is only looked at as a secret
