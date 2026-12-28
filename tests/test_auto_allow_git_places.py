@@ -396,6 +396,74 @@ def test_the_reason_names_the_c_that_cannot_be_followed(ws: Path) -> None:
     assert (several.kind, several.reason) == ("reject", "git -C does not name one directory: s*")
 
 
+# git cannot move into a file or a name nothing has, and stops before it reads anything
+NOT_A_DIRECTORY_AT_C = [
+    ("git -C notes.txt status", "notes.txt"),
+    ("git -C no* status", "no*"),
+    ("git -C absent* status", "absent*"),
+    ("git -C nodir status", "nodir"),
+    ("git -C docs/a.md status", "docs/a.md"),
+    ("git -C docs -C a.md status", "a.md"),
+    ("git -C sub -C nodir status", "nodir"),
+    ("cd docs && git -C a.md show HEAD:a.md", "a.md"),
+]
+
+
+@pytest.mark.parametrize(("command", "word"), NOT_A_DIRECTORY_AT_C)
+def test_a_c_that_names_no_directory_asks(ws: Path, command: str, word: str) -> None:
+    verdict = _verdict(ws, command)
+    assert (verdict.kind, verdict.reason) == (
+        "reject",
+        f"git -C does not name one directory: {word}",
+    )
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("command", ["git -C notes.txt status", "git -C absent* status"])
+async def test_a_c_that_names_no_directory_shows_the_card(
+    ws: Path, mode: PermissionMode, command: str
+) -> None:
+    _repository(ws)
+    prompter = _Capture()
+    await _run(ws, _no_rules(mode), command, prompter)
+    assert prompter.calls == [command]
+
+
+@pytest.mark.posix_only
+@pytest.mark.parametrize("target", ["notes.txt", "missing"])
+def test_a_c_through_a_link_to_no_directory_asks(ws: Path, target: str) -> None:
+    (ws / "link").symlink_to(target)
+    verdict = _verdict(ws, "git -C link status")
+    assert (verdict.kind, verdict.reason) == ("reject", "git -C does not name one directory: link")
+
+
+@pytest.mark.posix_only
+def test_a_c_through_a_link_to_a_directory_still_runs(ws: Path) -> None:
+    (ws / "link").symlink_to("docs")
+    assert _verdict(ws, "git -C link status").kind == "allow"
+    assert _verdict(ws, "git -C lin? status").kind == "allow"
+
+
+@pytest.mark.parametrize("command", ["git -C '' status", "git -C . status", "git -C a -C b status"])
+def test_a_c_that_names_a_directory_still_runs(ws: Path, command: str) -> None:
+    # git -C '' leaves git where it is
+    assert _verdict(ws, command).kind == "allow"
+
+
+def test_a_secret_file_still_counts_beside_a_c_that_names_no_directory(ws: Path) -> None:
+    assert _verdict(ws, "git -C nodir show HEAD:.env").kind == "secret"
+    assert _verdict(ws, "git -C notes.txt log -p -- .env").kind == "secret"
+
+
+def test_a_secret_file_read_from_the_top_still_counts_beside_a_c_that_names_no_directory(
+    ws: Path,
+) -> None:
+    # The glob fits .env only at the top of the repository, which the words are read from
+    (ws / ".env").write_text(f"KEY={SECRET}\n", encoding="utf-8")
+    _repository(ws)
+    assert _verdict(ws, "cd docs && git -C nodir show HEAD:.e*").kind == "secret"
+
+
 @pytest.fixture
 def gone(ws: Path) -> Path:
     """シェルの場所と docs に x.txt を置き、コミットした 2 つの x.txt を作業ツリーから消す。"""

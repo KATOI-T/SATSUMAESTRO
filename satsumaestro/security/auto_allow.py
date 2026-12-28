@@ -888,6 +888,8 @@ def _check_git_places(
 ) -> str | None:
     """git が -C を辿った場所とリポジトリの根から読む語を検査し、その読みを ``opened`` へ積む。"""
     place = cwd
+    # git moves only into a directory; the words are still read, so a secret file still counts
+    no_directory: str | None = None
     for word in found.dirs:
         if place != cwd and any(c in word for c in _GLOB_CHARS):
             # The names the shell hands on are those of its own directory, however many
@@ -898,6 +900,8 @@ def _check_git_places(
             why = f"git -C does not name one directory: {word}"
         if why is not None:
             return why
+        if no_directory is None and not os.path.isdir(entered[0][1]):
+            no_directory = f"git -C does not name one directory: {word}"
         opened.extend(entered)
         place = Path(entered[0][1])
     top = _git_top(place)
@@ -916,7 +920,7 @@ def _check_git_places(
             inner = _git_inner(name)
             if inner is not None:
                 refused.append(read(*inner))
-    return next((why for why in refused if why is not None), None)
+    return no_directory or next((why for why in refused if why is not None), None)
 
 
 def _shell_names(word: str, cwd: Path, jail: WorkspaceJail, secrets: SecretMatcher) -> list[str]:
