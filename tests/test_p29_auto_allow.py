@@ -296,7 +296,17 @@ def test_reject_command_specific_rules(ws: Path, command: str) -> None:
 
 @pytest.mark.parametrize(
     "command",
-    ["grep -A5 x f", "grep -e r f", "sort -k2 f", "file f", "date -u", "diff -u f a.py"],
+    [
+        "grep -A5 x f",
+        "grep -e r f",
+        "sort -k2 f",
+        "file f",
+        "date -u",
+        "date -R",
+        "date -u +%r",
+        "date --rfc-email",
+        "diff -u f a.py",
+    ],
 )
 def test_option_clusters_without_forbidden_letters_allowed(ws: Path, command: str) -> None:
     assert _kind(ws, command) == "allow", _verdict(ws, command)
@@ -324,6 +334,12 @@ def test_option_clusters_without_forbidden_letters_allowed(ws: Path, command: st
         "grep -f/etc/passwd f",
         "date --file=.env",
         "date -f.env",
+        "date -r/etc/group",
+        "date -r.env",
+        "date -ur/etc/group",
+        "date --reference=/etc/group",
+        "date --ref=.env",
+        "date -r1",
         "hostname -F/etc/hosts",
     ],
 )

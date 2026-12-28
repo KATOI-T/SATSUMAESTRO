@@ -221,6 +221,8 @@ def test_the_state_guard_still_reads_a_write_that_arch_runs_as_a_write(
         "file --files-from={}",
         "md5sum -c {}",
         "shasum --check {}",
+        "date --reference={}",
+        "date -ur1; cat {}",
     ],
 )
 def test_the_state_guard_reads_a_list_option_as_a_read(ws: Path, command: str) -> None:

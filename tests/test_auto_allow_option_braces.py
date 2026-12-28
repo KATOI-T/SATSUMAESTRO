@@ -87,7 +87,6 @@ def _needs_braces(ws: Path) -> None:
         "jq -n --{from-file,seq} prog.jq",
         "wc --{files0-from=list,lines} a.txt",
         "du --{files0-from=list,all}",
-        "rg --{files,pre=cat} KEY a.txt",
         "grep --{recursive,regexp=a{2}} .",
         "diff --{from-file=a.txt,text} data.json",
         "git log --{output=x,oneline}",
@@ -100,6 +99,12 @@ def test_an_option_a_rule_refuses_is_not_hidden_by_braces(ws: Path, command: str
     verdict = _verdict(command, ws)
     assert verdict.kind == "reject"
     assert _REASON in (verdict.reason or "")
+
+
+def test_rg_refuses_an_option_with_braces_as_one_it_does_not_take(ws: Path) -> None:
+    verdict = _verdict("rg --{files,pre=cat} KEY a.txt", ws)
+    assert verdict.kind == "reject"
+    assert "rg does not take the option" in (verdict.reason or "")
 
 
 @pytest.mark.parametrize(

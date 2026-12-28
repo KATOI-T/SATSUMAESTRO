@@ -16,7 +16,14 @@ from pathlib import Path
 import pytest
 
 from satsumaestro.osdep import shell_glob
-from satsumaestro.osdep.shell_glob import MAX_GLOBS, may_begin, may_match, wide_globs
+from satsumaestro.osdep.shell_glob import (
+    MAX_GLOBS,
+    bracket_globs,
+    expansions,
+    may_begin,
+    may_match,
+    wide_globs,
+)
 from satsumaestro.security import command_words
 
 NAMES = [
@@ -510,3 +517,107 @@ def test_a_path_with_many_parts_is_read_quickly() -> None:
 def test_the_dot_readings_stop_past_the_limit() -> None:
     assert len(shell_glob._dot_globs("/".join([".?"] * 6)) or []) == MAX_GLOBS
     assert shell_glob._dot_globs("/".join([".?"] * 7)) is None
+
+
+# Seven brackets have more readings than are listed
+_OVER = "[ab][cd][ef][gh][ij][kl][mn]"
+_PIECES = ["[", "]", "[", "]", "*", "?", "!", "^", "-", ".", "a", "b", "z", "A", "0", " ", "|", ","]
+_PIECES += ["[a-c]", "[^a]", "[!b]", "[]", "[[:alpha:]]", '[a"-"z]', "é", "[0-9]", "[.]", "x"]
+_FIXED = ["", "a", "b", "z", ".", "..", ".a", "a]", "]", "[", "ab", "abc", "a.b", "a-b", "é", "A"]
+_FIXED += ["0", "a ", "^", "!", "a]b]", "[a]", "x]]", ".env", "a b", "a|b", "a,b", "[]", "-", "]]"]
+
+
+def test_past_the_limit_a_name_is_kept_only_when_a_reading_fits_it() -> None:
+    assert wide_globs(_OVER) is None
+    # With a ] quoted, the brackets up to it read as one character: am and zm fit that way
+    names = ["acegikm", "bdfhjln", "am", "zm", "zzzzzzz", "acegikmm", "data.json", ""]
+    assert expansions(_OVER, names) == ["acegikm", "bdfhjln", "am", "zm"]
+
+
+def test_the_names_kept_are_the_ones_the_listed_readings_match(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # With no limit every reading is listed, and a name is kept exactly when one of them fits
+    monkeypatch.setattr(shell_glob, "MAX_GLOBS", 10**6)
+    rng = random.Random(1227)
+    names = _FIXED + [
+        "".join(rng.choice("ab]. [-^!z0A|,x") for _ in range(rng.randrange(1, 7)))
+        for _ in range(120)
+    ]
+    for _ in range(500):
+        word = "".join(rng.choice(_PIECES) for _ in range(rng.randrange(1, 11)))
+        if word.count("[") > 7:
+            continue
+        globs = bracket_globs(word)
+        fit = [name for name in names if any(fnmatch.fnmatch(name, g) for g in globs)]
+        assert expansions(word, names) == fit, word
+
+
+def test_each_part_of_a_path_is_read_against_its_own_part() -> None:
+    names = ["sub/am", "sub/zzzzzzz", "src/acegikm", "tmp/am", "sub/am/x", "am"]
+    # A path that has other parts than the glob was not listed part by part, and is kept
+    assert expansions("s*/" + _OVER, names) == ["sub/am", "src/acegikm", "sub/am/x", "am"]
+
+
+@pytest.mark.parametrize(
+    ("word", "name", "fits"),
+    [
+        ("*" + _OVER, "xxacegikm", True),
+        ("*" + _OVER, "", False),
+        (_OVER + "*", "acegikmxx", True),
+        (_OVER + "*", "", False),
+        ("a**" + _OVER + "**z", "a..acegikm..z", True),
+        ("a**" + _OVER + "**z", "az", False),
+        ("a?" + _OVER, "axacegikm", True),
+        ("a?" + _OVER, "bxacegikm", False),
+        ("a?" + _OVER, "ax", False),
+        ("x" + _OVER + "y", "xacegikmy", True),
+        ("x" + _OVER + "y", "xacegikmz", False),
+        (_OVER + "[", "acegikm[", True),
+        (_OVER + "[", "acegikm", False),
+    ],
+)
+def test_past_the_limit_the_rest_of_the_glob_is_read_as_python_reads_it(
+    word: str, name: str, fits: bool
+) -> None:
+    assert wide_globs(word) is None
+    assert expansions(word, [name]) == ([name] if fits else [])
+
+
+def test_a_name_counts_as_matched_once_the_steps_run_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    names = ["zzzzzzz", "yyyyyyy"]
+    assert expansions(_OVER, names) == []
+    monkeypatch.setattr(shell_glob, "_MAX_STEPS", 3)
+    assert expansions(_OVER, names) == names
+
+
+@pytest.mark.parametrize(
+    ("word", "name"),
+    [("*" * 10 + "x", "a" * 20), ("[^a]" * 6 + "q", "b" * 7)],
+    ids=["the places a run of stars holds", "the readings of each bracket"],
+)
+def test_the_steps_count_both_the_places_and_the_readings(
+    monkeypatch: pytest.MonkeyPatch, word: str, name: str
+) -> None:
+    assert expansions(word, [name]) == []
+    monkeypatch.setattr(shell_glob, "_MAX_STEPS", 100)
+    assert expansions(word, [name]) == [name]
+
+
+def test_a_part_too_long_to_read_keeps_every_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert expansions(_OVER, ["zzzzzzz"]) == []
+    monkeypatch.setattr(shell_glob, "_MAX_PART", len(_OVER) - 1)
+    assert expansions(_OVER, ["zzzzzzz"]) == ["zzzzzzz"]
+    assert expansions("s*/" + _OVER, ["tmp/zzzzzzz"]) == []
+
+
+@pytest.mark.parametrize(
+    "word",
+    ["[ab]" * 512, "*[ab]" * 400, "[a-b]*" * 300, "[^a]" * 500, _OVER * 70, ".[0]" * 500],
+    ids=["brackets", "star-bracket", "range-star", "negated", "sevens", "indexes"],
+)
+def test_many_names_against_a_long_glob_take_little_time(word: str) -> None:
+    names = ["ab" * 40 + str(i) for i in range(3000)] + [f"n{i}" for i in range(3000)]
+    start = time.perf_counter()
+    expansions(word, names)
+    assert time.perf_counter() - start < 1.0

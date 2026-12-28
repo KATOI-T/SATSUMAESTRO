@@ -108,6 +108,109 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   from the one the session runs in. A `cd` asks when `CDPATH` is set, so with `CDPATH` exported,
   `cd sub && ls` asked also under `sandbox.env_mode: allow-list` and with `CDPATH` in
   `sandbox.env_strip`, where the command gets no `CDPATH`. It now runs without asking.
+- Path rules in `.satsuma/policy.md` now apply to the bash commands that run without asking. With
+  `- * when path glob:secrets/**` under Deny, `read_file secrets/x.txt` was refused, but
+  `cat secrets/x.txt`, `head -n 1 secrets/x.txt`, `cat secrets/*` and `cd secrets && cat x.txt`
+  ran with no card in `read-only` and `workspace-write`. Such a command is now refused when a file
+  or directory it opens is under a Deny rule, and asks, with the rule on the card, when it is under
+  an Ask rule. Other bash commands are not read for paths, so stop them with a `command` rule, and
+  in `danger-full-access` bash runs without this check, so there `cat secrets/x.txt` still runs. A
+  rule for `*` or `bash` applies, and a rule for `read_file` alone still applies
+  only to `read_file`. The file `grep` and `rg` read patterns from with `-f` is matched, and the
+  pattern itself, given first or with `-e`, is not, nor is the program of `jq` in a command whose
+  options the check knows. A glob in a value of `--arg`, `--argjson`, `--slurpfile`, `--rawfile`
+  or `--indent` written before the program may become two words, and `jq` then takes one of them
+  as its program and the word after as a file, so that word is matched as well: beside files named
+  `a` and `values`, `jq -c --arg k [av]* .items` is refused under a Deny rule on `.items`. The
+  paths in a git command are matched where git reads them: in the directory its `-C` options lead
+  to, and for `HEAD:path`, `:path` and `:(top)path` at the top of the repository, also when that
+  top is above the working directory: with the working directory at `repo/sub`,
+  `git show HEAD:blocked.txt` is refused under a Deny rule on `**/blocked.txt`, and a glob in such
+  a path asks. After `HEAD:` or `:`, a path that begins with `./` or `../` is read from the
+  directory git is in, so
+  `cd docs && git show HEAD:./secrets/x.txt` is held against a rule on `docs/secrets/x.txt`, and
+  `cd docs && git show HEAD:secrets/x.txt` against one on `secrets/x.txt`. A glob among the paths
+  is expanded where the shell runs and its names are read where git is: with `x.txt` in the
+  working directory, `git -C secrets diff -- *.txt` is refused under a Deny rule on
+  `secrets/x.txt`. A git read keeps
+  `safe.bareRepository=explicit` and `core.fsmonitor=false` when it runs after such a card or after
+  a secret-file card, and when it was remembered with `a`.
+  Path rules are still matched against the paths a tool or command names, not the files it walks,
+  such as `grep_search` on a directory or `git diff`, and a command remembered with `a` still runs
+  without the check until its line is removed from `memory.md` and the REPL is started again. The
+  card also keeps the note on a secret file when the command check adds its own warning, such as
+  the one on `../`.
+- A read-only bash command no longer runs without asking after a `cd` the shell may not make. The
+  check followed every `cd`, but the shell skips a `cd` whose redirection fails and a `cd` after
+  `&&` when the command before it fails, and runs the commands after `;` or `||` where it was, so
+  `cd a/b < missing; cd ..; cat notes.txt` read a file outside the working directory with no card.
+  A `cd` with a redirection, `> /dev/null` included, now asks, and so does a `cd` after another
+  command and `&&` when a command after `;` or `||` follows it. `cd docs && cat x.txt` and
+  `ls && cd docs && cat x.txt` still run without asking. `date -r` and `date --reference`, which
+  print when a file was changed, now ask, and so does a git command whose `-C` directories, taken
+  one after another, lead out of the working directory, or whose `-C` names a file or nothing,
+  where git stops with an error. A glob at a `-C` asks unless it matches one directory, and
+  always after a `-C` that leads elsewhere, since git takes a second name as its
+  subcommand: beside a folder `a` and a file named `clean`, `git -C [ac]* show -fdx .` ran
+  `git -C a clean show -fdx .` and removed the untracked files of `a`, with no card.
+- A read-only bash command no longer runs without asking when `git reflog` changes the record it
+  shows. The check refused the words `expire` and `delete` and took every other `git reflog` for a
+  read, so `git reflog drop --all`, a subcommand the check did not know, emptied the record with no
+  card in `read-only` and `workspace-write`, and so did `git reflog [e]* --expire=now --all`
+  beside a file named `expire`, which the shell makes `git reflog expire --expire=now --all`.
+  `git reflog` now runs without asking only when its first word is `show`, `list`, `exists`, an
+  option, or a word no subcommand can be named, such as `HEAD`, `HEAD@{1}`, `origin/main` and
+  `refs/heads/main`. `expire`, `delete`, `drop` and `write` ask wherever they stand, also as a glob
+  that may become one of them, and so does a glob as the first word. A first word of lower-case
+  letters, digits and hyphens may be a subcommand the check does not know, so `git reflog main`
+  now asks, while `git reflog show main` runs.
+- A read-only bash command no longer reads a secret file or a file outside the working directory
+  without asking when `grep` or `rg` takes its patterns from a file written in a group of options.
+  In `grep -if.env notes.txt` and `grep -hf/etc/hosts notes.txt` the check took the file to be
+  `f.env` and `f/etc/hosts`, so grep read the patterns from a secret file or from a file outside
+  the working directory, with no card, and showed the lines of `notes.txt` they matched. The
+  options of `grep` and `rg` are now read the way grep and rg read them, and the file is checked
+  as any file they open: a secret file or a file outside the working directory asks, and an
+  ordinary file in the working directory, as in `grep -iflist.txt notes.txt`, still runs
+  without asking.
+- A read-only bash command no longer runs without asking when `rg` searches a directory. The check
+  let `rg` run when it named the files to search, but it took the first word after the options to
+  be the pattern also after `-e` or `-f`, and did not know `-d`, `--engine` and some other options
+  that take a value, so `rg -e x . notes.txt` and `rg -d 9 notes.txt` searched the whole working
+  directory and showed the lines of secret files such as `server.key` and of files under a Deny
+  rule, with no card. The options of `rg` are now read the way rg reads them, an option rg does
+  not take asks, `--files` counts only when no later `-l`, `-c` or `--json` makes rg search
+  again, and `rg -f=FILE` reads `FILE`.
+- A read-only bash command no longer runs without asking when a glob in the pattern of `grep` or
+  `rg`, or in the value of one of their options, matches several names. The shell makes such a
+  glob several words, and grep and rg take the names after the first as files and directories to
+  search, so with `box/a.txt` and the directory `box/sub` in the working directory,
+  `rg -v box/* notes.txt` searched `box/sub` and showed the lines of the secret file
+  `box/sub/server.key` in it, with no card. Such a glob now asks, also when it is quoted. A glob
+  that matches one name or none stays one word, and the command is checked as before:
+  `grep -c -e no* notes.txt` still runs without asking, `grep -c -e .e* notes.txt` asks as naming
+  a secret file where `.e*` matches only `.env`, and the one file a glob after `-f` names is held
+  against the path rules.
+- A read-only bash command no longer runs without asking when the shell expands a glob to names the
+  check did not see. The check expanded globs with Python's glob, which does not know the classes
+  `[[:alpha:]]`, `[[=n=]]` and `[[.n.]]`, takes the `^` of `[^x]` as a member, reads a quoted `]`,
+  `!` or `-` in a bracket otherwise than the shell, and never gives `.` or `..`, while sh and dash
+  match `.?` and `.*` to `..`. So `cat .e[[:alpha:]]v` and `cat .[^x]nv` showed the secret file
+  `.env`, and `head .?/notes.txt` and `ls .?` showed a file in the directory above the working
+  directory and the list of that directory, with no card. Every name a shell may give such a glob
+  is now checked as a path and held against the path rules: a secret file or a path outside the
+  working directory among them asks, and where `lock` holds `a.txt` and `b.txt`,
+  `cat lock/[^a].txt` still runs without asking and is refused under a Deny rule on `lock/b.txt`.
+  The pattern of `grep` and `rg` and the program of `jq` are words the command does not open, and
+  the shell leaves such a word one word while a glob in it gives one name at most, so there the
+  one name is only checked for a secret file: `jq '.[0].items[1]' data.json` and
+  `jq '[.[] | .name]' data.json` still run without asking. Where the brackets may fit two or more
+  names, the command opens the names after the first as files, so `grep` and `rg` ask, and `jq`
+  asks when one of the names is a secret file or outside the working directory, as
+  `jq '.[0].items[1]' data.json` does beside a file `.x`, where `..` fits as well. A range is
+  read as what some locale may put in it: under `en_US.UTF-8`, `/bin/sh` of macOS expands
+  `.e[A-Z]v` to `.env`, so `cat .e[A-Z]v` showed that file with no card and is now checked as the
+  secret file. Globs such as `*.txt`, `lock/[ab].txt` and `.??*` are read as before.
 
 ## [0.5.7] - 2026-12-21
 
