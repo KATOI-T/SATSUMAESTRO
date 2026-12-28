@@ -175,6 +175,102 @@ async def test_other_paths_of_a_repository_above_the_workspace_still_run(
     assert not block.is_error
 
 
+OUTER_RULE = "* when path glob:**/outer.txt"
+READS_OUTSIDE_FROM_A_TOP_ABOVE = [
+    "git show HEAD:outer.txt",
+    "git show :outer.txt",
+    "git log -p -- ':(top)outer.txt'",
+    "cd docs && git show HEAD:outer.txt",
+    "git cat-file -p HEAD:outer.txt",
+]
+
+
+@pytest.fixture
+def outer(ws: Path) -> Path:
+    """作業場所の上のリポジトリに、作業場所の外のファイル ``outer.txt`` を入れる。"""
+    path = ws.parent / "outer.txt"
+    path.write_text(f"{OUTSIDE}-outer\n", encoding="utf-8")
+    _repository(ws.parent)
+    return path
+
+
+@pytest.mark.parametrize("command", READS_OUTSIDE_FROM_A_TOP_ABOVE)
+def test_a_path_outside_read_from_a_top_above_is_a_read(
+    ws: Path, outer: Path, command: str
+) -> None:
+    verdict = _verdict(ws, command)
+    assert verdict.kind == "allow", verdict.reason
+    assert (str(outer.resolve()), str(outer.resolve())) in verdict.reads
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("command", READS_OUTSIDE_FROM_A_TOP_ABOVE)
+async def test_a_deny_rule_denies_a_path_outside_read_from_a_top_above(
+    ws: Path, outer: Path, mode: PermissionMode, command: str
+) -> None:
+    prompter = _Capture()
+    block = await _run(ws, _policy(mode, "Deny", OUTER_RULE), command, prompter)
+    assert prompter.calls == []
+    assert block.is_error
+    assert f"deny rule: {OUTER_RULE}" in block.output
+    assert OUTSIDE not in block.output
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_a_path_outside_read_from_a_top_above_runs_without_a_rule(
+    ws: Path, outer: Path, mode: PermissionMode
+) -> None:
+    prompter = _Capture()
+    block = await _run(ws, _no_rules(mode), "git show HEAD:outer.txt", prompter)
+    assert prompter.calls == []
+    assert not block.is_error
+    assert f"{OUTSIDE}-outer" in block.output
+
+
+async def test_a_rule_on_a_workspace_path_of_that_name_lets_git_read_outside(
+    ws: Path, outer: Path
+) -> None:
+    # The path is held as git reads it, so a rule on ws/outer.txt does not take it for that file
+    prompter = _Capture()
+    policy = _policy(PermissionMode.WORKSPACE_WRITE, "Deny", "* when path glob:outer.txt")
+    block = await _run(ws, policy, "git show HEAD:outer.txt", prompter)
+    assert prompter.calls == []
+    assert not block.is_error
+    assert f"{OUTSIDE}-outer" in block.output
+
+
+GLOBS_FROM_A_TOP_ABOVE = [
+    "git log -p -- ':(top)*.txt'",
+    "git log -p -- ':(top)o*'",
+    "git diff -- ':(top)*.zzz'",
+    "git show HEAD:ou?er.txt",
+]
+
+
+@pytest.mark.parametrize("command", GLOBS_FROM_A_TOP_ABOVE)
+def test_a_glob_read_from_a_top_above_the_workspace_asks(
+    ws: Path, outer: Path, command: str
+) -> None:
+    verdict = _verdict(ws, command)
+    assert verdict.kind == "reject"
+    assert "git path glob read from a top above the working directory" in verdict.reason
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_a_glob_read_from_a_top_above_the_workspace_shows_the_card(
+    ws: Path, outer: Path, mode: PermissionMode
+) -> None:
+    prompter = _Capture()
+    command = "git log -p -- ':(top)*.txt'"
+    block = await _run(ws, _no_rules(mode), command, prompter)
+    assert prompter.calls == [command]
+    assert OUTSIDE not in block.output
+
+
+def test_a_glob_read_from_a_top_above_that_stays_inside_is_read(ws: Path, outer: Path) -> None:
+    assert "docs" in _opened(ws, "git log -- ':(top)ws/d*'")
+
+
 def test_a_path_is_read_from_the_place_git_reads_it_from(ws: Path) -> None:
     _repository(ws)
     assert "secrets/x.txt" in _opened(ws, "git -C secrets diff -- x.txt")

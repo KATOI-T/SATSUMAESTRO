@@ -937,15 +937,20 @@ def _check_from_top(
     unusable: list[str],
     opened: list[tuple[str, str]],
 ) -> str | None:
-    """git がリポジトリの根 ``top`` から読む語を検査する。"""
+    """git がリポジトリの根 ``top`` から読む語を検査する（外にある根からは外のパスも控える）。"""
     if top.is_relative_to(jail.root):
         return _check_path(tok, top, jail, secrets, hits, unusable, opened)
-    # The repository starts above the workspace: only a path that comes back into it is read here
-    back_hits: list[str] = []
+    # The repository starts above the workspace: a path outside it is kept for the path rules,
+    # and a glob, which git may match to any path the repository holds, asks
     back: list[tuple[str, str]] = []
-    if _check_path(tok, top, jail, secrets, back_hits, [], back) is None:
-        hits.extend(back_hits)
+    if _check_path(tok, top, jail, secrets, hits, [], back) is None:
         opened.extend(back)
+        return None
+    if any(c in tok for c in _GLOB_CHARS):
+        return f"git path glob read from a top above the working directory: {tok}"
+    opened.extend(back)
+    path = os.path.normpath(_word_path(tok, top))
+    opened.append((path, path))
     return None
 
 
