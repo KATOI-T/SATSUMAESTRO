@@ -113,12 +113,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `cat secrets/x.txt`, `head -n 1 secrets/x.txt`, `cat secrets/*` and `cd secrets && cat x.txt`
   ran with no card in `read-only` and `workspace-write`. Such a command is now refused when a file
   or directory it opens is under a Deny rule, and asks, with the rule on the card, when it is under
-  an Ask rule. A rule for `*` or `bash` applies, and a rule for `read_file` alone still applies
+  an Ask rule. Other bash commands are not read for paths, so stop them with a `command` rule, and
+  in `danger-full-access` bash runs without this check, so there `cat secrets/x.txt` still runs. A
+  rule for `*` or `bash` applies, and a rule for `read_file` alone still applies
   only to `read_file`. The file `grep` and `rg` read patterns from with `-f` is matched, and the
   pattern itself, given first or with `-e`, is not, nor is the program of `jq` in a command whose
-  options the check knows. The paths in a git command are matched where
-  git reads them: in the directory its `-C` options lead to, and for `HEAD:path`, `:path` and
-  `:(top)path` at the top of the repository. A git read keeps
+  options the check knows. A glob in a value of `--arg`, `--argjson`, `--slurpfile`, `--rawfile`
+  or `--indent` written before the program may become two words, and `jq` then takes one of them
+  as its program and the word after as a file, so that word is matched as well: beside files named
+  `a` and `values`, `jq -c --arg k [av]* .items` is refused under a Deny rule on `.items`. The
+  paths in a git command are matched where git reads them: in the directory its `-C` options lead
+  to, and for `HEAD:path`, `:path` and `:(top)path` at the top of the repository. After `HEAD:` or
+  `:`, a path that begins with `./` or `../` is read from the directory git is in, so
+  `cd docs && git show HEAD:./secrets/x.txt` is held against a rule on `docs/secrets/x.txt`, and
+  `cd docs && git show HEAD:secrets/x.txt` against one on `secrets/x.txt`. A glob among the paths
+  is expanded where the shell runs and its names are read where git is: with `x.txt` in the
+  working directory, `git -C secrets diff -- *.txt` is refused under a Deny rule on
+  `secrets/x.txt`. A git read keeps
   `safe.bareRepository=explicit` and `core.fsmonitor=false` when it runs after such a card or after
   a secret-file card, and when it was remembered with `a`.
   Path rules are still matched against the paths a tool or command names, not the files it walks,
@@ -134,7 +145,21 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   command and `&&` when a command after `;` or `||` follows it. `cd docs && cat x.txt` and
   `ls && cd docs && cat x.txt` still run without asking. `date -r` and `date --reference`, which
   print when a file was changed, now ask, and so does a git command whose `-C` directories, taken
-  one after another, lead out of the working directory.
+  one after another, lead out of the working directory. A glob at a `-C` asks unless it matches one
+  directory, and always after a `-C` that leads elsewhere, since git takes a second name as its
+  subcommand: beside a folder `a` and a file named `clean`, `git -C [ac]* show -fdx .` ran
+  `git -C a clean show -fdx .` and removed the untracked files of `a`, with no card.
+- A read-only bash command no longer runs without asking when `git reflog` changes the record it
+  shows. The check refused the words `expire` and `delete` and took every other `git reflog` for a
+  read, so `git reflog drop --all`, a subcommand the check did not know, emptied the record with no
+  card in `read-only` and `workspace-write`, and so did `git reflog [e]* --expire=now --all`
+  beside a file named `expire`, which the shell makes `git reflog expire --expire=now --all`.
+  `git reflog` now runs without asking only when its first word is `show`, `list`, `exists`, an
+  option, or a word no subcommand can be named, such as `HEAD`, `HEAD@{1}`, `origin/main` and
+  `refs/heads/main`. `expire`, `delete`, `drop` and `write` ask wherever they stand, also as a glob
+  that may become one of them, and so does a glob as the first word. A first word of lower-case
+  letters, digits and hyphens may be a subcommand the check does not know, so `git reflog main`
+  now asks, while `git reflog show main` runs.
 - A read-only bash command no longer reads a secret file or a file outside the working directory
   without asking when `grep` or `rg` takes its patterns from a file written in a group of options.
   In `grep -if.env notes.txt` and `grep -hf/etc/hosts notes.txt` the check took the file to be
@@ -157,8 +182,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   glob several words, and grep and rg take the names after the first as files and directories to
   search, so with `box/a.txt` and the directory `box/sub` in the working directory,
   `rg -v box/* notes.txt` searched `box/sub` and showed the lines of the secret file
-  `box/sub/server.key` in it, with no card. Such a glob now asks, also when it is quoted, and a
-  glob that matches one name or none still runs without asking.
+  `box/sub/server.key` in it, with no card. Such a glob now asks, also when it is quoted. A glob
+  that matches one name or none stays one word, and the command is checked as before:
+  `grep -c -e no* notes.txt` still runs without asking, `grep -c -e .e* notes.txt` asks as naming
+  a secret file where `.e*` matches only `.env`, and the one file a glob after `-f` names is held
+  against the path rules.
 - A read-only bash command no longer runs without asking when the shell expands a glob to names the
   check did not see. The check expanded globs with Python's glob, which does not know the classes
   `[[:alpha:]]`, `[[=n=]]` and `[[.n.]]`, takes the `^` of `[^x]` as a member, reads a quoted `]`,
