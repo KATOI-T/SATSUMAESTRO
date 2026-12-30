@@ -5,6 +5,33 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- In a single non-interactive run (`satsumaestro prompt`), the model is told to carry out a request
+  to make, set up, change or fix something on the machine it runs on, with its tools, instead of
+  describing the steps: installing packages, writing outside the working directory with bash and
+  starting services where the request needs them, and attempting the work before saying it cannot
+  be done. A request that only asks a question is still answered in the reply. Before, such a
+  request could come back as a how-to with nothing done. The permission mode and the policy decide
+  as before what a command may do. The REPL is unchanged.
+  ([#156](https://github.com/KATOI-T/SATSUMAESTRO/issues/156))
+
+### Fixed
+
+- In a run that cannot ask for approval (`satsumaestro prompt`, `satsumaestro eval`, a sub-agent), a
+  model could keep sending calls that need approval. The result of a refused call said only
+  `permission required but running non-interactively`, and from the second refusal in a row the
+  note for failed tools told the model to fix the cause, so it tried the same operation in other
+  spellings: a request to install a package took up to 49 model turns before the reply, and a run
+  could end at the limit of 50 turns with no reply. The first refused call of a turn now tells
+  the model that the call needs the user's approval, that this run cannot ask for it, that another
+  spelling of the call is refused the same way, and that its reply should list what it could not
+  run; each later one carries the number of calls refused so far. These refusals no longer count
+  as failed calls. What is refused has not changed.
+  ([#157](https://github.com/KATOI-T/SATSUMAESTRO/issues/157))
+
 ## [0.5.8] - 2026-12-29
 
 ### Fixed

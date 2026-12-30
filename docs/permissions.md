@@ -5,7 +5,9 @@ English | [日本語](permissions.ja.md)
 The default permission mode is `workspace-write`: read tools and file writes inside the workspace
 run without asking, while bash commands and deleting files ask first. `repl` shows a confirmation
 card (`Allow this? [y=allow / n=deny / a=always allow / d=details]:`); `prompt` (non-interactive)
-refuses tools that need confirmation, so it never hangs waiting for input.
+refuses tools that need confirmation, so it never hangs waiting for input. The result of a
+refused call tells the model that the call needs an approval this run cannot ask for, and to
+list in its reply what it could not run.
 
 You can design the permissions in one file, `.satsuma/policy.md` (Deny, Ask and Allow rules plus a
 base mode). Start from
