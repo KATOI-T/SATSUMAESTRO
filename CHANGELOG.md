@@ -31,6 +31,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   run; each later one carries the number of calls refused so far. These refusals no longer count
   as failed calls. What is refused has not changed.
   ([#157](https://github.com/KATOI-T/SATSUMAESTRO/issues/157))
+- A `SKILL.md` that is not valid UTF-8, such as one saved as CP932 or UTF-16, stopped the CLI from
+  starting: with one such file in a skill folder (`.satsuma/skills`, `.claude/skills` or
+  `~/.satsuma/skills`), `satsumaestro prompt`, the REPL and `satsumaestro doctor --probe` ended
+  with a `UnicodeDecodeError` traceback, in a directory that is not trusted as well. Such a skill
+  is now left out of the skill list, and the other skills are listed as before. Save the file as
+  UTF-8 to have it listed.
+  ([#155](https://github.com/KATOI-T/SATSUMAESTRO/issues/155))
 
 ## [0.5.8] - 2026-12-29
 
