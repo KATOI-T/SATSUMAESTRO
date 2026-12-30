@@ -76,7 +76,7 @@ def _read_skill(folder: Path) -> SkillMeta | None:
         return None
     try:
         header = read_skill_header(path.read_text(encoding="utf-8"))
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return None
     return SkillMeta(
         name=header.get("name", folder.name),
