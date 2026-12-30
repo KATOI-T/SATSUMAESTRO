@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 
 from satsumaestro.engine.repetition import RepetitionVerdict
+from satsumaestro.engine.turn import NONINTERACTIVE_DENY_REASON
 from satsumaestro.security.deletion_guard import PROHIBITED_DELETION_PREFIX
 from satsumaestro.security.output_guard import UNREQUESTED_DELETION_PREFIX
 from satsumaestro.security.policy import BLOCKED_TOOL_SUFFIX
@@ -25,7 +26,7 @@ _USER_DENY_PREFIX = "denied by user"
 
 
 def _deny_kind(result: ToolResultBlock) -> str | None:
-    """拒否の種類（``policy`` / ``prohibited`` / ``user``）。"""
+    """拒否の種類（``policy`` / ``prohibited`` / ``user`` / ``unattended``）。"""
     if not result.is_error:
         return None
     first = result.output.split("\n", 1)[0]
@@ -37,6 +38,8 @@ def _deny_kind(result: ToolResultBlock) -> str | None:
         return "policy"
     if first.startswith(_USER_DENY_PREFIX):
         return "user"
+    if first.startswith(NONINTERACTIVE_DENY_REASON):
+        return "unattended"
     return None
 
 
@@ -56,6 +59,8 @@ class ReminderTrigger(StrEnum):
     POLICY_DENY = "policy-deny"
     POLICY_DENY_REPEATED = "policy-deny-repeated"
     USER_DENY = "user-deny"
+    UNATTENDED_DENY = "unattended-deny"
+    UNATTENDED_DENY_REPEATED = "unattended-deny-repeated"
     TODO_STALE = "todo-stale"
     EMPTY_FINAL = "empty-final"
     LANGUAGE_MISMATCH = "language-mismatch"
@@ -98,6 +103,20 @@ _TEMPLATES: dict[ReminderTrigger, str] = {
     ReminderTrigger.USER_DENY: (
         "The user declined the call to `{tool}` and the turn was stopped there. Do not retry "
         "it or work around it unless the user's next message asks for it."
+    ),
+    ReminderTrigger.UNATTENDED_DENY: (
+        "The call to `{tool}` needs the user's approval, and this run cannot ask for it, so "
+        "the call did not run. Nothing failed, and nothing in the call can change this: "
+        "another argument, option or spelling of the same operation is refused the same way, "
+        "so do not retry it or look for another way to run it. Go on with what runs without "
+        "approval, and say in your final reply what you could not run, so that the user can "
+        "run it."
+    ),
+    ReminderTrigger.UNATTENDED_DENY_REPEATED: (
+        "{count} calls have now been refused because they need the user's approval, which "
+        "this run cannot ask for. Any further call that needs approval is refused the same "
+        "way. Stop making such calls: finish what runs without approval, then give your final "
+        "reply and list in it what is left for the user to run."
     ),
     ReminderTrigger.TODO_STALE: (
         "The TODO list has not been updated for many steps. Bring it up to date with "
@@ -305,6 +324,7 @@ class ReminderState:
     _pending_compaction: bool = False
     _iterations_since_todo: int = 0
     _denials: dict[str, int] = field(default_factory=dict)
+    _unattended: int = 0
     emitted: int = 0
 
     def note_empty_final_retry(self) -> None:
@@ -385,10 +405,21 @@ class ReminderState:
         elif not plan_active:
             self._fired.discard(ReminderTrigger.PLAN_MODE_ACTIVE)
 
+        unattended = [r for r in results if _deny_kind(r) == "unattended"]
+        if unattended:
+            first = self._unattended == 0
+            self._unattended += len(unattended)
+            if first:
+                trigger = ReminderTrigger.UNATTENDED_DENY
+                notes.append(_TEMPLATES[trigger].format(tool=unattended[0].tool_name))
+            else:
+                trigger = ReminderTrigger.UNATTENDED_DENY_REPEATED
+                notes.append(_TEMPLATES[trigger].format(count=self._unattended))
+
         inputs = {c.id: c.input for c in calls}
         for r in results:
             kind = _deny_kind(r)
-            if kind is None:
+            if kind is None or kind == "unattended":
                 continue
             key = r.tool_name + json.dumps(inputs.get(r.tool_use_id), sort_keys=True, default=str)
             count = self._denials[key] = self._denials.get(key, 0) + 1
