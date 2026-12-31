@@ -182,6 +182,9 @@ _XARGS_WORD = re.compile(r"(?<![\w.-])xargs(?![\w.-])", re.IGNORECASE)
 # The name xargs gets in a second reading, so that the reader keeps its arguments
 _XARGS_MARK = "satsuma-xargs-mark"
 _EXPANDING = frozenset("$`*?[")
+# A start that no cd names, so that a command run after a cd shows a place of its own
+_DD_START = Path("/satsuma-dd-start")
+_LocatedCommand = tuple[bool, str, list[str], Path | None, list[str]]
 
 
 def _dd_writes(command: str) -> bool:
@@ -191,9 +194,10 @@ def _dd_writes(command: str) -> bool:
     if _dd_output_text(text):
         return True
     try:
-        found = [(name, args) for _, name, args, _, _ in _located_commands(command, Path("/"))]
+        located = list(_located_commands(command, _DD_START))
     except CommandTooComplex:
         return _DD_WORD.search(command) is not None
+    found = [(name, args) for _, name, args, _, _ in located]
     operands = [args for name, args in found if _may_be(name, "dd")]
     # A dd with operands in the text that the reader does not find runs from a string
     if len(_DD_CALL_TEXT.findall(text)) > len({tuple(args) for args in operands}):
@@ -201,7 +205,33 @@ def _dd_writes(command: str) -> bool:
     xargs = _XARGS_WORD.search(command) or any(_may_be(name, "xargs") for name, _ in found)
     if xargs and (operands or _DD_WORD.search(command)) and _xargs_runs_dd(command):
         return True
-    return any(_may_name_output(arg) for args in operands for arg in args)
+    if any(_may_name_output(arg) for args in operands for arg in args):
+        return True
+    return bool(operands or _DD_WORD.search(command)) and _redirect_may_take(command, located)
+
+
+def _redirect_may_take(command: str, located: list[_LocatedCommand]) -> bool:
+    """dd の出力を受けうるリダイレクトが、作業場所の確かめの外でファイルかデバイスへ向かうか。"""
+    # A script that sh, eval or ssh runs is not read by the check of redirect targets
+    for _, _, args, _, inputs in located:
+        if any(">" in word and _redirects_output(word) for word in (*args, *inputs)):
+            return True
+    # That check reads a relative target from the working directory, not from where a cd went
+    if any(place != _DD_START for _, _, _, place, _ in located):
+        return _redirects_output(command, relative=True)
+    return False
+
+
+def _redirects_output(script: str, *, relative: bool = False) -> bool:
+    """スクリプトが、標準の流れ（/dev/null など）でないファイルへ出力をリダイレクトするか。"""
+    try:
+        redirects = list(iter_redirects(script))
+    except ValueError:
+        return True
+    return any(
+        op != "<" and target not in DEVICE_TARGETS and not (relative and target.startswith("/"))
+        for op, target in redirects
+    )
 
 
 def _xargs_runs_dd(command: str) -> bool:

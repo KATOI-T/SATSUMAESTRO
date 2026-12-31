@@ -207,6 +207,93 @@ def test_a_dd_with_an_xargs_the_reader_cannot_read_again_is_a_hazard(
     assert verdict.kind == "warn" and _DD in verdict.message
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "sh -c 'dd if=img.bin >/dev/sda'",
+        "sh -c 'dd if=img.bin >>/dev/sda'",
+        "sh -c 'dd if=img.bin 1>/dev/disk2'",
+        "sh -c 'dd if=img.bin &>/dev/nvme0n1'",
+        "sh -c 'dd if=img.bin 1<>/dev/sda'",
+        "sh -c 'dd if=img.bin >|/dev/sda'",
+        "sh -c 'dd if=img.bin >\"/dev/sda\"'",
+        "sh -c 'dd if=img.bin >&/dev/sda'",
+        'sh -c "dd if=img.bin >/dev/sda"',
+        "sudo sh -c 'dd if=img.bin >/dev/sda'",
+        "bash <<< 'dd if=img.bin >/dev/sda'",
+        "sh <<'EOF'\ndd if=img.bin >/dev/sda\nEOF",
+        "eval 'dd if=img.bin >/dev/sda'",
+        "eval dd if=img.bin \\>/dev/sda",
+        "sh -c 'dd if=img.bin >/dev/$D'",
+        "sh -c 'dd if=img.bin > \"$OUT\"'",
+        "sh -c 'exec >/dev/sda; dd if=img.bin'",
+        "sh -c 'd[d] if=img.bin >/dev/sda'",
+        "sh -c 'dd bs=1M < img.bin >/dev/sda'",
+        "sh -c 'cd /dev && dd if=img.bin > sda'",
+        "dd if=img.bin | sh -c 'cat >/dev/sda'",
+        "sh -c 'dd if=data.bin count=1 > copy.bin'",
+        "ssh host 'dd < img.bin > /dev/sda'",
+        "echo 'dd < img.bin >/dev/sda' | sh",
+        'sh -c "dd if=a >\'x"',
+        "sh -c \"dd if=a >\\$'x'\"",
+    ],
+)
+def test_a_dd_whose_output_a_script_redirects_to_a_file_is_a_hazard(command: str) -> None:
+    """sh・eval などに渡す文が dd の出力をファイルへ向けるなら、of= と同じに確認に回す。"""
+    verdict = hazard_warning(command)
+    assert verdict.kind == "warn" and _DD in verdict.message
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cd /dev && dd if=img.bin > sda",
+        "cd / && dd if=img.bin > dev/sda",
+        "pushd /dev && dd if=img.bin > sda",
+        "env -C /dev sh -c 'dd if=img.bin > sda'",
+        'cd "$X" && dd if=img.bin > out.bin',
+        "cd sub && dd if=data.bin count=1 > copy.bin",
+        "f() { cd /dev; }; f; dd if=img.bin > sda",
+    ],
+)
+def test_a_dd_whose_output_goes_to_a_relative_path_after_a_cd_is_a_hazard(
+    command: str,
+) -> None:
+    """cd で場所が動いた後の相対の行き先は、作業場所の確かめが読まないので確認に回す。"""
+    verdict = hazard_warning(command)
+    assert verdict.kind == "warn" and _DD in verdict.message
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "sh -c 'dd if=data.bin count=1 >/dev/null'",
+        "sh -c 'dd if=data.bin count=1 2>/dev/null | od -c'",
+        "sh -c 'dd if=data.bin count=1 >&2'",
+        "sh -c 'dd if=data.bin count=1 2>&1 | od -c'",
+        "sh -c 'dd if=data.bin count=1 >/dev/stdout'",
+        "sh -c 'dd count=1 < data.bin | od -c'",
+        "bash <<< 'dd if=data.bin count=1 2>/dev/null'",
+        "dd if=data.bin count=1 > copy.bin",
+        "dd if=data.bin count=1 1>&2",
+        "cd sub && dd if=../data.bin count=1 2>/dev/null | od -c",
+        "cd sub && dd if=../data.bin count=1 > /dev/null",
+        "cd sub && dd if=../data.bin count=1 > /work/copy.bin",
+        "cd sub && dd count=1 < ../data.bin | od -c",
+        "sh -c 'dd count=1 < data.bin 2>/dev/null | od -c'",
+        'dd if=data.bin count=1 | grep -c "it\'s"',
+        "grep dd notes.txt > out.txt",
+        "sh -c 'echo hi > out.txt'",
+        "cd sub && echo hi > out.txt",
+    ],
+)
+def test_a_redirect_the_workspace_check_reads_or_a_stream_is_not_a_dd_hazard(
+    command: str,
+) -> None:
+    """標準の流れへのリダイレクトと、作業場所の確かめが読む行き先は、dd の形で確認に回さない。"""
+    assert _DD not in hazard_warning(command).message
+
+
 @pytest.mark.parametrize("command", ["dd " * 20_000, "echo " + "dd " * 20_000])
 def test_a_long_line_of_dd_words_is_read_quickly(command: str) -> None:
     """dd の語が多い長い行も、行の長さに比べた時間で読む。"""
@@ -295,12 +382,21 @@ async def test_a_run_that_cannot_ask_runs_a_dd_that_reads(ws: Path) -> None:
 
 
 @pytest.mark.posix_only
-async def test_a_run_that_cannot_ask_refuses_a_dd_that_writes(ws: Path) -> None:
-    """確認を出せない実行では、of= の dd は断られ、ファイルはできない。"""
-    rt = _runtime(ws, "dd if=data.bin of=copy.bin status=none")
+@pytest.mark.parametrize(
+    "command",
+    [
+        "dd if=data.bin of=copy.bin status=none",
+        "sh -c 'dd if=data.bin bs=4 count=1 status=none > copy.bin'",
+        "bash <<< 'dd if=data.bin bs=4 count=1 status=none > copy.bin'",
+        "mkdir sub && cp data.bin sub && cd sub && dd if=data.bin count=1 status=none > copy.bin",
+    ],
+)
+async def test_a_run_that_cannot_ask_refuses_a_dd_that_writes(ws: Path, command: str) -> None:
+    """確認を出せない実行では、ファイルへ書く dd は断られ、ファイルはできない。"""
+    rt = _runtime(ws, command)
     await rt.run_turn("copy the file")
     assert _output(rt).startswith(NONINTERACTIVE_DENY_REASON)
-    assert not (ws / "copy.bin").exists()
+    assert not list(ws.rglob("copy.bin"))
 
 
 @pytest.mark.posix_only
