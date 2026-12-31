@@ -38,6 +38,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   is now left out of the skill list, and the other skills are listed as before. Save the file as
   UTF-8 to have it listed.
   ([#155](https://github.com/KATOI-T/SATSUMAESTRO/issues/155))
+- A `dd` that only reads, such as `dd if=data.bin bs=4 count=1 status=none` or
+  `dd if=data.bin bs=1 skip=4 count=8 2>/dev/null | od -c`, asked for approval in
+  `danger-full-access` with the message that it copies raw bytes to its target, and
+  `satsumaestro prompt` refused it. So did any command with the text `dd if=` in it, such as
+  `grep -c 'add if=' notes.txt`, in `workspace-write` as well. The check now looks at the `dd`
+  command and asks when it may write a file or a device: when it has an `of=` operand, an operand
+  the shell may expand into one (`$X`, a glob), or operands that `xargs` gives it.
+  `dd if=data.bin of=copy.bin` still asks, and so now do `dd of=copy.bin` and
+  `DD if=data.bin of=copy.bin`, which ran without a question in `danger-full-access`. In
+  `read-only` every `dd` is still blocked, in `workspace-write` a `dd` that reads still asks,
+  without that message, and a `dd` is still never kept as a remembered approval.
+  ([#160](https://github.com/KATOI-T/SATSUMAESTRO/issues/160))
 
 ## [0.5.8] - 2026-12-29
 
