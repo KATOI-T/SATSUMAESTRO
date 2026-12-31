@@ -14,6 +14,8 @@ from satsumaestro.engine.turn import NONINTERACTIVE_DENY_REASON
 from satsumaestro.hooks.runner import HookRunner
 from satsumaestro.prompt.builder import SystemPromptBuilder
 from satsumaestro.security.bash_pipeline import hazard_warning, review_command
+from satsumaestro.security.command_words import CommandTooComplex
+from satsumaestro.security.deletion_guard import _Located, _located_commands
 from satsumaestro.security.enforcer import PermissionMode
 from satsumaestro.security.policy import PermissionOutcome, default_policy
 from satsumaestro.security.remember_guard import DESTRUCTIVE, remember_blocker
@@ -141,6 +143,68 @@ def test_a_dd_that_another_program_may_run_from_a_string_is_a_hazard(command: st
 def test_a_dd_the_reader_finds_in_the_text_is_read_by_its_operands(command: str) -> None:
     """読み手が見つける dd は、文の中の数が同じなら of= の有無で決める。"""
     assert hazard_warning(command).kind == "allow"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "find . -name '*.img' | xargs dd count=1",
+        "xargs -a list.txt dd if=a count=1",
+        "cat ops | xargs sudo dd if=a",
+        "cat ops | xargs -n 2 env dd if=a",
+        "cat ops | xargs -I{} sh -c 'dd if=a {}'",
+        "cat ops | xargs busybox dd",
+        "cat ops | xargs ssh host dd",
+        "cat ops | xargs DD if=a",
+        "cat ops | xargs d[d] if=a",
+        "cat ops | /usr/bin/XARGS dd if=a",
+        "cat ops | x[a]rgs dd if=a",
+        "cat ops | xargs xargs dd",
+        "cat ops | xargs xargs d[d] if=a",
+        "cat ops | sudo xargs -- dd if=a",
+        "sh -c 'cat ops | xargs dd if=a'",
+        "f() { xargs dd if=a; }; cat ops | f",
+        "xargs dd <<< 'of=copy.bin'",
+    ],
+)
+def test_a_dd_that_xargs_may_give_operands_is_a_hazard(command: str) -> None:
+    """xargs が動かす dd は、入力から of= を受け取りうるので確認に回す。"""
+    verdict = hazard_warning(command)
+    assert verdict.kind == "warn" and _DD in verdict.message
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "dd if=data.bin count=1 | xargs echo",
+        "dd count=1 < data.bin | xargs -n1 printf '%s\\n'",
+        "ls | xargs wc -l; dd if=data.bin count=1 status=none",
+        "dd if=data.bin count=1 | xargs -I{} echo {}",
+        "sh -c 'dd if=data.bin count=1 | xargs echo'",
+        "dd if=data.bin count=1 | x[a]rgs echo",
+    ],
+)
+def test_a_dd_beside_an_xargs_that_runs_another_program_is_read_by_its_operands(
+    command: str,
+) -> None:
+    """ほかのプログラムを動かす xargs の横の dd は、自分のオペランドで決める。"""
+    assert hazard_warning(command).kind == "allow"
+
+
+def test_a_dd_with_an_xargs_the_reader_cannot_read_again_is_a_hazard(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """xargs の読み直しが読めないときは、dd がオペランドを受け取りうるとみなす。"""
+    command = "cat ops | xargs dd if=a"
+
+    def first_only(text: str, cwd: Path) -> _Located:
+        if text != command:
+            raise CommandTooComplex("too complex")
+        return _located_commands(text, cwd)
+
+    monkeypatch.setattr("satsumaestro.security.bash_pipeline._located_commands", first_only)
+    verdict = hazard_warning(command)
+    assert verdict.kind == "warn" and _DD in verdict.message
 
 
 @pytest.mark.parametrize("command", ["dd " * 20_000, "echo " + "dd " * 20_000])

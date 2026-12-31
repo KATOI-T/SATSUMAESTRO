@@ -22,6 +22,7 @@ from satsumaestro.security.command_words import CommandTooComplex
 from satsumaestro.security.deletion_guard import (
     ARCH_PICKS_PROGRAM,
     _located_commands,
+    _unwrap,
     arch_command_start,
     arch_picks_program,
     deletes,
@@ -178,6 +179,8 @@ _DD_WORD = re.compile(r"(?<![\w.-])dd(?![\w.-])", re.IGNORECASE)
 _OF_WORD = re.compile(r"(?<![\w.-])of=", re.IGNORECASE)
 _DD_CALL_TEXT = re.compile(r"(?<![\w.-])dd[ \t]+[^\s=$`]*[=$`]", re.IGNORECASE)
 _XARGS_WORD = re.compile(r"(?<![\w.-])xargs(?![\w.-])", re.IGNORECASE)
+# The name xargs gets in a second reading, so that the reader keeps its arguments
+_XARGS_MARK = "satsuma-xargs-mark"
 _EXPANDING = frozenset("$`*?[")
 
 
@@ -191,16 +194,31 @@ def _dd_writes(command: str) -> bool:
         found = [(name, args) for _, name, args, _, _ in _located_commands(command, Path("/"))]
     except CommandTooComplex:
         return _DD_WORD.search(command) is not None
-    operands = [args for name, args in found if _runs_dd(name)]
+    operands = [args for name, args in found if _may_be(name, "dd")]
     # A dd with operands in the text that the reader does not find runs from a string
     if len(_DD_CALL_TEXT.findall(text)) > len({tuple(args) for args in operands}):
         return True
-    if not operands:
-        return False
-    # xargs adds operands read from its input
-    if _XARGS_WORD.search(command):
+    xargs = _XARGS_WORD.search(command) or any(_may_be(name, "xargs") for name, _ in found)
+    if xargs and (operands or _DD_WORD.search(command)) and _xargs_runs_dd(command):
         return True
     return any(_may_name_output(arg) for args in operands for arg in args)
+
+
+def _xargs_runs_dd(command: str) -> bool:
+    """xargs が、入力から読んだ語をオペランドに足す dd を動かしうるか。"""
+    marked = _XARGS_WORD.sub(_XARGS_MARK, command)
+    try:
+        for _, name, args, _, _ in _located_commands(marked, Path("/")):
+            if name != _XARGS_MARK and not _may_be(name, "xargs"):
+                continue
+            words = [word.replace(_XARGS_MARK, "xargs") for word in args]
+            # The dd may be behind a wrapper, in a script, or for busybox or ssh
+            program = _unwrap(["xargs", *words], moves=[])[1]
+            if _may_be(program, "dd") or _DD_WORD.search(" ".join(words)):
+                return True
+    except CommandTooComplex:
+        return True
+    return False
 
 
 def _dd_output_text(text: str) -> bool:
@@ -212,11 +230,11 @@ def _dd_output_text(text: str) -> bool:
     return False
 
 
-def _runs_dd(name: str) -> bool:
-    """コマンドの名前（グロブの名前も）が dd になりうるか。"""
-    if name == "dd":
+def _may_be(name: str, program: str) -> bool:
+    """コマンドの名前（グロブの名前も）が ``program`` になりうるか。"""
+    if name == program:
         return True
-    return any(c in name for c in "*?[") and may_match("dd", name)
+    return any(c in name for c in "*?[") and may_match(program, name)
 
 
 def _may_name_output(operand: str) -> bool:
