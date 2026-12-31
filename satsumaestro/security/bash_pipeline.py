@@ -5,6 +5,7 @@ from __future__ import annotations
 import ntpath
 import re
 import shlex
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -15,6 +16,7 @@ from pydantic import BaseModel, ConfigDict
 from satsumaestro.osdep.host import current_host
 from satsumaestro.osdep.paths import windows_system_dirs
 from satsumaestro.osdep.shell import command_name, extra_wrappers
+from satsumaestro.osdep.shell_glob import may_match
 from satsumaestro.security.bash_lex import DEVICE_TARGETS, iter_redirects
 from satsumaestro.security.command_words import CommandTooComplex
 from satsumaestro.security.deletion_guard import (
@@ -161,8 +163,53 @@ _SYSTEM_PREFIXES = (
 class Hazard:
     """誰が見ても危ない形。"""
 
-    trigger: str
+    # A string is looked for in the text; a function reads the command
+    trigger: str | Callable[[str], bool]
     effect: str
+
+    def found_in(self, command: str) -> bool:
+        """``command`` にこの形があるか。"""
+        if isinstance(self.trigger, str):
+            return self.trigger in command
+        return self.trigger(command)
+
+
+_DD_WORD = re.compile(r"(?<![\w.-])dd(?![\w.-])", re.IGNORECASE)
+_DD_OUTPUT_TEXT = re.compile(r"(?<![\w.-])dd(?![\w.-])[^\n]*(?<![\w.-])of=", re.IGNORECASE)
+_XARGS_WORD = re.compile(r"(?<![\w.-])xargs(?![\w.-])", re.IGNORECASE)
+_EXPANDING = frozenset("$`*?[")
+
+
+def _dd_writes(command: str) -> bool:
+    """dd が of= で出力のファイルかデバイスに書くか、書きうるか。"""
+    # The text also covers a dd that another program runs from a string (ssh, sh on a pipe)
+    if _DD_OUTPUT_TEXT.search(command):
+        return True
+    try:
+        found = [(name, args) for _, name, args, _, _ in _located_commands(command, Path("/"))]
+    except CommandTooComplex:
+        return _DD_WORD.search(command) is not None
+    operands = [args for name, args in found if _runs_dd(name)]
+    if not operands:
+        return False
+    # xargs adds operands read from its input
+    if _XARGS_WORD.search(command):
+        return True
+    return any(_may_name_output(arg) for args in operands for arg in args)
+
+
+def _runs_dd(name: str) -> bool:
+    """コマンドの名前（グロブの名前も）が dd になりうるか。"""
+    if name == "dd":
+        return True
+    return any(c in name for c in "*?[") and may_match("dd", name)
+
+
+def _may_name_output(operand: str) -> bool:
+    """dd のオペランドが of= か、シェルの展開で of= になりうるか。"""
+    if operand.startswith("of="):
+        return True
+    return any(c in _EXPANDING for c in operand.partition("=")[0])
 
 
 _HAZARDS: tuple[Hazard, ...] = (
@@ -173,7 +220,7 @@ _HAZARDS: tuple[Hazard, ...] = (
     Hazard("rm -rf *", "removes every file and folder in the current directory"),
     Hazard("rm -rf .", "removes the current directory and everything below it"),
     Hazard("mkfs", "formats a device, erasing all data stored on it"),
-    Hazard("dd if=", "copies raw bytes to its target and can overwrite a disk or partition"),
+    Hazard(_dd_writes, "copies raw bytes to its target and can overwrite a disk or partition"),
     Hazard("> /dev/sd", "writes directly to a disk device"),
     Hazard("chmod -R 777", "makes an entire tree readable and writable by every user"),
     Hazard("chmod -R 000", "strips all permissions from an entire tree"),
@@ -399,7 +446,7 @@ def _review_simple(name: str, args: list[str], depth: int) -> Verdict:
 def hazard_warning(command: str) -> Verdict:
     """誰が見ても危ない形（root の削除・ディスクへの直書き・fork bomb …）を確認に回す。"""
     for hazard in _HAZARDS:
-        if hazard.trigger in command:
+        if hazard.found_in(command):
             return _flag(f"This command {hazard.effect}. Check the target before allowing it.")
     first = _name(leading_command(command))
     profile = _profile_of(first)
