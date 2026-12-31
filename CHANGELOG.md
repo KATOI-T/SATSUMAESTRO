@@ -42,11 +42,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `dd if=data.bin bs=1 skip=4 count=8 2>/dev/null | od -c`, asked for approval in
   `danger-full-access` with the message that it copies raw bytes to its target, and
   `satsumaestro prompt` refused it. So did any command with the text `dd if=` in it, such as
-  `grep -c 'add if=' notes.txt`, in `workspace-write` as well. The check now looks at the `dd`
-  command and asks when it may write a file or a device: when it has an `of=` operand, an operand
-  the shell may expand into one (`$X`, a glob), or operands that `xargs` gives it.
-  `dd if=data.bin of=copy.bin` still asks, and so now do `dd of=copy.bin` and
-  `DD if=data.bin of=copy.bin`, which ran without a question in `danger-full-access`. In
+  `grep -c 'add if=' notes.txt`, in `workspace-write` and `read-only` as well. The check now looks
+  at the `dd` command and asks when it may write a file or a device: when it has an `of=` operand
+  or one the shell may expand into one (a `$` or a glob before the `=`, or a `$` or a backquote
+  after it, as in `dd if=$IN count=1`); when an `xargs` may run it with operands from its input;
+  when a script that `sh -c`, `eval`, `ssh` or another program is handed redirects its output to
+  a file, or a `cd` may have moved the shell before a redirect to a relative path; and when the
+  command holds a `dd` with operands that the check does not read as a `dd` command, as in a
+  string that `sh` reads from a pipe or that `ssh` or `busybox` runs. `dd if=data.bin of=copy.bin`
+  still asks, and so now do `dd of=copy.bin`, `DD if=data.bin of=copy.bin`,
+  `sh -c 'dd count=1 status=none < data.bin > copy.bin'` and `cat ops.txt | xargs dd`, which ran
+  without a question in `danger-full-access`. A `dd` whose output a redirect sends to a file in
+  the working directory, such as `dd if=data.bin count=1 > copy.bin`, runs, as such a redirect to
+  a path outside the workspace is refused in every mode. Some commands that only read still ask:
+  one that only shows such text, such as `grep 'dd if=' notes.txt`, a `dd` with an expansion in a
+  value, such as `dd if="$IN" count=1`, and a redirect after a `cd`, such as
+  `cd sub && dd if=../data.bin count=1 > copy.bin`, and `ls | xargs grep dd` and
+  `sh -c 'dd count=1 < data.bin | wc -c > out.txt'` now ask in `danger-full-access` as well. In
   `read-only` every `dd` is still blocked, in `workspace-write` a `dd` that reads still asks,
   without that message, and a `dd` is still never kept as a remembered approval.
   ([#160](https://github.com/KATOI-T/SATSUMAESTRO/issues/160))
