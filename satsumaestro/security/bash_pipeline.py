@@ -175,7 +175,8 @@ class Hazard:
 
 
 _DD_WORD = re.compile(r"(?<![\w.-])dd(?![\w.-])", re.IGNORECASE)
-_DD_OUTPUT_TEXT = re.compile(r"(?<![\w.-])dd(?![\w.-])[^\n]*(?<![\w.-])of=", re.IGNORECASE)
+_OF_WORD = re.compile(r"(?<![\w.-])of=", re.IGNORECASE)
+_DD_CALL_TEXT = re.compile(r"(?<![\w.-])dd[ \t]+[^\s=$`]*[=$`]", re.IGNORECASE)
 _XARGS_WORD = re.compile(r"(?<![\w.-])xargs(?![\w.-])", re.IGNORECASE)
 _EXPANDING = frozenset("$`*?[")
 
@@ -183,19 +184,32 @@ _EXPANDING = frozenset("$`*?[")
 def _dd_writes(command: str) -> bool:
     """dd が of= で出力のファイルかデバイスに書くか、書きうるか。"""
     # The text also covers a dd that another program runs from a string (ssh, sh on a pipe)
-    if _DD_OUTPUT_TEXT.search(command):
+    text = command.replace("\\\n", "")
+    if _dd_output_text(text):
         return True
     try:
         found = [(name, args) for _, name, args, _, _ in _located_commands(command, Path("/"))]
     except CommandTooComplex:
         return _DD_WORD.search(command) is not None
     operands = [args for name, args in found if _runs_dd(name)]
+    # A dd with operands in the text that the reader does not find runs from a string
+    if len(_DD_CALL_TEXT.findall(text)) > len({tuple(args) for args in operands}):
+        return True
     if not operands:
         return False
     # xargs adds operands read from its input
     if _XARGS_WORD.search(command):
         return True
     return any(_may_name_output(arg) for args in operands for arg in args)
+
+
+def _dd_output_text(text: str) -> bool:
+    """行のどこかで dd の語の後ろに of= の語があるか。"""
+    for line in text.split("\n"):
+        dd = _DD_WORD.search(line)
+        if dd and _OF_WORD.search(line, dd.end()):
+            return True
+    return False
 
 
 def _runs_dd(name: str) -> bool:

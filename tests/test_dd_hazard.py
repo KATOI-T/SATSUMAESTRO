@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 import pytest
@@ -92,6 +93,63 @@ def test_a_dd_that_writes_or_may_write_a_file_is_a_hazard(command: str) -> None:
     """of= で書く dd と、展開・xargs・ほかのプログラムへの文で書きうる dd は確認に回す。"""
     verdict = hazard_warning(command)
     assert verdict.kind == "warn" and _DD in verdict.message
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "printf '%s\\n' 'dd if=data.bin \\\nof=copy.bin count=1 status=none' | sh",
+        "echo 'dd if=a \"of\"=b' | sh",
+        "echo 'dd if=a o\\f=b' | sh",
+        "printf 'dd if=a\\tof=b\\n' | sh",
+        "printf 'dd if=a\\x20of=b' | sh",
+        "echo 'X=of; dd if=a $X=b' | sh",
+        "echo 'dd if=a count=1' | sh",
+        "echo 'DD if=a count=1' | sh",
+        "cat <<'EOF' | sh\ndd if=a count=1\nEOF",
+        'ssh host dd if=a "$X"',
+        "ssh host dd $X",
+        "busybox dd if=a $X",
+        "grep 'dd if=' notes.txt",
+        "f() { dd if=a count=1; }; f; echo 'dd if=a o\\f=b' | sh",
+        "d[d] if=a count=1; echo 'dd if=a \\\nof=b' | sh",
+        "echo 'd\\\nd if=a count=1' | sh",
+        "echo 'dd\tif=a count=1' | sh",
+        "ssh host dd `cat ops`",
+    ],
+)
+def test_a_dd_that_another_program_may_run_from_a_string_is_a_hazard(command: str) -> None:
+    """読み手が開かない文の中の dd は、of= が見えなくても確認に回す。"""
+    verdict = hazard_warning(command)
+    assert verdict.kind == "warn" and _DD in verdict.message
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "dd if=data.bin \\\ncount=1 status=none",
+        "f() { dd if=data.bin count=1; }; f; f",
+        "alias r='dd if=data.bin count=1'; r",
+        "sh <<'EOF'\ndd if=data.bin count=1\nEOF",
+        "find . -name '*.bin' -exec dd if={} count=1 \\;",
+        "sudo dd if=data.bin count=1",
+        "echo dd is a tool",
+        "dd if=data.bin count=1 \\\n| od -c",
+        "echo of=x; dd if=data.bin count=1",
+    ],
+)
+def test_a_dd_the_reader_finds_in_the_text_is_read_by_its_operands(command: str) -> None:
+    """読み手が見つける dd は、文の中の数が同じなら of= の有無で決める。"""
+    assert hazard_warning(command).kind == "allow"
+
+
+@pytest.mark.parametrize("command", ["dd " * 20_000, "echo " + "dd " * 20_000])
+def test_a_long_line_of_dd_words_is_read_quickly(command: str) -> None:
+    """dd の語が多い長い行も、行の長さに比べた時間で読む。"""
+    # The text pattern went back over the rest of the line from each dd, about 7 s here
+    start = time.perf_counter()
+    assert hazard_warning(command).kind == "allow"
+    assert time.perf_counter() - start < 1.0
 
 
 def test_the_hazards_keep_their_order() -> None:
