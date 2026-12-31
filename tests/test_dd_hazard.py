@@ -33,7 +33,10 @@ _DD = "copies raw bytes to its target"
         "dd if=data.bin bs=4 count=1 status=none",
         "dd if=data.bin bs=1 skip=4 count=8 2>/dev/null | od -c",
         "dd if=data.bin bs=4 count=1 | wc -c > out.txt",
-        "dd if=$IN bs=$N count=1",
+        "dd if=data*.bin count=1 status=none",
+        "dd if=dat?.bin bs=4 count=1",
+        "dd if=d[a]ta.bin count=1",
+        "dd if=*of* count=1",
         "dd",
         "dd --help",
         "grep -c 'add if=' notes.txt",
@@ -93,6 +96,25 @@ def test_a_command_that_writes_no_file_with_dd_is_not_a_hazard(command: str) -> 
 )
 def test_a_dd_that_writes_or_may_write_a_file_is_a_hazard(command: str) -> None:
     """of= で書く dd と、展開・xargs・ほかのプログラムへの文で書きうる dd は確認に回す。"""
+    verdict = hazard_warning(command)
+    assert verdict.kind == "warn" and _DD in verdict.message
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "IN='data.bin of=copy.bin'; dd if=$IN count=1 status=none",
+        "dd if=$IN bs=$N count=1",
+        "dd if=${IN} count=1",
+        'dd if="$IN" count=1',
+        "dd if=data.bin count=$N",
+        "dd if=data.bin bs=4 count=1 status=$S",
+        "dd if=data.bin count=`echo 1`",
+        "dd if=data.bin skip=$((N + 1)) count=1",
+    ],
+)
+def test_a_dd_whose_operand_value_the_shell_may_split_is_a_hazard(command: str) -> None:
+    """値に $ かバッククォートのあるオペランドは、語に分かれて of= になりうるので確認に回す。"""
     verdict = hazard_warning(command)
     assert verdict.kind == "warn" and _DD in verdict.message
 
@@ -389,6 +411,7 @@ async def test_a_run_that_cannot_ask_runs_a_dd_that_reads(ws: Path) -> None:
         "sh -c 'dd if=data.bin bs=4 count=1 status=none > copy.bin'",
         "bash <<< 'dd if=data.bin bs=4 count=1 status=none > copy.bin'",
         "mkdir sub && cp data.bin sub && cd sub && dd if=data.bin count=1 status=none > copy.bin",
+        "IN='data.bin of=copy.bin'; dd if=$IN count=1 status=none",
     ],
 )
 async def test_a_run_that_cannot_ask_refuses_a_dd_that_writes(ws: Path, command: str) -> None:

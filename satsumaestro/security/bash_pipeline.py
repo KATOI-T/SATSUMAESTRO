@@ -271,7 +271,9 @@ def _may_name_output(operand: str) -> bool:
     """dd のオペランドが of= か、シェルの展開で of= になりうるか。"""
     if operand.startswith("of="):
         return True
-    return any(c in _EXPANDING for c in operand.partition("=")[0])
+    name, _, value = operand.partition("=")
+    # An expansion in the value may split into more words; a glob there keeps the name before it
+    return any(c in _EXPANDING for c in name) or any(c in "$`" for c in value)
 
 
 _HAZARDS: tuple[Hazard, ...] = (
