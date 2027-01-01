@@ -193,6 +193,8 @@ _PLAIN_PROGRAMS = frozenset(
     }
 )
 _PLAIN_OPS = frozenset({"|", ";", "&&", "||", "\n"})
+# A printf directive that stores the count of bytes printed so far in a variable
+_PRINTF_SETS = re.compile(r"%[-+ #0'*\d.]*[hjlLtz]*n")
 _PLAIN_OPERAND = re.compile(r"([a-z]+)=.*", re.DOTALL)
 
 
@@ -225,7 +227,7 @@ def _looks_like_dd(text: str, unread: bool, names: list[str]) -> bool:
 
 def _plainly_reads(tokens: list[Token]) -> bool:
     """dd（of= なし）と表示だけのコマンドを、展開も書き込みのリダイレクトも無くつないだ物か。"""
-    start, program, args, i = True, "", 0, 0
+    start, program, args, form, i = True, "", 0, 1, 0
     while i < len(tokens):
         text, kind = tokens[i]
         if kind in ("word", "heredoc") and ("$" in text or "`" in text):
@@ -243,19 +245,28 @@ def _plainly_reads(tokens: list[Token]) -> bool:
             if start:
                 if text not in _PLAIN_PROGRAMS:
                     return False
-                start, program, args = False, text, 0
+                start, program, args, form = False, text, 0, 1
             else:
                 args += 1
                 if program in ("dd", "gdd") and not _plain_operand(text):
                     return False
-                # printf -v may set BASH_CMDS, which picks the program that a later word runs
-                option = program == "printf" and args == 1 and text not in ("-", "--")
-                if option and text.startswith("-"):
+                # printf -v and a %n format may set BASH_CMDS or PATH, which pick the program
+                # that a later word runs
+                if program == "printf" and args == 1 and text == "--":
+                    form = 2
+                elif program == "printf" and args == 1 and text != "-" and text.startswith("-"):
+                    return False
+                elif program == "printf" and args == form and _printf_sets(text):
                     return False
         elif kind != "heredoc-literal" and kind != "heredoc":
             return False
         i += 1
     return True
+
+
+def _printf_sets(form: str) -> bool:
+    """printf の書式に、書いたバイトの数を変数へ入れる %n の指示があるか。"""
+    return _PRINTF_SETS.search(form.replace("%%", "")) is not None
 
 
 def _plain_redirect(op: str, target: str) -> bool:
