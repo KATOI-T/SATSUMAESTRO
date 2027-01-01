@@ -399,10 +399,26 @@ def test_danger_full_access_asks_only_for_the_dd_that_may_write(
     assert review_command(command, PermissionMode.DANGER_FULL_ACCESS, tmp_path).kind == kind
 
 
-def test_a_dd_that_reads_still_cannot_be_remembered() -> None:
-    """読むだけの dd も、永続許可できないまま。"""
-    command = "dd if=data.bin bs=4 count=1 | od -c"
+@pytest.mark.parametrize(
+    "command",
+    [
+        "dd if=data.bin bs=4 count=1 | od -c",
+        "gdd if=data.bin bs=4 count=1 | od -c",
+        "gdd --version",
+        "dcfldd --version",
+        "dc3dd --version",
+        "env gdd if=data.bin count=1",
+    ],
+)
+def test_a_dd_that_reads_still_cannot_be_remembered(command: str) -> None:
+    """読むだけの dd も、その仲間（gdd・dcfldd・dc3dd）も、永続許可できないまま。"""
     assert remember_blocker("bash", {"command": command}) == DESTRUCTIVE
+
+
+@pytest.mark.parametrize("command", ["add if=a", "odd if=x", "ls gdd", "echo dcfldd"])
+def test_a_word_that_is_no_dd_program_can_be_remembered(command: str) -> None:
+    """dd の仲間でない語は、永続許可を止めない。"""
+    assert remember_blocker("bash", {"command": command}) is None
 
 
 class _CapturePrompter:

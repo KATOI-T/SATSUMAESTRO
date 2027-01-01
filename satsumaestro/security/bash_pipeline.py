@@ -174,7 +174,7 @@ class Hazard:
         return self.trigger(command)
 
 
-_DD_FAMILY = ("dd", "gdd", "dcfldd", "dc3dd")
+DD_PROGRAMS = frozenset({"dd", "gdd", "dcfldd", "dc3dd"})
 _DD_WORD = re.compile(r"(?<![\w.-])(?:g?dd|dcfldd|dc3dd)(?![\w.-])", re.IGNORECASE)
 _XARGS_WORD = re.compile(r"(?<![\w.-])xargs(?![\w.-])", re.IGNORECASE)
 # A dd word, then options, then a word that may be an operand or a redirect, also in a string
@@ -214,7 +214,7 @@ def _looks_like_dd(text: str, unread: bool, names: list[str]) -> bool:
     bare = _QUOTING.sub("", text)
     if any(_DD_CALL.search(form) for form in (text, bare)):
         return True
-    if any(_may_be(name, program) for name in names for program in _DD_FAMILY):
+    if any(_may_be(name, program) for name in names for program in DD_PROGRAMS):
         return True
     if _DD_WORD.search(bare) is None:
         return False

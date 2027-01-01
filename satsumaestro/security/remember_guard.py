@@ -10,6 +10,7 @@ from pathlib import Path
 from satsumaestro.i18n.text import ui
 from satsumaestro.osdep.shell import command_name
 from satsumaestro.security.bash_pipeline import (
+    DD_PROGRAMS,
     GIT_OPTIONS_WITH_VALUE,
     exec_wrapper,
     hazard_warning,
@@ -33,7 +34,7 @@ AGENT_CONFIG = "agent-config"
 GIT_PREFIX = "git:"
 
 _PRIVILEGE_COMMANDS = frozenset({"sudo", "doas", "su"})
-_DESTRUCTIVE_COMMANDS = frozenset({"shred", "wipefs", "dd"})
+_DESTRUCTIVE_COMMANDS = frozenset({"shred", "wipefs", *DD_PROGRAMS})
 _SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh"})
 _EXEC_WRAPPERS = frozenset(
     {"env", "timeout", "xargs", "nice", "nohup", "time", "command", "exec", "builtin", "watch"}
