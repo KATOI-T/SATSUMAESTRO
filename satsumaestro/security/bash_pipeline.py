@@ -18,11 +18,10 @@ from satsumaestro.osdep.paths import windows_system_dirs
 from satsumaestro.osdep.shell import command_name, extra_wrappers
 from satsumaestro.osdep.shell_glob import may_match
 from satsumaestro.security.bash_lex import DEVICE_TARGETS, iter_redirects
-from satsumaestro.security.command_words import CommandTooComplex
+from satsumaestro.security.command_words import CommandTooComplex, Token, tokenize
 from satsumaestro.security.deletion_guard import (
     ARCH_PICKS_PROGRAM,
     _located_commands,
-    _unwrap,
     arch_command_start,
     arch_picks_program,
     deletes,
@@ -175,89 +174,101 @@ class Hazard:
         return self.trigger(command)
 
 
-_DD_WORD = re.compile(r"(?<![\w.-])dd(?![\w.-])", re.IGNORECASE)
-_OF_WORD = re.compile(r"(?<![\w.-])of=", re.IGNORECASE)
-_DD_CALL_TEXT = re.compile(r"(?<![\w.-])dd[ \t]+[^\s=$`]*[=$`]", re.IGNORECASE)
+_DD_FAMILY = ("dd", "gdd", "dcfldd", "dc3dd")
+_DD_WORD = re.compile(r"(?<![\w.-])(?:g?dd|dcfldd|dc3dd)(?![\w.-])", re.IGNORECASE)
 _XARGS_WORD = re.compile(r"(?<![\w.-])xargs(?![\w.-])", re.IGNORECASE)
-# The name xargs gets in a second reading, so that the reader keeps its arguments
-_XARGS_MARK = "satsuma-xargs-mark"
-_EXPANDING = frozenset("$`*?[")
-# A start that no cd names, so that a command run after a cd shows a place of its own
-_DD_START = Path("/satsuma-dd-start")
-_LocatedCommand = tuple[bool, str, list[str], Path | None, list[str]]
+# A dd word, then options, then a word that may be an operand or a redirect, also in a string
+_DD_CALL = re.compile(
+    r"(?<![\w.-])(?:g?dd|dcfldd|dc3dd)(?:[ \t\\]+-[^\s\\]*)*"
+    r"(?:[ \t\\]+[^\s=$`<>\\*?\[]*[=$`<>*?\[]|[<>])",
+    re.IGNORECASE,
+)
+_QUOTING = re.compile(r"[\\'\"]")
+# A dd without of= and programs that only show what they read
+_PLAIN_PROGRAMS = frozenset(
+    {
+        *("dd", "gdd", "od", "hexdump", "wc", "head", "tail", "cat", "strings", "cmp"),
+        *("grep", "echo", "printf", "true", ":", "md5", "md5sum", "shasum"),
+        *("sha1sum", "sha256sum", "sha512sum"),
+    }
+)
+_PLAIN_OPS = frozenset({"|", ";", "&&", "||", "\n"})
+_PLAIN_OPERAND = re.compile(r"([a-z]+)=.*", re.DOTALL)
 
 
 def _dd_writes(command: str) -> bool:
-    """dd が of= で出力のファイルかデバイスに書くか、書きうるか。"""
-    # The text also covers a dd that another program runs from a string (ssh, sh on a pipe)
+    """dd の仲間を動かしうるコマンドのうち、標準の流れへ読むだけと分かる形のほかか。"""
     text = command.replace("\\\n", "")
-    if _dd_output_text(text):
-        return True
     try:
-        located = list(_located_commands(command, _DD_START))
+        tokens = tokenize(command)
+        names = [name for _, name, _, _, _ in _located_commands(command, Path("/"))]
     except CommandTooComplex:
-        return _DD_WORD.search(command) is not None
-    found = [(name, args) for _, name, args, _, _ in located]
-    operands = [args for name, args in found if _may_be(name, "dd")]
-    # A dd with operands in the text that the reader does not find runs from a string
-    if len(_DD_CALL_TEXT.findall(text)) > len({tuple(args) for args in operands}):
+        return _DD_WORD.search(_QUOTING.sub("", text)) is not None
+    if not _looks_like_dd(text, tokens is None, names):
+        return False
+    return tokens is None or not _plainly_reads(tokens)
+
+
+def _looks_like_dd(text: str, unread: bool, names: list[str]) -> bool:
+    """dd の仲間を動かしうるか（文字列の中も、引用を外した語も見る）。"""
+    bare = _QUOTING.sub("", text)
+    if any(_DD_CALL.search(form) for form in (text, bare)):
         return True
-    xargs = _XARGS_WORD.search(command) or any(_may_be(name, "xargs") for name, _ in found)
-    if xargs and (operands or _DD_WORD.search(command)) and _xargs_runs_dd(command):
+    if any(_may_be(name, program) for name in names for program in _DD_FAMILY):
         return True
-    if any(_may_name_output(arg) for args in operands for arg in args):
+    if _DD_WORD.search(bare) is None:
+        return False
+    # A command the reader cannot read may run any dd; xargs may add operands it reads
+    xargs = _XARGS_WORD.search(bare) or any(_may_be(name, "xargs") for name in names)
+    return unread or bool(xargs)
+
+
+def _plainly_reads(tokens: list[Token]) -> bool:
+    """dd（of= なし）と表示だけのコマンドを、展開も書き込みのリダイレクトも無くつないだ物か。"""
+    start, program, i = True, "", 0
+    while i < len(tokens):
+        text, kind = tokens[i]
+        if kind in ("word", "heredoc") and ("$" in text or "`" in text):
+            return False
+        if kind == "op":
+            if text not in _PLAIN_OPS:
+                return False
+            start, program = True, ""
+        elif kind == "redirect":
+            i += 1
+            target = tokens[i] if i < len(tokens) else None
+            if target is None or target.kind != "word" or not _plain_redirect(text, target.text):
+                return False
+        elif kind == "word":
+            if start:
+                if text not in _PLAIN_PROGRAMS:
+                    return False
+                start, program = False, text
+            elif program in ("dd", "gdd") and not _plain_operand(text):
+                return False
+        elif kind != "heredoc-literal" and kind != "heredoc":
+            return False
+        i += 1
+    return True
+
+
+def _plain_redirect(op: str, target: str) -> bool:
+    """リダイレクトが入力か、標準の流れ（/dev/null など）か、番号の写しか。"""
+    if "$" in target or "`" in target:
+        return False
+    if op in ("<", "<<", "<<-", "<<<"):
         return True
-    return bool(operands or _DD_WORD.search(command)) and _redirect_may_take(command, located)
+    if op in (">&", "<&"):
+        return target.isdigit() or target == "-"
+    return op in (">", ">>", ">|", "&>", "&>>") and target in DEVICE_TARGETS
 
 
-def _redirect_may_take(command: str, located: list[_LocatedCommand]) -> bool:
-    """dd の出力を受けうるリダイレクトが、作業場所の確かめの外でファイルかデバイスへ向かうか。"""
-    # A script that sh, eval or ssh runs is not read by the check of redirect targets
-    for _, _, args, _, inputs in located:
-        if any(">" in word and _redirects_output(word) for word in (*args, *inputs)):
-            return True
-    # That check reads a relative target from the working directory, not from where a cd went
-    if any(place != _DD_START for _, _, _, place, _ in located):
-        return _redirects_output(command, relative=True)
-    return False
-
-
-def _redirects_output(script: str, *, relative: bool = False) -> bool:
-    """スクリプトが、標準の流れ（/dev/null など）でないファイルへ出力をリダイレクトするか。"""
-    try:
-        redirects = list(iter_redirects(script))
-    except ValueError:
+def _plain_operand(word: str) -> bool:
+    """dd の引数が of= でない名前=値か、--help・--version か。"""
+    if word in ("--help", "--version"):
         return True
-    return any(
-        op != "<" and target not in DEVICE_TARGETS and not (relative and target.startswith("/"))
-        for op, target in redirects
-    )
-
-
-def _xargs_runs_dd(command: str) -> bool:
-    """xargs が、入力から読んだ語をオペランドに足す dd を動かしうるか。"""
-    marked = _XARGS_WORD.sub(_XARGS_MARK, command)
-    try:
-        for _, name, args, _, _ in _located_commands(marked, Path("/")):
-            if name != _XARGS_MARK and not _may_be(name, "xargs"):
-                continue
-            words = [word.replace(_XARGS_MARK, "xargs") for word in args]
-            # The dd may be behind a wrapper, in a script, or for busybox or ssh
-            program = _unwrap(["xargs", *words], moves=[])[1]
-            if _may_be(program, "dd") or _DD_WORD.search(" ".join(words)):
-                return True
-    except CommandTooComplex:
-        return True
-    return False
-
-
-def _dd_output_text(text: str) -> bool:
-    """行のどこかで dd の語の後ろに of= の語があるか。"""
-    for line in text.split("\n"):
-        dd = _DD_WORD.search(line)
-        if dd and _OF_WORD.search(line, dd.end()):
-            return True
-    return False
+    operand = _PLAIN_OPERAND.fullmatch(word)
+    return operand is not None and operand.group(1) != "of"
 
 
 def _may_be(name: str, program: str) -> bool:
@@ -265,15 +276,6 @@ def _may_be(name: str, program: str) -> bool:
     if name == program:
         return True
     return any(c in name for c in "*?[") and may_match(program, name)
-
-
-def _may_name_output(operand: str) -> bool:
-    """dd のオペランドが of= か、シェルの展開で of= になりうるか。"""
-    if operand.startswith("of="):
-        return True
-    name, _, value = operand.partition("=")
-    # An expansion in the value may split into more words; a glob there keeps the name before it
-    return any(c in _EXPANDING for c in name) or any(c in "$`" for c in value)
 
 
 _HAZARDS: tuple[Hazard, ...] = (
