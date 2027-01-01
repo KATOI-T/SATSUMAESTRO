@@ -195,6 +195,7 @@ _PLAIN_PROGRAMS = frozenset(
 _PLAIN_OPS = frozenset({"|", ";", "&&", "||", "\n"})
 # A printf directive that stores the count of bytes printed so far in a variable
 _PRINTF_SETS = re.compile(r"%[-+ #0'*\d.]*[hjlLtz]*n")
+_GLOB_CHARS = re.compile(r"[*?[]")
 _PLAIN_OPERAND = re.compile(r"([a-z]+)=.*", re.DOTALL)
 
 
@@ -251,9 +252,11 @@ def _plainly_reads(tokens: list[Token]) -> bool:
                 if program in ("dd", "gdd") and not _plain_operand(text):
                     return False
                 # printf -v and a %n format may set BASH_CMDS or PATH, which pick the program
-                # that a later word runs
+                # that a later word runs; a glob there may expand to a file named -v or %n
                 if program == "printf" and args == 1 and text == "--":
                     form = 2
+                elif program == "printf" and args == form and _GLOB_CHARS.search(text):
+                    return False
                 elif program == "printf" and args == 1 and text != "-" and text.startswith("-"):
                     return False
                 elif program == "printf" and args == form and _printf_sets(text):

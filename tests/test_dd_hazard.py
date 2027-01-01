@@ -89,6 +89,9 @@ _DD = "copies raw bytes to its target"
         "printf '%5.2fn\\n' 1; dd if=data.bin count=1",
         "printf '%s\\n' '%n'; dd if=data.bin count=1",
         "printf -- '%s\\n' n; dd if=data.bin count=1",
+        "printf '%s\\n' *; dd if=data.bin count=1 | od -c",
+        "printf '%s\\n' [ab]; dd if=data.bin count=1 | od -c",
+        "printf -- '%s\\n' ?; dd if=data.bin count=1",
     ],
 )
 def test_a_dd_that_only_reads_to_a_stream_is_not_a_hazard(command: str) -> None:
@@ -334,6 +337,31 @@ def test_a_printf_format_with_n_beside_a_dd_is_a_hazard(command: str) -> None:
     assert verdict.kind == "warn" and _DD in verdict.message
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "printf [%]n PATH; dd if=data.bin count=1 status=none | head of=copy.bin status=none",
+        "printf [%]n PATH; dd if=data.bin count=1",
+        "printf ?n PATH; dd if=data.bin count=1",
+        "printf *n PATH; dd if=data.bin count=1",
+        "printf * PATH; dd if=data.bin count=1",
+        "printf -- [%]n PATH; dd if=data.bin count=1",
+        "printf '[%]n' PATH; dd if=data.bin count=1",
+        "printf [-]v PATH %s 0; dd if=data.bin count=1 | head of=copy.bin",
+        "printf ?v PATH %s 0; dd if=data.bin count=1",
+        "printf '%s' x; printf ?v PATH %s 0; dd if=data.bin count=1",
+        "printf '[%s]\\n' x; dd if=data.bin count=1 | od -c",
+        "dd if=data.bin count=1 | od -c; printf [%]n PATH",
+    ],
+)
+def test_a_printf_glob_in_the_format_or_first_argument_beside_a_dd_is_a_hazard(
+    command: str,
+) -> None:
+    """printf の書式か最初の引数のグロブは -v や %n の名前のファイルになりうるので確認に回す。"""
+    verdict = hazard_warning(command)
+    assert verdict.kind == "warn" and _DD in verdict.message
+
+
 _HEAD_RUNS_DD = {
     "bash": ["bash", "--posix", "-c", "printf -v 'BASH_CMDS[head]' {dd}; {rest}"],
     "zsh": ["zsh", "-c", "emulate sh; printf -v 'commands[head]' {dd}; {rest}"],
@@ -389,6 +417,40 @@ def test_a_printf_n_makes_a_later_head_run_dd_in_a_real_shell(shell: str, tmp_pa
         (tmp_path / "0" / name).symlink_to(dd)
     (tmp_path / "data.bin").write_bytes(b"abcd")
     rest = "printf '%n' PATH; dd if=data.bin count=1 status=none | head of=copy.bin status=none"
+    argv = [*head, template.format(rest=rest)]
+    subprocess.run(argv, cwd=tmp_path, capture_output=True, timeout=30)
+    assert (tmp_path / "copy.bin").read_bytes() == b"abcd"
+    verdict = hazard_warning(rest)
+    assert verdict.kind == "warn" and _DD in verdict.message
+
+
+_GLOB_SETS_PATH = {
+    "%n": ("[%]n PATH", "printf '%n' X; echo \"$X\""),
+    "-v": ("[-]v PATH %s 0", 'printf -v X %s 0; echo "$X"'),
+}
+
+
+@pytest.mark.posix_only
+@pytest.mark.parametrize("name", sorted(_GLOB_SETS_PATH))
+@pytest.mark.parametrize("shell", sorted(_PATH_RUNS_DD))
+def test_a_printf_glob_makes_a_later_head_run_dd_in_a_real_shell(
+    shell: str, name: str, tmp_path: Path
+) -> None:
+    """実物のシェルでも、printf のグロブが %n か -v の名前のファイルになると PATH を替えて書く。"""
+    dd = shutil.which("dd")
+    if shutil.which(shell) is None or dd is None:
+        pytest.skip(f"{shell} or dd is not installed")
+    *head, template = _PATH_RUNS_DD[shell]
+    words, check = _GLOB_SETS_PATH[name]
+    probe = [*head, template.format(rest=check)]
+    if subprocess.run(probe, capture_output=True, text=True, timeout=30).stdout.strip() != "0":
+        pytest.skip(f"printf of {shell} does not take {name}")
+    (tmp_path / "0").mkdir()
+    for program in ("dd", "head"):
+        (tmp_path / "0" / program).symlink_to(dd)
+    (tmp_path / "data.bin").write_bytes(b"abcd")
+    (tmp_path / name).touch()
+    rest = f"printf {words}; dd if=data.bin count=1 status=none | head of=copy.bin status=none"
     argv = [*head, template.format(rest=rest)]
     subprocess.run(argv, cwd=tmp_path, capture_output=True, timeout=30)
     assert (tmp_path / "copy.bin").read_bytes() == b"abcd"
