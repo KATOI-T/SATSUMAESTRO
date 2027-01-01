@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import shutil
+import subprocess
 import time
 from pathlib import Path
 
@@ -76,6 +78,11 @@ _DD = "copies raw bytes to its target"
         "dd if=a count={1,2}",
         "dd if='a{b}.bin' count=1",
         "dd if=data.bin count=1 | od -c > /dev/null",
+        "printf '%s\\n' -v; dd if=data.bin count=1 | od -c",
+        "printf -- '-v\\n'; dd if=data.bin count=1",
+        "printf -; dd if=data.bin count=1",
+        "printf 'x\\n'; dd if=data.bin count=1 | od -c",
+        "printf '%s\\n' ok | dd count=1 | od -c",
     ],
 )
 def test_a_dd_that_only_reads_to_a_stream_is_not_a_hazard(command: str) -> None:
@@ -272,6 +279,56 @@ def test_a_dd_that_xargs_may_give_operands_is_a_hazard(command: str) -> None:
 )
 def test_a_dd_that_may_not_only_read_to_a_stream_is_a_hazard(command: str) -> None:
     """読むだけと分かる形のほか（ほかのプログラム・関数・ファイルへ書く形）は確認に回す。"""
+    verdict = hazard_warning(command)
+    assert verdict.kind == "warn" and _DD in verdict.message
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "printf -v 'BASH_CMDS[head]' /usr/bin/dd; "
+        "dd if=data.bin count=1 status=none | head of=copy.bin status=none",
+        "printf -vBASH_CMDS[head] /bin/dd; dd if=data.bin count=1 | head of=copy.bin",
+        "printf '-v' 'BASH_CMDS[head]' /bin/dd; dd if=data.bin count=1 | head of=copy.bin",
+        "printf \\-v X y; dd if=data.bin count=1",
+        "printf -v 'commands[head]' /bin/dd; dd if=data.bin count=1 | head of=copy.bin",
+        "printf -v PATH %s ./bin; dd if=data.bin count=1 | head -c 4",
+        "printf -v X y\ndd if=data.bin count=1",
+        "dd if=data.bin count=1 | od -c; printf -v X y",
+        "printf -x y; dd if=data.bin count=1",
+    ],
+)
+def test_a_printf_with_an_option_beside_a_dd_is_a_hazard(command: str) -> None:
+    """printf の最初の引数がオプションなら、-v で後ろの語の動かす物を替えうるので確認に回す。"""
+    verdict = hazard_warning(command)
+    assert verdict.kind == "warn" and _DD in verdict.message
+
+
+_HEAD_RUNS_DD = {
+    "bash": ["bash", "--posix", "-c", "printf -v 'BASH_CMDS[head]' {dd}; {rest}"],
+    "zsh": ["zsh", "-c", "emulate sh; printf -v 'commands[head]' {dd}; {rest}"],
+}
+
+
+@pytest.mark.posix_only
+@pytest.mark.parametrize("shell", sorted(_HEAD_RUNS_DD))
+def test_a_printf_v_makes_a_later_head_run_dd_in_a_real_shell(shell: str, tmp_path: Path) -> None:
+    """実物のシェルでも、printf -v で head の動かすプログラムを dd に替えると of= で書く。"""
+    dd = shutil.which("dd")
+    if shutil.which(shell) is None or dd is None:
+        pytest.skip(f"{shell} or dd is not installed")
+    if shell == "bash":
+        major = subprocess.run(
+            ["bash", "-c", "echo ${BASH_VERSINFO[0]}"], capture_output=True, text=True, timeout=30
+        ).stdout.strip()
+        if not major.isdigit() or int(major) < 4:
+            pytest.skip("BASH_CMDS needs bash 4 or later")
+    rest = "dd if=data.bin count=1 status=none | head of=copy.bin status=none"
+    argv = [*_HEAD_RUNS_DD[shell][:-1], _HEAD_RUNS_DD[shell][-1].format(dd=dd, rest=rest)]
+    (tmp_path / "data.bin").write_bytes(b"abcd")
+    subprocess.run(argv, cwd=tmp_path, capture_output=True, timeout=30)
+    assert (tmp_path / "copy.bin").read_bytes() == b"abcd"
+    command = argv[-1].removeprefix("emulate sh; ")
     verdict = hazard_warning(command)
     assert verdict.kind == "warn" and _DD in verdict.message
 

@@ -225,7 +225,7 @@ def _looks_like_dd(text: str, unread: bool, names: list[str]) -> bool:
 
 def _plainly_reads(tokens: list[Token]) -> bool:
     """dd（of= なし）と表示だけのコマンドを、展開も書き込みのリダイレクトも無くつないだ物か。"""
-    start, program, i = True, "", 0
+    start, program, args, i = True, "", 0, 0
     while i < len(tokens):
         text, kind = tokens[i]
         if kind in ("word", "heredoc") and ("$" in text or "`" in text):
@@ -243,9 +243,15 @@ def _plainly_reads(tokens: list[Token]) -> bool:
             if start:
                 if text not in _PLAIN_PROGRAMS:
                     return False
-                start, program = False, text
-            elif program in ("dd", "gdd") and not _plain_operand(text):
-                return False
+                start, program, args = False, text, 0
+            else:
+                args += 1
+                if program in ("dd", "gdd") and not _plain_operand(text):
+                    return False
+                # printf -v may set BASH_CMDS, which picks the program that a later word runs
+                option = program == "printf" and args == 1 and text not in ("-", "--")
+                if option and text.startswith("-"):
+                    return False
         elif kind != "heredoc-literal" and kind != "heredoc":
             return False
         i += 1
