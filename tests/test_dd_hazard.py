@@ -622,10 +622,141 @@ def test_a_redirect_beside_no_dd_is_not_a_dd_hazard(command: str) -> None:
 
 
 @pytest.mark.parametrize(
+    "command",
+    [
+        "command -v dd >/dev/null",
+        "command -v dd >/dev/null && echo found",
+        "command -V dd || echo missing",
+        "command -V dd >/dev/null",
+        "if command -v dd >/dev/null; then echo found; else echo missing; fi",
+        "! command -v dd > /dev/null",
+        "cd sub && command -v dd >/dev/null",
+        "hash dd 2>/dev/null",
+        "type dd >/dev/null 2>&1",
+        "which dd > /dev/null",
+        "echo dd > out.txt",
+        "echo $? dd > out.txt",
+        'grep -c dd "$FILE"',
+        'grep -c dd "${FILE}" > count.txt',
+        "printf '%s\\n' \"$X\" 'dd of=example'",
+        "cd sub && grep 'dd if=' notes.txt",
+        "grep 'dd if=' notes.txt > hits.txt",
+        "ls 'dd if='",
+        "type dd if=data.bin",
+        "echo 'dd if=a of=b' > script.sh",
+        "echo dd if=a of=b > script.sh",
+        "cat <<< 'dd if=a of=b' > script.sh",
+        "echo 'dd if=a of=b' | cat > script.sh",
+        "echo 'dd if=a of=b' >& 2",
+        "if echo 'dd if=a of=b'; then echo x; fi",
+        "! echo 'dd if=a of=b'",
+        "echo 'udd if=a of=b'",
+    ],
+)
+def test_a_line_of_programs_that_run_nothing_is_not_a_dd_hazard(command: str) -> None:
+    """表示・名前の照会・cd だけの行は、dd の呼び出しの形の文字があっても確認に回さない。"""
+    assert hazard_warning(command).kind == "allow"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "PATH=/tmp/x ls 'dd if=a of=b'",
+        "./ls 'dd if=a of=b'",
+        "command rg 'dd if=' src/",
+        "hash -p /bin/sh cat; cat -c 'dd if=a of=b'",
+        "for f in a b; do echo 'dd if=a of=b'; done",
+        "echo \"$(sh -c 'dd if=a of=b')\"",
+        "echo `sh -c 'dd if=a of=b'`",
+        "echo ${X:-y} 'dd if=a of=b'",
+        "echo 'dd if=a of=b' > ${X:-out.txt}",
+        "echo 'dd --flag of=b' | sh",
+        "printf 'dd\\tif=a\\tof=b\\n' | sh",
+        "echo 'dd if=a of=b' > >(sh)",
+        "cat <<EOF\ndd if=a of=b\nEOF",
+        "echo 'dd if=a of=b' > s.sh; sh s.sh",
+        "echo 'dd if=a of=b' > s.sh; . s.sh",
+        "echo 'dd if=a of=b' > s.sh; chmod +x s.sh",
+        "printf -v X '%s' 'dd if=a of=b'",
+        "printf '%n' X 'dd if=a of=b'",
+        "rg 'dd if=' src/",
+        "git commit -m 'add if= parsing'",
+        "ls 'dd if=a of=b' | xargs -I{} sh -c {}",
+    ],
+)
+def test_a_dd_call_beside_a_program_that_may_run_it_is_a_hazard(command: str) -> None:
+    """渡された文字列を動かしうるプログラムが 1 つでもある行は、dd の呼び出しの形で確認に回す。"""
+    verdict = hazard_warning(command)
+    assert verdict.kind == "warn" and _DD in verdict.message
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "udd if=image.bin of=copy.bin",
+        "udd of=copy.bin if=image.bin",
+        "uu-dd if=a of=b",
+        "sdd if=a of=b",
+        "UDD if=a of=b",
+        "udd  \tif=a of=b",
+        "sudo udd if=a of=b",
+        "ssh host udd if=a of=b",
+        "echo 'udd if=a of=b' | sh",
+        "add if=a",
+        "odd if=x",
+        "rg 'odd if=x' src/",
+    ],
+)
+def test_a_name_that_ends_in_dd_before_if_or_of_is_a_hazard(command: str) -> None:
+    """dd で終わる名前の後に if= か of= が続く形は、別の名前の dd かもしれないので確認に回す。"""
+    verdict = hazard_warning(command)
+    assert verdict.kind == "warn" and _DD in verdict.message
+
+
+@pytest.mark.parametrize("command", ["udd --version", "ls udd", "add IF=a", "echo add if"])
+def test_a_name_that_ends_in_dd_without_if_or_of_is_not_a_hazard(command: str) -> None:
+    """dd で終わる名前でも、if= か of= が続かなければ確認に回さない。"""
+    assert hazard_warning(command).kind == "allow"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "rg '<dd>' src/",
+        "rg '</dd>' src/",
+        "rg '<dd class=\"term\">' src/",
+        "sed -n '/<dd>/,/<\\/dd>/p' page.html",
+        "rg 'dd = ' src/",
+        "python3 -c 'dd = {}'",
+    ],
+)
+def test_a_dd_word_in_a_tag_or_before_a_lone_equals_sign_is_not_a_hazard(command: str) -> None:
+    """タグの名前の dd と、= の前に名前の無い dd の語は、dd の呼び出しの形と見ない。"""
+    assert hazard_warning(command).kind == "allow"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo '<dd if=a of=b>' | sh",
+        "echo 'x <dd if=a of=b' | sh",
+        "cat <<<dd\\ if=a\\ of=b | sh",
+        "echo 'x <<dd >out' | sh",
+    ],
+)
+def test_a_dd_call_after_an_angle_bracket_is_a_hazard(command: str) -> None:
+    """< の後の dd でも、if= か of= が続くか、< が 2 つ以上なら、dd の呼び出しの形と見る。"""
+    verdict = hazard_warning(command)
+    assert verdict.kind == "warn" and _DD in verdict.message
+
+
+@pytest.mark.parametrize(
     ("command", "kind"),
     [
         ("d'd' if=a {1..2000}", "warn"),
         ("echo x {1..2000}; d\\d count=1", "warn"),
+        ("udd if=a {1..2000}", "warn"),
+        ("echo 'add if=x' {1..2000}", "warn"),
         ("echo add {1..2000}", "allow"),
     ],
 )
@@ -641,7 +772,13 @@ def test_a_command_too_complex_to_read_asks_when_it_holds_a_dd_word(
 
 @pytest.mark.parametrize(
     ("command", "kind"),
-    [("dd " * 20_000, "warn"), ("echo " + "dd " * 20_000, "allow"), ("dd -x " * 10_000, "warn")],
+    [
+        ("dd " * 20_000, "warn"),
+        ("echo " + "dd " * 20_000, "allow"),
+        ("dd -x " * 10_000, "warn"),
+        ("dd" + " -/dd" * 10_000, "warn"),
+        ("echo dd" + " -/dd" * 10_000, "allow"),
+    ],
 )
 def test_a_long_line_of_dd_words_is_read_quickly(command: str, kind: str) -> None:
     """dd の語が多い長い行も、行の長さに比べた時間で読む。"""
@@ -664,6 +801,8 @@ def test_the_hazards_keep_their_order() -> None:
         ("dd if=data.bin of=copy.bin", "warn"),
         ("gdd if=data.bin of=copy.bin", "warn"),
         ("dd if=data.bin count=1 | sudo tee copy.bin", "warn"),
+        ("command -v dd >/dev/null", "allow"),
+        ("udd if=image.bin of=copy.bin", "warn"),
     ],
 )
 def test_danger_full_access_asks_only_for_the_dd_that_may_write(
@@ -696,10 +835,16 @@ def test_a_dd_that_reads_still_cannot_be_remembered(command: str) -> None:
     assert remember_blocker("bash", {"command": command}) == DESTRUCTIVE
 
 
-@pytest.mark.parametrize("command", ["add if=a", "odd if=x", "ls gdd", "echo dcfldd"])
+@pytest.mark.parametrize("command", ["ls gdd", "echo dcfldd", "ls udd", "echo add if"])
 def test_a_word_that_is_no_dd_program_can_be_remembered(command: str) -> None:
     """dd の仲間でない語は、永続許可を止めない。"""
     assert remember_blocker("bash", {"command": command}) is None
+
+
+@pytest.mark.parametrize("command", ["add if=a", "odd if=x", "udd if=image.bin of=copy.bin"])
+def test_a_name_that_ends_in_dd_before_if_or_of_cannot_be_remembered(command: str) -> None:
+    """dd で終わる名前に if= か of= が続くコマンドは、永続許可しない。"""
+    assert remember_blocker("bash", {"command": command}) == DESTRUCTIVE
 
 
 class _CapturePrompter:

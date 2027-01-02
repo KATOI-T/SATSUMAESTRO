@@ -177,12 +177,17 @@ class Hazard:
 DD_PROGRAMS = frozenset({"dd", "gdd", "dcfldd", "dc3dd"})
 _DD_WORD = re.compile(r"(?<![\w.-])(?:g?dd|dcfldd|dc3dd)(?![\w.-])", re.IGNORECASE)
 _XARGS_WORD = re.compile(r"(?<![\w.-])xargs(?![\w.-])", re.IGNORECASE)
-# A dd word, then options, then a word that may be an operand or a redirect, also in a string
-_DD_CALL = re.compile(
-    r"(?<![\w.-])(?:g?dd|dcfldd|dc3dd)(?:[ \t\\]+-[^\s\\]*)*"
-    r"(?:[ \t\\]+[^\s=$`<>\\*?\[]*[=$`<>*?\[]|[<>])",
+# A dd word that is no file or tag name after one "<", or the end of any word before if= or of=
+_DD_START = re.compile(
+    r"(?<![\w.-])(?<!(?<!<)<)(?<!(?<!<)</)(?<!(?<!<)<\\/)(?:g?dd|dcfldd|dc3dd)"
+    r"|dd(?=[ \t\\]+(?-i:if|of)=)",
     re.IGNORECASE,
 )
+# Whole option words with none of the characters below; nothing follows the loop, so a scan
+# from a later dd word inside these options would end at the same place
+_DD_OPTIONS = re.compile(r"(?:[ \t\\]+-[^\s\\=$`<>*?\[]*(?![^\s\\]))*")
+# A word that may be an operand (name=), an expansion, a glob or a redirect
+_DD_OPERAND = re.compile(r"[ \t\\]+(?:[^\s=$`<>\\*?\[]+=|[^\s=$`<>\\*?\[]*[$`<>*?\[])|[<>]")
 _QUOTING = re.compile(r"[\\'\"]")
 # A dd without of= and programs that only show what they read
 _PLAIN_PROGRAMS = frozenset(
@@ -193,6 +198,15 @@ _PLAIN_PROGRAMS = frozenset(
     }
 )
 _PLAIN_OPS = frozenset({"|", ";", "&&", "||", "\n"})
+# Programs that run nothing they are given: they show, look a name up or change directory
+_INERT_PROGRAMS = (_PLAIN_PROGRAMS - DD_PROGRAMS) | frozenset(
+    {"ls", "which", "type", "hash", "command", "egrep", "fgrep", "cd", "pwd"}
+)
+_INERT_KEYWORDS = frozenset({"if", "then", "elif", "else", "fi", "!"})
+# A parameter whose expansion runs nothing
+_PLAIN_PARAMETER = re.compile(r"\$(?:\w+|\{\w+\}|[?#$!@*-])", re.ASCII)
+_PLAIN_NAME = re.compile(r"[\w.+][\w.+-]*", re.ASCII)
+_Simple = tuple[list[str], list[tuple[str, str]]]
 # A printf directive that stores the count of bytes printed so far in a variable
 _PRINTF_SETS = re.compile(r"%[-+ #0'*\d.]*[hjlLtz]*n")
 # An escape that the printf of zsh may turn into a percent sign before it reads the format
@@ -208,65 +222,122 @@ def _dd_writes(command: str) -> bool:
         tokens = tokenize(command)
         names = [name for _, name, _, _, _ in _located_commands(command, Path("/"))]
     except CommandTooComplex:
-        return _DD_WORD.search(_QUOTING.sub("", text)) is not None
-    if not _looks_like_dd(text, tokens is None, names):
+        bare = _QUOTING.sub("", text)
+        return _DD_WORD.search(bare) is not None or _dd_call(text) or _dd_call(bare)
+    if not _looks_like_dd(text, tokens, names):
         return False
     return tokens is None or not _plainly_reads(tokens)
 
 
-def _looks_like_dd(text: str, unread: bool, names: list[str]) -> bool:
+def _looks_like_dd(text: str, tokens: list[Token] | None, names: list[str]) -> bool:
     """dd の仲間を動かしうるか（文字列の中も、引用を外した語も見る）。"""
-    bare = _QUOTING.sub("", text)
-    if any(_DD_CALL.search(form) for form in (text, bare)):
-        return True
     if any(_may_be(name, program) for name in names for program in DD_PROGRAMS):
+        return True
+    bare = _QUOTING.sub("", text)
+    # A call written in a string runs only if a program of the line may run what it is given
+    if (_dd_call(text) or _dd_call(bare)) and (tokens is None or not _runs_no_string(tokens)):
         return True
     if _DD_WORD.search(bare) is None:
         return False
     # A command the reader cannot read may run any dd; xargs may add operands it reads
     xargs = _XARGS_WORD.search(bare) or any(_may_be(name, "xargs") for name in names)
-    return unread or bool(xargs)
+    return tokens is None or bool(xargs)
+
+
+def _dd_call(text: str) -> bool:
+    """dd の語の後に、オプションを挟んで、引数かリダイレクトになりうる語が続く所があるか。"""
+    pos = 0
+    while (start := _DD_START.search(text, pos)) is not None:
+        options = _DD_OPTIONS.match(text, start.end())
+        pos = options.end() if options else start.end()
+        if _DD_OPERAND.match(text, pos):
+            return True
+    return False
+
+
+def _simple_commands(tokens: list[Token]) -> list[_Simple] | None:
+    """単純コマンドごとの語とリダイレクト（_PLAIN_OPS でつないだ物だけ。ほかの形は None）。"""
+    found: list[_Simple] = [([], [])]
+    i = 0
+    while i < len(tokens):
+        text, kind = tokens[i]
+        if kind == "op" and text in _PLAIN_OPS:
+            found.append(([], []))
+        elif kind == "redirect" and i + 1 < len(tokens) and tokens[i + 1].kind == "word":
+            i += 1
+            found[-1][1].append((text, tokens[i].text))
+        elif kind == "word":
+            found[-1][0].append(text)
+        else:
+            return None
+        i += 1
+    return found
 
 
 def _plainly_reads(tokens: list[Token]) -> bool:
     """dd（of= なし）と表示だけのコマンドを、展開もヒアドキュメントも書き込みも無くつないだ物か。"""
-    start, program, args, form, i = True, "", 0, 1, 0
-    while i < len(tokens):
-        text, kind = tokens[i]
-        if kind == "word" and ("$" in text or "`" in text):
+    simple = _simple_commands(tokens)
+    if simple is None:
+        return False
+    for words, redirects in simple:
+        if any("$" in word or "`" in word for word in words):
             return False
-        if kind == "op":
-            if text not in _PLAIN_OPS:
-                return False
-            start, program = True, ""
-        elif kind == "redirect":
-            i += 1
-            target = tokens[i] if i < len(tokens) else None
-            if target is None or target.kind != "word" or not _plain_redirect(text, target.text):
-                return False
-        elif kind == "word":
-            if start:
-                if text not in _PLAIN_PROGRAMS:
-                    return False
-                start, program, args, form = False, text, 0, 1
-            else:
-                args += 1
-                if program in ("dd", "gdd") and not _plain_operand(text):
-                    return False
-                # printf -v and a %n format may set BASH_CMDS or PATH, which pick the program
-                # that a later word runs; a glob there may expand to a file named -v or %n
-                if program == "printf" and args == 1 and text == "--":
-                    form = 2
-                elif program == "printf" and args == form and _GLOB_CHARS.search(text):
-                    return False
-                elif program == "printf" and args == 1 and text != "-" and text.startswith("-"):
-                    return False
-                elif program == "printf" and args == form and _printf_sets(text):
-                    return False
-        else:
+        if not all(_plain_redirect(op, target) for op, target in redirects):
             return False
-        i += 1
+        if not words:
+            continue
+        program, args = words[0], words[1:]
+        if program not in _PLAIN_PROGRAMS:
+            return False
+        if program in ("dd", "gdd") and not all(_plain_operand(arg) for arg in args):
+            return False
+        if program == "printf" and not _plain_printf(args):
+            return False
     return True
+
+
+def _runs_no_string(tokens: list[Token]) -> bool:
+    """どのコマンドも、渡された文字列を動かさないプログラム（表示・名前の照会・cd）か。"""
+    simple = _simple_commands(tokens)
+    if simple is None:
+        return False
+    for words, redirects in simple:
+        if any(op in ("<<", "<<-") for op, _ in redirects):
+            return False
+        if not all(_plain_parameters(word) for word in (*words, *(t for _, t in redirects))):
+            return False
+        skip = next((k for k, word in enumerate(words) if word not in _INERT_KEYWORDS), len(words))
+        if skip == len(words):
+            continue
+        program, args = words[skip], words[skip + 1 :]
+        if program not in _INERT_PROGRAMS:
+            return False
+        if program == "printf" and not _plain_printf(args):
+            return False
+        if program == "command" and args[:1] not in (["-v"], ["-V"]):
+            return False
+        if program == "hash" and not all(_PLAIN_NAME.fullmatch(arg) for arg in args):
+            return False
+    return True
+
+
+def _plain_parameters(word: str) -> bool:
+    """語の展開が、何も動かさない変数の参照だけか。"""
+    if "`" in word or "$(" in word:
+        return False
+    return "$" not in _PLAIN_PARAMETER.sub("", word)
+
+
+def _plain_printf(args: list[str]) -> bool:
+    """printf が変数に入れず、書式に展開もグロブも %n も無いか。"""
+    # printf -v and a %n format may set BASH_CMDS or PATH, which pick the program that a
+    # later word runs; a glob there may expand to a file named -v or %n
+    if args[:1] == ["--"]:
+        args = args[1:]
+    elif args and args[0] != "-" and args[0].startswith("-"):
+        return False
+    form = args[0] if args else ""
+    return not ("$" in form or _GLOB_CHARS.search(form) or _printf_sets(form))
 
 
 def _printf_sets(form: str) -> bool:
