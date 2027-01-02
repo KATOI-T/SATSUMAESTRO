@@ -75,10 +75,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `sh -c 'dd count=1 < data.bin | wc -c > out.txt'`, which only read but may run a `dd`, now ask in
   `danger-full-access` as well. So do some commands that run no `dd` but write such a call beside a
   program that is not among those that run nothing they are given, such as `rg dd *.md`,
-  `git commit -m 'dd of= now asks'` and `add of=copy.bin`. In `read-only` every `dd` is still
-  blocked, and so now is every `gdd`, `dcfldd` and `dc3dd`, which asked there; in `workspace-write`
-  a `dd` that reads still asks, without that message; and a `dd`, `gdd`, `dcfldd` or `dc3dd` is
-  never kept as a remembered approval.
+  `git commit -m 'dd of= now asks'` and `add of=copy.bin`. A few of these ran without a question
+  in every mode and now ask in every mode: a `dd` word before a glob or a redirect in a command
+  that was auto-allowed, such as `find . -name dd 2>/dev/null` or `sort dd *.txt`. In `read-only`
+  every `dd` is still blocked, and so now is every `gdd`, `dcfldd` and `dc3dd`, which asked there;
+  in `workspace-write` a `dd` that reads still asks, without that message; and a `dd`, `gdd`,
+  `dcfldd` or `dc3dd` is never kept as a remembered approval.
   ([#160](https://github.com/KATOI-T/SATSUMAESTRO/issues/160))
 
 ## [0.5.8] - 2026-12-29
