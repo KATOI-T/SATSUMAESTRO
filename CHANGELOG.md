@@ -42,30 +42,43 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `dd if=data.bin bs=1 skip=4 count=8 2>/dev/null | od -c`, asked for approval in
   `danger-full-access` with the message that it copies raw bytes to its target, and
   `satsumaestro prompt` refused it. So did any command with the text `dd if=` in it, such as
-  `grep -c 'add if=' notes.txt` or `grep 'dd if=' notes.txt`, in `workspace-write` and
-  `read-only` as well. The check now asks for any command that may run `dd`, `gdd`, `dcfldd` or
-  `dc3dd`, also by a glob, behind `xargs` or in a string that a shell runs, unless the command
-  plainly only reads to a stream: each of its commands is a `dd` or `gdd` without `of=`, or a
-  program that only shows what it reads, such as `od`, `hexdump`, `head`, `cat`, `wc` or `grep`,
-  or `printf` when its first argument is not an option and its format has no `%n` and no `*`,
-  `?` or `[`, as `printf -v` and `%n` in bash can set a variable, such as `PATH`, that changes
-  what a later word runs, and a glob there may name a file called `-v` or `%n`; they are
-  joined only by `|`, `;`, `&&`, `||` or a newline; no word holds a
-  `$`, a backquote or a substitution; and no redirect goes anywhere but an input, a copy of a
-  descriptor, `/dev/null`, `/dev/stdout` or `/dev/stderr`. The two commands above now run, and so do
-  `gdd if=data.bin count=1 | od -c` and the two `grep` commands. `dd if=data.bin of=copy.bin`
-  still asks, and so now do `dd of=copy.bin`, `DD if=data.bin of=copy.bin`,
-  `dcfldd of=copy.bin`, `sh -c 'dd count=1 status=none < data.bin > copy.bin'` and
-  `cat ops.txt | xargs dd`, which ran without a question in `danger-full-access`. A `dd` beside
-  another program, a file or an expansion still asks, as before, such as
-  `dd if=data.bin count=1 > copy.bin`, `dd if=data.bin count=1 | tee copy.bin`,
-  `dd if="$IN" count=1`, `printf -v X y; dd if=data.bin count=1`,
-  `printf '%n' PATH; dd if=data.bin count=1`, `printf [%]n PATH; dd if=data.bin count=1` and
-  `cd sub && dd count=1 < ../data.bin | od -c`,
-  and `ls | xargs grep dd` and `sh -c 'dd count=1 < data.bin | wc -c > out.txt'`, which only
-  read but may run a `dd`, now ask in `danger-full-access` as well. In `read-only` every `dd` is
-  still blocked, in `workspace-write` a `dd` that reads still asks, without that message, and a
-  `dd`, `gdd`, `dcfldd` or `dc3dd` is never kept as a remembered approval.
+  `grep -c 'add if=' notes.txt` or `grep 'dd if=' notes.txt`, in `workspace-write` and `read-only`
+  as well. The check now asks for a command that may run `dd`, `gdd`, `dcfldd` or `dc3dd`: by that
+  name, also by a glob, behind `xargs`, or as a call written in a string or elsewhere in the text,
+  which is a `dd` word before an operand, an expansion, a glob or a redirect, also under a name
+  that ends in `dd` before `if=` or `of=`, such as `udd`. Two kinds of command are not asked. One
+  holds such a call only in its text, and its programs run nothing they are given: each only shows
+  it, looks a name up or changes directory, such as `echo`, `grep`, `cat`, `ls`, `command -v` or
+  `cd`; they are joined only by `|`, `;`, `&&`, `||` or a newline; and there is no heredoc and no
+  expansion but a plain variable. It may write the text to a file. The other plainly only reads to
+  a stream: each of its commands is a `dd` or `gdd` without `of=`, or a program that only shows
+  what it reads, such as `od`, `hexdump`, `head`, `cat`, `wc` or `grep`, or `printf` when its first
+  argument is not an option and its format has no `%n`, no `\u` or `\U`, and no `*`, `?` or `[`, as
+  `printf -v` and `%n` in bash can set a variable, such as `PATH`, that changes what a later word
+  runs, the `printf` of zsh reads `\u0025` as a `%`, and a glob there may name a file called `-v`
+  or `%n`; they are joined only by `|`, `;`, `&&`, `||` or a newline; no word holds a `$`, a
+  backquote or a substitution; and no redirect is a heredoc or goes anywhere but an input, a copy
+  of a descriptor, `/dev/null`, `/dev/stdout` or `/dev/stderr`. The two commands above now run, and
+  so do `gdd if=data.bin count=1 | od -c`, the two `grep` commands and, in `danger-full-access`,
+  where they asked, `grep 'dd if=' notes.txt > hits.txt` and
+  `echo 'dd if=data.bin of=copy.bin count=1' > script.sh`. `dd if=data.bin of=copy.bin` still asks,
+  and so does `echo 'dd if=data.bin of=copy.bin count=1' > script.sh; sh script.sh`. So now do
+  `dd of=copy.bin`, `DD if=data.bin of=copy.bin`, `dcfldd of=copy.bin`,
+  `udd of=copy.bin if=image.bin`, `sh -c 'dd count=1 status=none < data.bin > copy.bin'`,
+  `cat ops.txt | xargs dd` and a `dd` that reads a heredoc, `dd count=1 status=none <<EOF`, which
+  ran without a question in `danger-full-access`. A `dd` beside another program, a file or an
+  expansion still asks, as before, such as `dd if=data.bin count=1 > copy.bin`,
+  `dd if=data.bin count=1 | tee copy.bin`, `dd if="$IN" count=1`,
+  `printf -v X y; dd if=data.bin count=1`, `printf '%n' PATH; dd if=data.bin count=1`,
+  `printf [%]n PATH; dd if=data.bin count=1`, `printf '\u0025n' PATH; dd if=data.bin count=1` and
+  `cd sub && dd count=1 < ../data.bin | od -c`, and `ls | xargs grep dd` and
+  `sh -c 'dd count=1 < data.bin | wc -c > out.txt'`, which only read but may run a `dd`, now ask in
+  `danger-full-access` as well. So do some commands that run no `dd` but write such a call beside a
+  program that is not among those that run nothing they are given, such as `rg dd *.md`,
+  `git commit -m 'dd of= now asks'` and `add of=copy.bin`. In `read-only` every `dd` is still
+  blocked, and so now is every `gdd`, `dcfldd` and `dc3dd`, which asked there; in `workspace-write`
+  a `dd` that reads still asks, without that message; and a `dd`, `gdd`, `dcfldd` or `dc3dd` is
+  never kept as a remembered approval.
   ([#160](https://github.com/KATOI-T/SATSUMAESTRO/issues/160))
 
 ## [0.5.8] - 2026-12-29
