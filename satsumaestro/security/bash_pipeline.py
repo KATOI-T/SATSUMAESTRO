@@ -5,6 +5,7 @@ from __future__ import annotations
 import ntpath
 import re
 import shlex
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -15,8 +16,9 @@ from pydantic import BaseModel, ConfigDict
 from satsumaestro.osdep.host import current_host
 from satsumaestro.osdep.paths import windows_system_dirs
 from satsumaestro.osdep.shell import command_name, extra_wrappers
+from satsumaestro.osdep.shell_glob import may_match
 from satsumaestro.security.bash_lex import DEVICE_TARGETS, iter_redirects
-from satsumaestro.security.command_words import CommandTooComplex
+from satsumaestro.security.command_words import CommandTooComplex, Token, tokenize
 from satsumaestro.security.deletion_guard import (
     ARCH_PICKS_PROGRAM,
     _located_commands,
@@ -75,7 +77,7 @@ _PROFILES: dict[str, CommandProfile] = {
     ),
     **_group(
         "cp mv mkdir rmdir touch chmod chown chgrp ln install tee truncate mkfifo mknod dd "
-        "sudoedit",
+        "gdd dcfldd dc3dd sudoedit",
         CommandKind.MODIFY,
         mutates=True,
     ),
@@ -161,8 +163,215 @@ _SYSTEM_PREFIXES = (
 class Hazard:
     """誰が見ても危ない形。"""
 
-    trigger: str
+    # A string is looked for in the text; a function reads the command
+    trigger: str | Callable[[str], bool]
     effect: str
+
+    def found_in(self, command: str) -> bool:
+        """``command`` にこの形があるか。"""
+        if isinstance(self.trigger, str):
+            return self.trigger in command
+        return self.trigger(command)
+
+
+DD_PROGRAMS = frozenset({"dd", "gdd", "dcfldd", "dc3dd"})
+_DD_WORD = re.compile(r"(?<![\w.-])(?:g?dd|dcfldd|dc3dd)(?![\w.-])", re.IGNORECASE)
+_XARGS_WORD = re.compile(r"(?<![\w.-])xargs(?![\w.-])", re.IGNORECASE)
+# A dd word that is no file or tag name after one "<", or the end of any word before if= or of=
+_DD_START = re.compile(
+    r"(?<![\w.-])(?<!(?<!<)<)(?<!(?<!<)</)(?<!(?<!<)<\\/)(?:g?dd|dcfldd|dc3dd)"
+    r"|dd(?=[ \t\\]+(?-i:if|of)=)",
+    re.IGNORECASE,
+)
+# Whole option words with none of the characters below; nothing follows the loop, so a scan
+# from a later dd word inside these options would end at the same place
+_DD_OPTIONS = re.compile(r"(?:[ \t\\]+-[^\s\\=$`<>*?\[]*(?![^\s\\]))*")
+# A word that may be an operand (name=), an expansion, a glob or a redirect
+_DD_OPERAND = re.compile(r"[ \t\\]+(?:[^\s=$`<>\\*?\[]+=|[^\s=$`<>\\*?\[]*[$`<>*?\[])|[<>]")
+_QUOTING = re.compile(r"[\\'\"]")
+# A dd without of= and programs that only show what they read
+_PLAIN_PROGRAMS = frozenset(
+    {
+        *("dd", "gdd", "od", "hexdump", "wc", "head", "tail", "cat", "strings", "cmp"),
+        *("grep", "echo", "printf", "true", ":", "md5", "md5sum", "shasum"),
+        *("sha1sum", "sha256sum", "sha512sum"),
+    }
+)
+_PLAIN_OPS = frozenset({"|", ";", "&&", "||", "\n"})
+# Programs that run nothing they are given: they show, look a name up or change directory
+_INERT_PROGRAMS = (_PLAIN_PROGRAMS - DD_PROGRAMS) | frozenset(
+    {"ls", "which", "type", "hash", "command", "egrep", "fgrep", "cd", "pwd"}
+)
+_INERT_KEYWORDS = frozenset({"if", "then", "elif", "else", "fi", "!"})
+# A parameter whose expansion runs nothing
+_PLAIN_PARAMETER = re.compile(r"\$(?:\w+|\{\w+\}|[?#$!@*-])", re.ASCII)
+_PLAIN_NAME = re.compile(r"[\w.+][\w.+-]*", re.ASCII)
+_Simple = tuple[list[str], list[tuple[str, str]]]
+# A printf directive that stores the count of bytes printed so far in a variable
+_PRINTF_SETS = re.compile(r"%[-+ #0'*\d.]*[hjlLtz]*n")
+# An escape that the printf of zsh may turn into a percent sign before it reads the format
+_PRINTF_CODE_POINT = re.compile(r"\\[uU]")
+_GLOB_CHARS = re.compile(r"[*?[]")
+_PLAIN_OPERAND = re.compile(r"([a-z]+)=.*", re.DOTALL)
+
+
+def _dd_writes(command: str) -> bool:
+    """dd の仲間を動かしうるコマンドのうち、標準の流れへ読むだけと分かる形のほかか。"""
+    text = command.replace("\\\n", "")
+    try:
+        tokens = tokenize(command)
+        names = [name for _, name, _, _, _ in _located_commands(command, Path("/"))]
+    except (CommandTooComplex, OSError):
+        # OSError: the reader may not look into the directory that a cd names
+        bare = _QUOTING.sub("", text)
+        return _DD_WORD.search(bare) is not None or _dd_call(text) or _dd_call(bare)
+    if not _looks_like_dd(text, tokens, names):
+        return False
+    return tokens is None or not _plainly_reads(tokens)
+
+
+def _looks_like_dd(text: str, tokens: list[Token] | None, names: list[str]) -> bool:
+    """dd の仲間を動かしうるか（文字列の中も、引用を外した語も見る）。"""
+    if any(_may_be(name, program) for name in names for program in DD_PROGRAMS):
+        return True
+    bare = _QUOTING.sub("", text)
+    # A call written in a string runs only if a program of the line may run what it is given
+    if (_dd_call(text) or _dd_call(bare)) and (tokens is None or not _runs_no_string(tokens)):
+        return True
+    if _DD_WORD.search(bare) is None:
+        return False
+    # A command the reader cannot read may run any dd; xargs may add operands it reads
+    xargs = _XARGS_WORD.search(bare) or any(_may_be(name, "xargs") for name in names)
+    return tokens is None or bool(xargs)
+
+
+def _dd_call(text: str) -> bool:
+    """dd の語の後に、オプションを挟んで、引数かリダイレクトになりうる語が続く所があるか。"""
+    pos = 0
+    while (start := _DD_START.search(text, pos)) is not None:
+        options = _DD_OPTIONS.match(text, start.end())
+        pos = options.end() if options else start.end()
+        if _DD_OPERAND.match(text, pos):
+            return True
+    return False
+
+
+def _simple_commands(tokens: list[Token]) -> list[_Simple] | None:
+    """単純コマンドごとの語とリダイレクト（_PLAIN_OPS でつないだ物だけ。ほかの形は None）。"""
+    found: list[_Simple] = [([], [])]
+    i = 0
+    while i < len(tokens):
+        text, kind = tokens[i]
+        if kind == "op" and text in _PLAIN_OPS:
+            found.append(([], []))
+        elif kind == "redirect" and i + 1 < len(tokens) and tokens[i + 1].kind == "word":
+            i += 1
+            found[-1][1].append((text, tokens[i].text))
+        elif kind == "word":
+            found[-1][0].append(text)
+        else:
+            return None
+        i += 1
+    return found
+
+
+def _plainly_reads(tokens: list[Token]) -> bool:
+    """dd（of= なし）と表示だけのコマンドを、展開もヒアドキュメントも書き込みも無くつないだ物か。"""
+    simple = _simple_commands(tokens)
+    if simple is None:
+        return False
+    for words, redirects in simple:
+        if any("$" in word or "`" in word for word in words):
+            return False
+        if not all(_plain_redirect(op, target) for op, target in redirects):
+            return False
+        if not words:
+            continue
+        program, args = words[0], words[1:]
+        if program not in _PLAIN_PROGRAMS:
+            return False
+        if program in ("dd", "gdd") and not all(_plain_operand(arg) for arg in args):
+            return False
+        if program == "printf" and not _plain_printf(args):
+            return False
+    return True
+
+
+def _runs_no_string(tokens: list[Token]) -> bool:
+    """どのコマンドも、渡された文字列を動かさないプログラム（表示・名前の照会・cd）か。"""
+    simple = _simple_commands(tokens)
+    if simple is None:
+        return False
+    for words, redirects in simple:
+        if any(op in ("<<", "<<-") for op, _ in redirects):
+            return False
+        if not all(_plain_parameters(word) for word in (*words, *(t for _, t in redirects))):
+            return False
+        skip = next((k for k, word in enumerate(words) if word not in _INERT_KEYWORDS), len(words))
+        if skip == len(words):
+            continue
+        program, args = words[skip], words[skip + 1 :]
+        if program not in _INERT_PROGRAMS:
+            return False
+        if program == "printf" and not _plain_printf(args):
+            return False
+        if program == "command" and args[:1] not in (["-v"], ["-V"]):
+            return False
+        if program == "hash" and not all(_PLAIN_NAME.fullmatch(arg) for arg in args):
+            return False
+    return True
+
+
+def _plain_parameters(word: str) -> bool:
+    """語の展開が、何も動かさない変数の参照だけか。"""
+    if "`" in word or "$(" in word:
+        return False
+    return "$" not in _PLAIN_PARAMETER.sub("", word)
+
+
+def _plain_printf(args: list[str]) -> bool:
+    """printf が変数に入れず、書式に展開もグロブも %n も無いか。"""
+    # printf -v and a %n format may set BASH_CMDS or PATH, which pick the program that a
+    # later word runs; a glob there may expand to a file named -v or %n
+    if args[:1] == ["--"]:
+        args = args[1:]
+    elif args and args[0] != "-" and args[0].startswith("-"):
+        return False
+    form = args[0] if args else ""
+    return not ("$" in form or _GLOB_CHARS.search(form) or _printf_sets(form))
+
+
+def _printf_sets(form: str) -> bool:
+    """printf の書式に、変数へ数を入れる %n か、% になりうる符号位置のエスケープがあるか。"""
+    if _PRINTF_CODE_POINT.search(form):
+        return True
+    return _PRINTF_SETS.search(form.replace("%%", "")) is not None
+
+
+def _plain_redirect(op: str, target: str) -> bool:
+    """リダイレクトが入力（ヒアドキュメントを除く）か、標準の流れか、番号の写しか。"""
+    if "$" in target or "`" in target:
+        return False
+    if op in ("<", "<<<"):
+        return True
+    if op in (">&", "<&"):
+        return (target.isascii() and target.isdigit()) or target == "-"
+    return op in (">", ">>", ">|", "&>", "&>>") and target in DEVICE_TARGETS
+
+
+def _plain_operand(word: str) -> bool:
+    """dd の引数が of= でない名前=値か、--help・--version か。"""
+    if word in ("--help", "--version"):
+        return True
+    operand = _PLAIN_OPERAND.fullmatch(word)
+    return operand is not None and operand.group(1) != "of"
+
+
+def _may_be(name: str, program: str) -> bool:
+    """コマンドの名前（グロブの名前も）が ``program`` になりうるか。"""
+    if name == program:
+        return True
+    return any(c in name for c in "*?[") and may_match(program, name)
 
 
 _HAZARDS: tuple[Hazard, ...] = (
@@ -173,7 +382,7 @@ _HAZARDS: tuple[Hazard, ...] = (
     Hazard("rm -rf *", "removes every file and folder in the current directory"),
     Hazard("rm -rf .", "removes the current directory and everything below it"),
     Hazard("mkfs", "formats a device, erasing all data stored on it"),
-    Hazard("dd if=", "copies raw bytes to its target and can overwrite a disk or partition"),
+    Hazard(_dd_writes, "copies raw bytes to its target and can overwrite a disk or partition"),
     Hazard("> /dev/sd", "writes directly to a disk device"),
     Hazard("chmod -R 777", "makes an entire tree readable and writable by every user"),
     Hazard("chmod -R 000", "strips all permissions from an entire tree"),
@@ -399,7 +608,7 @@ def _review_simple(name: str, args: list[str], depth: int) -> Verdict:
 def hazard_warning(command: str) -> Verdict:
     """誰が見ても危ない形（root の削除・ディスクへの直書き・fork bomb …）を確認に回す。"""
     for hazard in _HAZARDS:
-        if hazard.trigger in command:
+        if hazard.found_in(command):
             return _flag(f"This command {hazard.effect}. Check the target before allowing it.")
     first = _name(leading_command(command))
     profile = _profile_of(first)
