@@ -16,7 +16,7 @@ from satsumaestro.engine.runtime import ConversationRuntime
 from satsumaestro.engine.turn import NONINTERACTIVE_DENY_REASON
 from satsumaestro.hooks.runner import HookRunner
 from satsumaestro.prompt.builder import SystemPromptBuilder
-from satsumaestro.security.bash_pipeline import hazard_warning, review_command
+from satsumaestro.security.bash_pipeline import DD_PROGRAMS, hazard_warning, review_command
 from satsumaestro.security.command_words import CommandTooComplex, tokenize
 from satsumaestro.security.deletion_guard import _located_commands
 from satsumaestro.security.enforcer import PermissionMode
@@ -74,8 +74,8 @@ _DD = "copies raw bytes to its target"
         "head -c 12 data.bin | od -c",
         "ls {1..2000}",
         "dd --version",
-        "dd count=1 <<'EOF'\nabc\nEOF",
-        "dd count=1 <<EOF\nabc\nEOF",
+        "dd if=data.bin count=1 2>&-",
+        "dd if=data.bin count=1 3<&0 | od -c",
         "dd if=a count={1,2}",
         "dd if='a{b}.bin' count=1",
         "dd if=data.bin count=1 | od -c > /dev/null",
@@ -88,6 +88,7 @@ _DD = "copies raw bytes to its target"
         "printf '\\045n\\n'; dd if=data.bin count=1",
         "printf '%5.2fn\\n' 1; dd if=data.bin count=1",
         "printf '%s\\n' '%n'; dd if=data.bin count=1",
+        "printf '%s\\n' '\\u0025n'; dd if=data.bin count=1",
         "printf -- '%s\\n' n; dd if=data.bin count=1",
         "printf '%s\\n' *; dd if=data.bin count=1 | od -c",
         "printf '%s\\n' [ab]; dd if=data.bin count=1 | od -c",
@@ -97,6 +98,52 @@ _DD = "copies raw bytes to its target"
 def test_a_dd_that_only_reads_to_a_stream_is_not_a_hazard(command: str) -> None:
     """of= の無い dd と表示だけのコマンドを、ファイルへ書かずにつないだ物は確認に回さない。"""
     assert hazard_warning(command).kind == "allow"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "dd count=1 <<'EOF'\nabc\nEOF",
+        "dd count=1 <<EOF\nabc\nEOF",
+        "dd count=1 <<-EOF\n\tabc\n\tEOF",
+        "dd count=1 <<EOF",
+        "dd bs=1 count=3 <<EOF | od -c\nabc\nEOF",
+        "cat <<EOF | dd bs=1 count=3 | od -c\nabc\nEOF",
+        "cat <<'EOF'\nabc\nEOF\ndd if=data.bin count=1 | od -c",
+        "dd if=data.bin count=1 | od -c; cat <<EOF\nabc\nEOF",
+    ],
+)
+def test_a_dd_beside_a_heredoc_is_a_hazard(command: str) -> None:
+    """ヒアドキュメントのあるコマンドは、dd を読むだけと決めずに確認に回す。"""
+    verdict = hazard_warning(command)
+    assert verdict.kind == "warn" and _DD in verdict.message
+
+
+_NOT_ASCII_DIGITS = ["\uff13", "\u00b2", "\u0661"]
+
+
+@pytest.mark.parametrize("digit", _NOT_ASCII_DIGITS)
+@pytest.mark.parametrize("form", ["dd if=data.bin count=1 >&{}", "dd if=data.bin count=1 2>&{}"])
+def test_a_dd_sent_to_a_name_of_a_digit_outside_ascii_is_a_hazard(form: str, digit: str) -> None:
+    """ASCII でない数字は番号でなくファイルの名前なので、番号の写しと読まずに確認に回す。"""
+    assert digit.isdigit()
+    verdict = hazard_warning(form.format(digit))
+    assert verdict.kind == "warn" and _DD in verdict.message
+
+
+@pytest.mark.posix_only
+@pytest.mark.parametrize("digit", _NOT_ASCII_DIGITS)
+def test_a_digit_outside_ascii_after_a_redirect_names_a_file_in_a_real_shell(
+    digit: str, tmp_path: Path
+) -> None:
+    """実物のシェルでも、>& の後ろの ASCII でない数字はファイルの名前で、dd はそこへ書く。"""
+    if shutil.which("dd") is None:
+        pytest.skip("dd is not installed")
+    (tmp_path / "data.bin").write_bytes(b"abcd")
+    command = f"dd if=data.bin count=1 status=none >&{digit}"
+    subprocess.run(["sh", "-c", command], cwd=tmp_path, capture_output=True, timeout=30)
+    assert (tmp_path / digit).read_bytes() == b"abcd"
+    assert hazard_warning(command).kind == "warn"
 
 
 @pytest.mark.parametrize(
@@ -340,6 +387,22 @@ def test_a_printf_format_with_n_beside_a_dd_is_a_hazard(command: str) -> None:
 @pytest.mark.parametrize(
     "command",
     [
+        "printf '\\u0025n' PATH; dd if=data.bin count=1 status=none | head of=copy.bin status=none",
+        "printf '\\U00000025n' PATH; dd if=data.bin count=1",
+        "printf -- '\\u0025n' PATH; dd if=data.bin count=1",
+        'printf "x\\u0025n" PATH; dd if=data.bin count=1 | od -c',
+        "dd if=data.bin count=1 | od -c; printf '\\u0025n' PATH",
+    ],
+)
+def test_a_printf_format_with_a_code_point_escape_beside_a_dd_is_a_hazard(command: str) -> None:
+    """printf の書式の符号位置のエスケープは、zsh では % になり %n を作れるので確認に回す。"""
+    verdict = hazard_warning(command)
+    assert verdict.kind == "warn" and _DD in verdict.message
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
         "printf [%]n PATH; dd if=data.bin count=1 status=none | head of=copy.bin status=none",
         "printf [%]n PATH; dd if=data.bin count=1",
         "printf ?n PATH; dd if=data.bin count=1",
@@ -418,6 +481,32 @@ def test_a_printf_n_makes_a_later_head_run_dd_in_a_real_shell(shell: str, tmp_pa
     (tmp_path / "data.bin").write_bytes(b"abcd")
     rest = "printf '%n' PATH; dd if=data.bin count=1 status=none | head of=copy.bin status=none"
     argv = [*head, template.format(rest=rest)]
+    subprocess.run(argv, cwd=tmp_path, capture_output=True, timeout=30)
+    assert (tmp_path / "copy.bin").read_bytes() == b"abcd"
+    verdict = hazard_warning(rest)
+    assert verdict.kind == "warn" and _DD in verdict.message
+
+
+@pytest.mark.posix_only
+@pytest.mark.parametrize("escape", ["\\u0025n", "\\U00000025n"])
+def test_a_printf_code_point_escape_makes_a_later_head_run_dd_in_zsh(
+    escape: str, tmp_path: Path
+) -> None:
+    """実物の zsh は書式の符号位置のエスケープを % と読み、%n と同じに PATH を替えて書く。"""
+    dd = shutil.which("dd")
+    if shutil.which("zsh") is None or dd is None:
+        pytest.skip("zsh or dd is not installed")
+    probe = ["zsh", "-c", f"emulate sh; printf '{escape}' X; echo \"$X\""]
+    if subprocess.run(probe, capture_output=True, text=True, timeout=30).stdout.strip() != "0":
+        pytest.skip("printf of zsh does not read the escape as a percent sign")
+    (tmp_path / "0").mkdir()
+    for name in ("dd", "head"):
+        (tmp_path / "0" / name).symlink_to(dd)
+    (tmp_path / "data.bin").write_bytes(b"abcd")
+    rest = (
+        f"printf '{escape}' PATH; dd if=data.bin count=1 status=none | head of=copy.bin status=none"
+    )
+    argv = ["zsh", "-c", f"emulate sh; {rest}"]
     subprocess.run(argv, cwd=tmp_path, capture_output=True, timeout=30)
     assert (tmp_path / "copy.bin").read_bytes() == b"abcd"
     verdict = hazard_warning(rest)
@@ -522,6 +611,9 @@ def test_a_dd_whose_output_goes_to_a_relative_path_after_a_cd_is_a_hazard(
         "sh -c 'echo hi > out.txt'",
         "cd sub && echo hi > out.txt",
         "ls dd/ > list.txt",
+        "cat <<EOF\nabc\nEOF",
+        "cat <<'EOF' > notes.md\nadd the odd rows\nEOF",
+        "cat <<'EOF'\nuse dd to copy\nEOF",
     ],
 )
 def test_a_redirect_beside_no_dd_is_not_a_dd_hazard(command: str) -> None:
@@ -579,6 +671,13 @@ def test_danger_full_access_asks_only_for_the_dd_that_may_write(
 ) -> None:
     """danger-full-access で確認に回すのは、読むだけと分からない dd だけ。"""
     assert review_command(command, PermissionMode.DANGER_FULL_ACCESS, tmp_path).kind == kind
+
+
+@pytest.mark.parametrize("program", sorted(DD_PROGRAMS))
+def test_read_only_stops_every_dd_program(program: str, tmp_path: Path) -> None:
+    """read-only は、dd の仲間（gdd・dcfldd・dc3dd）も dd と同じに止める。"""
+    command = f"{program} if=data.bin count=1"
+    assert review_command(command, PermissionMode.READ_ONLY, tmp_path).kind == "block"
 
 
 @pytest.mark.parametrize(

@@ -77,7 +77,7 @@ _PROFILES: dict[str, CommandProfile] = {
     ),
     **_group(
         "cp mv mkdir rmdir touch chmod chown chgrp ln install tee truncate mkfifo mknod dd "
-        "sudoedit",
+        "gdd dcfldd dc3dd sudoedit",
         CommandKind.MODIFY,
         mutates=True,
     ),
@@ -195,6 +195,8 @@ _PLAIN_PROGRAMS = frozenset(
 _PLAIN_OPS = frozenset({"|", ";", "&&", "||", "\n"})
 # A printf directive that stores the count of bytes printed so far in a variable
 _PRINTF_SETS = re.compile(r"%[-+ #0'*\d.]*[hjlLtz]*n")
+# An escape that the printf of zsh may turn into a percent sign before it reads the format
+_PRINTF_CODE_POINT = re.compile(r"\\[uU]")
 _GLOB_CHARS = re.compile(r"[*?[]")
 _PLAIN_OPERAND = re.compile(r"([a-z]+)=.*", re.DOTALL)
 
@@ -227,11 +229,11 @@ def _looks_like_dd(text: str, unread: bool, names: list[str]) -> bool:
 
 
 def _plainly_reads(tokens: list[Token]) -> bool:
-    """dd（of= なし）と表示だけのコマンドを、展開も書き込みのリダイレクトも無くつないだ物か。"""
+    """dd（of= なし）と表示だけのコマンドを、展開もヒアドキュメントも書き込みも無くつないだ物か。"""
     start, program, args, form, i = True, "", 0, 1, 0
     while i < len(tokens):
         text, kind = tokens[i]
-        if kind in ("word", "heredoc") and ("$" in text or "`" in text):
+        if kind == "word" and ("$" in text or "`" in text):
             return False
         if kind == "op":
             if text not in _PLAIN_OPS:
@@ -261,25 +263,27 @@ def _plainly_reads(tokens: list[Token]) -> bool:
                     return False
                 elif program == "printf" and args == form and _printf_sets(text):
                     return False
-        elif kind != "heredoc-literal" and kind != "heredoc":
+        else:
             return False
         i += 1
     return True
 
 
 def _printf_sets(form: str) -> bool:
-    """printf の書式に、書いたバイトの数を変数へ入れる %n の指示があるか。"""
+    """printf の書式に、変数へ数を入れる %n か、% になりうる符号位置のエスケープがあるか。"""
+    if _PRINTF_CODE_POINT.search(form):
+        return True
     return _PRINTF_SETS.search(form.replace("%%", "")) is not None
 
 
 def _plain_redirect(op: str, target: str) -> bool:
-    """リダイレクトが入力か、標準の流れ（/dev/null など）か、番号の写しか。"""
+    """リダイレクトが入力（ヒアドキュメントを除く）か、標準の流れか、番号の写しか。"""
     if "$" in target or "`" in target:
         return False
-    if op in ("<", "<<", "<<-", "<<<"):
+    if op in ("<", "<<<"):
         return True
     if op in (">&", "<&"):
-        return target.isdigit() or target == "-"
+        return (target.isascii() and target.isdigit()) or target == "-"
     return op in (">", ">>", ">|", "&>", "&>>") and target in DEVICE_TARGETS
 
 
