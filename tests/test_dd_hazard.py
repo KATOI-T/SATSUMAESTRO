@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import os
 import shlex
 import shutil
 import subprocess
 import time
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -16,6 +18,7 @@ from satsumaestro.engine.runtime import ConversationRuntime
 from satsumaestro.engine.turn import NONINTERACTIVE_DENY_REASON
 from satsumaestro.hooks.runner import HookRunner
 from satsumaestro.prompt.builder import SystemPromptBuilder
+from satsumaestro.security import bash_pipeline
 from satsumaestro.security.bash_pipeline import DD_PROGRAMS, hazard_warning, review_command
 from satsumaestro.security.command_words import CommandTooComplex, tokenize
 from satsumaestro.security.deletion_guard import _located_commands
@@ -28,6 +31,7 @@ from satsumaestro.tools import default_registry
 from tests.fixtures.mock_provider import SequencedMockProvider
 
 _DD = "copies raw bytes to its target"
+_ROOT = getattr(os, "geteuid", lambda: 1)() == 0
 
 
 @pytest.mark.parametrize(
@@ -768,6 +772,83 @@ def test_a_command_too_complex_to_read_asks_when_it_holds_a_dd_word(
         tokenize(command)
         list(_located_commands(command, Path("/")))
     assert hazard_warning(command).kind == kind
+
+
+_AFTER_A_CD = [
+    ("ls", "allow"),
+    ("grep -c total notes.txt", "allow"),
+    ("echo add if", "allow"),
+    ("dd if=data.bin of=copy.bin count=1", "warn"),
+    ("dd < data.bin > copy.bin", "warn"),
+    ("dd if=data.bin count=1 status=none | od -c", "warn"),
+    ("echo 'dd if=a of=b'", "warn"),
+    ("d'd' < data.bin", "warn"),
+    ("udd if=image.bin of=copy.bin", "warn"),
+    ("cat names.txt | xargs dd", "warn"),
+]
+
+
+@pytest.mark.parametrize(("rest", "kind"), _AFTER_A_CD)
+def test_a_directory_the_reader_may_not_look_into_asks_when_the_command_holds_a_dd_word(
+    monkeypatch: pytest.MonkeyPatch, rest: str, kind: str
+) -> None:
+    """cd の行き先を調べられないコマンドは例外にせず、引用を外して dd の語があれば確認に回す。"""
+
+    def refuse(command: str, workspace: Path) -> Iterator[tuple[object, ...]]:
+        raise PermissionError(13, "Permission denied", "/closed/sub")
+
+    monkeypatch.setattr(bash_pipeline, "_located_commands", refuse)
+    command = f"cd closed/sub; {rest}"
+    assert hazard_warning(command).kind == kind
+    assert review_command(command, PermissionMode.DANGER_FULL_ACCESS, Path("/")).kind == kind
+
+
+def _skip_unless_the_reader_fails(command: str) -> None:
+    """共有の読み手がこのコマンドで OS のエラーを出さない環境では、試験を飛ばす。"""
+    try:
+        list(_located_commands(command, Path("/")))
+    except OSError:
+        return
+    pytest.skip("the reader looks at this directory without an error here")
+
+
+@pytest.fixture
+def closed(tmp_path: Path) -> Iterator[Path]:
+    """中を見られないフォルダ（試験の後で権限を戻す）。"""
+    folder = tmp_path / "closed"
+    folder.mkdir()
+    folder.chmod(0o000)
+    try:
+        yield folder
+    finally:
+        folder.chmod(0o700)
+
+
+@pytest.mark.posix_only
+@pytest.mark.skipif(_ROOT, reason="root は権限を見ずに入る")
+@pytest.mark.parametrize(("rest", "kind"), _AFTER_A_CD)
+def test_a_cd_under_a_closed_directory_does_not_break_the_check(
+    closed: Path, rest: str, kind: str
+) -> None:
+    """中を見られないフォルダの下への cd があっても、検査は例外を出さずに答える。"""
+    command = f"cd {closed}/sub; {rest}"
+    _skip_unless_the_reader_fails(command)
+    assert hazard_warning(command).kind == kind
+    blocked = remember_blocker("bash", {"command": command})
+    assert blocked == (DESTRUCTIVE if kind == "warn" else None)
+
+
+@pytest.mark.posix_only
+@pytest.mark.parametrize(("rest", "kind"), _AFTER_A_CD)
+def test_a_cd_to_a_name_too_long_for_the_file_system_does_not_break_the_check(
+    rest: str, kind: str
+) -> None:
+    """ファイルシステムが受けない長さの名前への cd があっても、検査は例外を出さずに答える。"""
+    command = f"cd /{'a' * 300}; {rest}"
+    _skip_unless_the_reader_fails(command)
+    assert hazard_warning(command).kind == kind
+    blocked = remember_blocker("bash", {"command": command})
+    assert blocked == (DESTRUCTIVE if kind == "warn" else None)
 
 
 @pytest.mark.parametrize(

@@ -221,7 +221,8 @@ def _dd_writes(command: str) -> bool:
     try:
         tokens = tokenize(command)
         names = [name for _, name, _, _, _ in _located_commands(command, Path("/"))]
-    except CommandTooComplex:
+    except (CommandTooComplex, OSError):
+        # OSError: the reader may not look into the directory that a cd names
         bare = _QUOTING.sub("", text)
         return _DD_WORD.search(bare) is not None or _dd_call(text) or _dd_call(bare)
     if not _looks_like_dd(text, tokens, names):
